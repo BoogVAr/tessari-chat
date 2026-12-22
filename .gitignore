@@ -1,0 +1,11 @@
+# BGV framework artifacts
+.bgv/
+.githooks/
+AGENTS.md
+
+# macOS
+.DS_Store
+
+# Rust
+target/
+**/*.rs.bk
