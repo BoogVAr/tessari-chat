@@ -44,7 +44,13 @@ struct RepoSibling {
 
 /// Lists the GGUF files of a repo (the quant variants a user can pick from).
 pub async fn list_gguf_files(repo: &str) -> Result<Vec<HfFile>, String> {
-    let url = format!("{}/models/{}?blobs=true", HF_API, urlencoding(repo));
+    // The repo id is a PATH here (`org/name`), so only illegal path bytes are
+    // escaped — encoding the slash (org%2Fname) makes the API answer 400.
+    let safe_repo: String = repo
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '~'))
+        .collect();
+    let url = format!("{}/models/{safe_repo}?blobs=true", HF_API);
     let info = reqwest::Client::new()
         .get(&url)
         .send()

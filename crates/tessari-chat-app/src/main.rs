@@ -24,39 +24,66 @@ fn data_root() -> Result<PathBuf> {
         .join(tessari_chat_constants::DB_DIR))
 }
 
+/// Parses `openai:<base_url>:<model>[:<context_tokens>]`.
+///
+/// The base URL may itself contain a port, so only the colon after the
+/// authority separates base and model; a numeric trailing segment is the
+/// context window in tokens.
+fn parse_engine_env(value: &str) -> Option<(String, String, Option<u64>)> {
+    let rest = value.strip_prefix("openai:")?;
+    if rest.is_empty() {
+        return None;
+    }
+    let (head, context) = match rest.rsplit_once(':') {
+        Some((head, tail)) => match tail.parse::<u64>() {
+            Ok(tokens) if !head.is_empty() && tokens > 0 => (head, Some(tokens)),
+            _ => (rest, None),
+        },
+        None => (rest, None),
+    };
+    let scheme_end = head.find("://")?.checked_add(3)?;
+    let authority_and_path = &head[scheme_end..];
+    let (authority, model) = authority_and_path.rsplit_once(':')?;
+    if authority.is_empty() || model.is_empty() {
+        return None;
+    }
+    let base_url = &head[..scheme_end.checked_add(authority.len())?];
+    Some((base_url.to_string(), model.to_string(), context))
+}
+
 /// Builds the active engine from configuration.
 ///
 /// `TESSARI_CHAT_ENGINE` env var: `openai:<base_url>:<model>` connects any
 /// OpenAI-compatible server (strata, atomic-chat, ollama, LM Studio, llama-server).
+/// An optional fourth segment sets the context window in tokens:
+/// `openai:<base_url>:<model>:<context_tokens>`.
 /// Without it, an echo fallback keeps the chat UX end-to-end.
 fn configured_engine() -> (
     Arc<dyn tessari_chat_core::engines::Engine>,
     EngineId,
     String,
 ) {
-    let parse = std::env::var("TESSARI_CHAT_ENGINE").ok().and_then(|value| {
-        let mut parts = value.splitn(3, ':');
-        match (parts.next(), parts.next(), parts.next()) {
-            (Some("openai"), Some(base_url), Some(model))
-                if !base_url.is_empty() && !model.is_empty() =>
-            {
-                Some((base_url.to_string(), model.to_string()))
-            }
-            _ => None,
-        }
-    });
+    let parse = std::env::var("TESSARI_CHAT_ENGINE")
+        .ok()
+        .and_then(|value| parse_engine_env(&value));
     match parse {
-        Some((base_url, model)) => {
+        Some((base_url, model, context)) => {
             match tessari_chat_infrastructure::engines::OpenAiCompatibleEngine::new(
                 EngineId::new("primary"),
                 base_url.clone(),
                 model.clone(),
             ) {
-                Ok(engine) => (
-                    Arc::new(engine) as Arc<dyn tessari_chat_core::engines::Engine>,
-                    EngineId::new("primary"),
-                    model,
-                ),
+                Ok(engine) => {
+                    let engine = match context {
+                        Some(tokens) => engine.with_context_window(tokens),
+                        None => engine,
+                    };
+                    (
+                        Arc::new(engine) as Arc<dyn tessari_chat_core::engines::Engine>,
+                        EngineId::new("primary"),
+                        model,
+                    )
+                }
                 Err(error) => {
                     eprintln!("TESSARI_CHAT_ENGINE ignored: {error}");
                     echo_engine()
@@ -128,4 +155,41 @@ fn main() -> Result<()> {
         .detach();
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_engine_env;
+
+    #[test]
+    fn parses_base_and_model() {
+        assert_eq!(
+            parse_engine_env("openai:http://127.0.0.1:1337/v1:strata-mini"),
+            Some((
+                "http://127.0.0.1:1337/v1".to_string(),
+                "strata-mini".to_string(),
+                None
+            ))
+        );
+    }
+
+    #[test]
+    fn parses_optional_context_tokens() {
+        assert_eq!(
+            parse_engine_env("openai:http://127.0.0.1:1337/v1:strata-mini:262144"),
+            Some((
+                "http://127.0.0.1:1337/v1".to_string(),
+                "strata-mini".to_string(),
+                Some(262_144)
+            ))
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_values() {
+        assert!(parse_engine_env("").is_none());
+        assert!(parse_engine_env("openai:").is_none());
+        assert!(parse_engine_env("openai:http://only-base").is_none());
+        assert!(parse_engine_env("echo:something:else").is_none());
+    }
 }
