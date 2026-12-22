@@ -1,6 +1,6 @@
 //! HuggingFace model search and download (public endpoints, no auth for public models).
 
-use futures::{Stream, StreamExt};
+use futures::StreamExt;
 use serde::Deserialize;
 
 const HF_API: &str = "https://huggingface.co/api";
