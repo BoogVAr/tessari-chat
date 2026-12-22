@@ -344,68 +344,84 @@ impl ChatStore for StorageStore {
         let chats = self.chats.clone();
         let fallback = (self.engine.clone(), self.engine_id.clone());
         let active_slot = self.active.clone();
-        let (sender, receiver) = tokio::sync::oneshot::channel();
+        // Events are forwarded as they arrive (live tokens), not collected:
+        // the worker sends into the channel right after each engine event.
+        let (sender, receiver) = futures::channel::mpsc::unbounded();
         let _worker = tokio_runtime().spawn(async move {
-            let result: std::result::Result<StreamEvent, String> = async {
-                let (engine, engine_id) = {
-                    let active = active_slot.read().await;
-                    match &active.engine {
-                        Some(engine) => (engine.clone(), active.id.clone()),
-                        None => fallback,
+            let send = |event: std::result::Result<StreamEvent, String>| {
+                let _ = sender.unbounded_send(event);
+            };
+            let (engine, engine_id) = {
+                let active = active_slot.read().await;
+                match &active.engine {
+                    Some(engine) => (engine.clone(), active.id.clone()),
+                    None => fallback,
+                }
+            };
+            if let Err(error) = chats
+                .append_message(chat_id, Role::User, content)
+                .await
+                .map_err(|error| error.to_string())
+            {
+                send(Err(error));
+                return;
+            }
+            let chat = match chats.get_chat(chat_id).await {
+                Ok(chat) => chat,
+                Err(error) => {
+                    send(Err(error.to_string()));
+                    return;
+                }
+            };
+            let model = chat.title().to_string();
+            let request =
+                match ChatRequest::new(chat_id, engine_id, chat.messages().to_vec(), model)
+                    .map_err(|error| error.to_string())
+                {
+                    Ok(request) => request,
+                    Err(error) => {
+                        send(Err(error));
+                        return;
                     }
                 };
-                chats
-                    .append_message(chat_id, Role::User, content)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let chat = chats
-                    .get_chat(chat_id)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let model = chat.title().to_string();
-                let request = ChatRequest::new(chat_id, engine_id, chat.messages().to_vec(), model)
-                    .map_err(|error| error.to_string())?;
-                let events: Vec<std::result::Result<StreamEvent, String>> = engine
-                    .stream_chat(request)
-                    .map(|event| match event {
-                        Ok(EngineEvent::Token { delta }) => Ok(StreamEvent::Token(delta)),
-                        Ok(EngineEvent::Usage {
-                            prompt_tokens,
-                            completion_tokens,
-                        }) => Ok(StreamEvent::Usage {
-                            prompt_tokens,
-                            completion_tokens,
-                        }),
-                        Ok(EngineEvent::Done) => Err("__done__".to_string()),
-                        Err(error) => Err(error.to_string()),
-                    })
-                    .collect()
-                    .await;
-                let mut text = String::new();
-                for event in &events {
-                    if let Ok(StreamEvent::Token(delta)) = event {
-                        text.push_str(delta);
+            send(Ok(StreamEvent::Chat(chat)));
+            let mut text = String::new();
+            let mut stream = engine.stream_chat(request);
+            while let Some(event) = stream.next().await {
+                match event {
+                    Ok(EngineEvent::Token { delta }) => {
+                        text.push_str(&delta);
+                        send(Ok(StreamEvent::Token(delta)));
+                    }
+                    Ok(EngineEvent::Usage {
+                        prompt_tokens,
+                        completion_tokens,
+                    }) => send(Ok(StreamEvent::Usage {
+                        prompt_tokens,
+                        completion_tokens,
+                    })),
+                    Ok(EngineEvent::Done) => break,
+                    Err(error) => {
+                        send(Err(error.to_string()));
+                        return;
                     }
                 }
-                if !text.trim().is_empty() {
-                    chats
-                        .append_message(chat_id, Role::Assistant, text)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                }
-                let chat = chats
-                    .get_chat(chat_id)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                Ok(StreamEvent::Chat(chat))
             }
-            .await;
-            let _ = sender.send(result);
+            if !text.trim().is_empty() {
+                if let Err(error) = chats
+                    .append_message(chat_id, Role::Assistant, text)
+                    .await
+                    .map_err(|error| error.to_string())
+                {
+                    send(Err(error));
+                    return;
+                }
+            }
+            match chats.get_chat(chat_id).await {
+                Ok(chat) => send(Ok(StreamEvent::Chat(chat))),
+                Err(error) => send(Err(error.to_string())),
+            }
         });
-        Box::pin(futures::stream::once(async move {
-            receiver
-                .await
-                .map_err(|_| "engine runtime bridge closed".to_string())?
-        }))
+        Box::pin(receiver)
     }
 }
