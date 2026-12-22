@@ -1,6 +1,6 @@
 //! Engine trait: the pluggable inference boundary.
 
-use futures::Stream;
+use futures::stream::BoxStream;
 
 use super::{ChatRequest, EngineEvent};
 use crate::Result;
@@ -11,7 +11,7 @@ use crate::Result;
 /// clients in the infrastructure crate); the UI depends only on this trait.
 pub trait Engine: Send + Sync {
     /// Streams completion events for a request.
-    fn stream_chat(&self, request: ChatRequest) -> impl Stream<Item = Result<EngineEvent>> + Send;
+    fn stream_chat(&self, request: ChatRequest) -> BoxStream<'_, Result<EngineEvent>>;
 }
 
 #[cfg(test)]
@@ -26,11 +26,8 @@ mod tests {
     struct FakeEngine;
 
     impl Engine for FakeEngine {
-        fn stream_chat(
-            &self,
-            _request: ChatRequest,
-        ) -> impl Stream<Item = Result<EngineEvent>> + Send {
-            stream::iter([
+        fn stream_chat(&self, _request: ChatRequest) -> BoxStream<'_, Result<EngineEvent>> {
+            Box::pin(stream::iter([
                 Ok(EngineEvent::Token {
                     delta: "hello".to_string(),
                 }),
@@ -39,7 +36,7 @@ mod tests {
                     completion_tokens: 1,
                 }),
                 Ok(EngineEvent::Done),
-            ])
+            ]))
         }
     }
 

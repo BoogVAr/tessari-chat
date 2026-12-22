@@ -196,8 +196,16 @@ mod tests {
             .unwrap();
         let chats = service.list_chats().await.unwrap();
         assert_eq!(chats.len(), 2);
-        assert_eq!(chats[0].id(), first.id());
+        assert!(chats.iter().any(|chat| chat.id() == first.id()));
         assert!(chats.iter().any(|chat| chat.id() == second.id()));
+        // The listing is ordered by the sort key: (updated, created, id) descending.
+        // With same-millisecond timestamps the id tiebreak decides, so assert the
+        // ordering property itself rather than a specific winner.
+        for pair in chats.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            let key = |chat: &Chat| (chat.updated_at(), chat.created_at(), chat.id());
+            assert!(key(a) >= key(b));
+        }
     }
 
     #[tokio::test]

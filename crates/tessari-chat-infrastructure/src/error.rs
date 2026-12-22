@@ -2,12 +2,15 @@
 
 use thiserror::Error;
 
-/// Errors of this crate.
+/// Errors of the infrastructure crate.
 #[derive(Debug, Error)]
 pub enum Error {
-    /// Placeholder variant until the first concrete error category lands.
-    #[error("not implemented")]
-    NotImplemented,
+    /// An external request failed.
+    #[error("http error: {0}")]
+    Http(String),
+    /// A managed process failed.
+    #[error("process error: {0}")]
+    Process(String),
 }
 
 /// Convenient result alias.
