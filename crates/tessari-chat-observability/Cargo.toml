@@ -7,5 +7,7 @@ license.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 tessari-chat-types.workspace = true
 tessari-chat-constants.workspace = true

@@ -1,0 +1,340 @@
+//! Root window view: typed state transitions + bounded workers, no awaits on the UI path.
+
+use std::sync::Arc;
+
+use gpui::{
+    div, px, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::{h_flex, v_flex};
+use tessari_chat_core::chats::Chat;
+use tessari_chat_types::ChatId;
+
+use crate::app::{AppState, Message};
+use crate::theme::Theme;
+
+/// Storage port the composition root injects (keeps the UI free of storage deps).
+#[async_trait::async_trait]
+pub trait ChatStore: Send + Sync {
+    /// Loads conversations, most recent first.
+    async fn load_chats(&self) -> std::result::Result<Vec<Chat>, String>;
+    /// Persists a new conversation and returns it.
+    async fn create_chat(&self) -> std::result::Result<Chat, String>;
+    /// Persists a user message in the conversation.
+    async fn append_user_message(
+        &self,
+        chat_id: ChatId,
+        content: String,
+    ) -> std::result::Result<Chat, String>;
+}
+
+/// Root view: owns the ephemeral UI state and drives the layout.
+pub struct RootView {
+    state: AppState,
+    store: Arc<dyn ChatStore>,
+    composer: Entity<InputState>,
+}
+
+impl RootView {
+    /// Creates the view, wires the composer input and starts the initial load.
+    pub fn new(store: Arc<dyn ChatStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let composer =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Load a model to start chatting…"));
+        cx.subscribe(&composer, |this, _, _event: &InputEvent, cx| {
+            let text = this.composer.read(cx).value().to_string();
+            this.dispatch(Message::DraftChanged(text), cx);
+        })
+        .detach();
+        let view = Self {
+            state: AppState::default(),
+            store,
+            composer,
+        };
+        view.reload_chats(cx);
+        view
+    }
+
+    fn theme(&self) -> Theme {
+        Theme::dark()
+    }
+
+    fn dispatch(&mut self, message: Message, cx: &mut Context<Self>) {
+        self.state.update(message);
+        cx.notify();
+    }
+
+    fn reload_chats(&self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let result = store.load_chats().await;
+            let message = match result {
+                Ok(chats) => Message::ChatsLoaded(chats),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    fn new_chat(&mut self, _: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.dispatch(Message::NewChat, cx);
+        self.composer
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.create_chat().await {
+                Ok(chat) => Message::ChatUpserted(chat),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    /// Sends the current draft (wired to the composer submit control in W007).
+    #[allow(dead_code)]
+    fn send(&mut self, _: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.state.draft.trim().to_string();
+        if draft.is_empty() {
+            return;
+        }
+        let chat_id = self
+            .state
+            .current
+            .or_else(|| self.state.chats.first().map(|chat| chat.id()));
+        let store = self.store.clone();
+        self.composer
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.dispatch(Message::DraftChanged(String::new()), cx);
+        cx.spawn(async move |this, cx| {
+            let message = match chat_id {
+                Some(id) => match store.append_user_message(id, draft).await {
+                    Ok(chat) => Message::ChatUpserted(chat),
+                    Err(error) => Message::Error(error),
+                },
+                None => match store.create_chat().await {
+                    Ok(chat) => match store.append_user_message(chat.id(), draft).await {
+                        Ok(chat) => Message::ChatUpserted(chat),
+                        Err(error) => Message::Error(error),
+                    },
+                    Err(error) => Message::Error(error),
+                },
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+}
+
+impl Render for RootView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme();
+        let t = theme.colors;
+        let current = self.state.current_chat().cloned();
+
+        let sidebar = v_flex()
+            .w(px(260.0))
+            .h_full()
+            .bg(t.surface_raised)
+            .border_r_1()
+            .border_color(t.border)
+            .p_4()
+            .gap(px(theme.space_3))
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text_primary)
+                            .child("tessari"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(t.text_secondary)
+                            .child(tessari_chat_constants::APP_VERSION),
+                    ),
+            )
+            .child(
+                Button::new("new-chat")
+                    .primary()
+                    .label("New chat")
+                    .w_full()
+                    .on_click(
+                        cx.listener(|this, event, window, cx| this.new_chat(event, window, cx)),
+                    ),
+            )
+            .child(div().text_xs().text_color(t.text_secondary).child("CHATS"))
+            .child(
+                v_flex().gap(px(theme.space_1)).children(
+                    self.state
+                        .visible_chats()
+                        .map(|chat| {
+                            let selected = current.as_ref().is_some_and(|c| c.id() == chat.id());
+                            let id = chat.id();
+                            div()
+                                .id(SharedString::from(format!("chat-{}", chat.id())))
+                                .role(Role::Button)
+                                .rounded(px(theme.radius_interactive))
+                                .px_3()
+                                .py_2()
+                                .cursor_pointer()
+                                .bg(if selected {
+                                    t.surface_hover
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .text_color(t.text_primary)
+                                .text_sm()
+                                .child(chat.title().to_string())
+                                .on_click(cx.listener(move |this, _event, _window, cx| {
+                                    this.dispatch(Message::SelectChat(id), cx);
+                                }))
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+            );
+
+        let conversation = match current.clone() {
+            Some(chat) => v_flex()
+                .flex_1()
+                .h_full()
+                .p_6()
+                .gap(px(theme.space_4))
+                .child(
+                    h_flex().items_center().justify_between().child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text_primary)
+                            .child(chat.title().to_string()),
+                    ),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .gap(px(theme.space_3))
+                        .overflow_hidden()
+                        .children(chat.messages().iter().map(|message| {
+                            let (background, color) = match message.role() {
+                                tessari_chat_core::chats::Role::User => {
+                                    (t.accent, t.text_on_accent)
+                                }
+                                _ => (t.surface_raised, t.text_primary),
+                            };
+                            div()
+                                .rounded(px(theme.radius_card))
+                                .px_4()
+                                .py_3()
+                                .max_w(px(640.0))
+                                .bg(background)
+                                .text_color(color)
+                                .text_sm()
+                                .child(message.content().to_string())
+                        })),
+                )
+                .into_any_element(),
+            None => v_flex()
+                .flex_1()
+                .h_full()
+                .items_center()
+                .justify_center()
+                .gap(px(theme.space_6))
+                .child(
+                    div()
+                        .text_2xl()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child("What do we start with?"),
+                )
+                .child(
+                    div()
+                        .max_w(px(560.0))
+                        .w_full()
+                        .rounded(px(theme.radius_composer))
+                        .bg(t.surface_raised)
+                        .border_1()
+                        .border_color(t.border)
+                        .p_4()
+                        .child(Input::new(&self.composer).w_full()),
+                )
+                .into_any_element(),
+        };
+
+        let error_banner = self.state.last_error.as_ref().map(|error| {
+            h_flex()
+                .w_full()
+                .rounded(px(theme.radius_interactive))
+                .bg(t.error.opacity(0.15))
+                .px_3()
+                .py_2()
+                .justify_between()
+                .items_center()
+                .child(div().text_sm().text_color(t.error).child(error.clone()))
+                .child(
+                    Button::new("dismiss-error")
+                        .ghost()
+                        .label("Dismiss")
+                        .on_click(cx.listener(|this, _event, _window, cx| {
+                            this.dispatch(Message::DismissError, cx);
+                        })),
+                )
+        });
+
+        div()
+            .size_full()
+            .bg(t.surface_base)
+            .text_color(t.text_primary)
+            .child(
+                h_flex().size_full().child(sidebar).child(
+                    v_flex()
+                        .flex_1()
+                        .h_full()
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .p_3()
+                                .items_center()
+                                .justify_between()
+                                .border_b_1()
+                                .border_color(t.border)
+                                .child(match &current {
+                                    Some(chat) => div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text_primary)
+                                        .child(chat.title().to_string()),
+                                    None => div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text_primary)
+                                        .child("New conversation"),
+                                })
+                                .child(
+                                    h_flex()
+                                        .gap(px(theme.space_2))
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(t.text_secondary)
+                                                .child("No model loaded"),
+                                        )
+                                        .child(
+                                            Button::new("choose-model")
+                                                .outline()
+                                                .label("Choose a model"),
+                                        ),
+                                ),
+                        )
+                        .children(error_banner)
+                        .child(conversation),
+                ),
+            )
+    }
+}

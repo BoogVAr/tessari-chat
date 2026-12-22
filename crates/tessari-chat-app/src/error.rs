@@ -5,9 +5,9 @@ use thiserror::Error;
 /// Errors of the composition root.
 #[derive(Debug, Error)]
 pub enum Error {
-    /// Placeholder variant until the first concrete error category lands.
-    #[error("not implemented")]
-    NotImplemented,
+    /// The home directory could not be resolved (needed for the default data root).
+    #[error("home directory not found")]
+    NoHome,
 }
 
 /// Convenient result alias.

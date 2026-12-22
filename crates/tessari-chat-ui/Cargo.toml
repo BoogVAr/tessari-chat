@@ -10,3 +10,6 @@ tessari-chat-core.workspace = true
 tessari-chat-types.workspace = true
 tessari-chat-constants.workspace = true
 thiserror.workspace = true
+gpui.workspace = true
+gpui-component.workspace = true
+async-trait.workspace = true
