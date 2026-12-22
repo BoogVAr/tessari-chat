@@ -44,6 +44,8 @@ pub enum NavSection {
     Chats,
     /// Model loading.
     Models,
+    /// Live system resources and model state.
+    Monitor,
 }
 
 /// A reply being streamed in, with live throughput.

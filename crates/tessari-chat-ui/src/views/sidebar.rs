@@ -97,6 +97,26 @@ pub(super) fn sidebar(
                         .on_click(cx.listener(|this, _event, _window, cx| {
                             this.dispatch(Message::Nav(crate::app::NavSection::Models), cx);
                         })),
+                )
+                .child(
+                    div()
+                        .id("nav-monitor")
+                        .role(Role::Button)
+                        .rounded(px(theme.radius_interactive))
+                        .px_3()
+                        .py_1p5()
+                        .cursor_pointer()
+                        .text_sm()
+                        .bg(if this.state.nav == crate::app::NavSection::Monitor {
+                            t.surface_hover
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .text_color(t.text_primary)
+                        .child("Monitor")
+                        .on_click(cx.listener(|this, _event, _window, cx| {
+                            this.dispatch(Message::Nav(crate::app::NavSection::Monitor), cx);
+                        })),
                 ),
         )
         .child(

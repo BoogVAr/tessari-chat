@@ -15,6 +15,7 @@ use tessari_chat_types::ChatId;
 use crate::app::{AppState, Message};
 
 use super::models::{models_panel, LoadPreset, ModelListItem};
+use super::monitor::monitor_panel;
 use super::sidebar::sidebar;
 use super::stats::top_bar_stats;
 use crate::theme::Theme;
@@ -357,10 +358,10 @@ impl Render for RootView {
                 )
                 .into_any_element(),
         };
-        let conversation: gpui::AnyElement = if self.state.nav == crate::app::NavSection::Models {
-            models_panel(self, &theme, cx).into_any_element()
-        } else {
-            conversation_view
+        let conversation: gpui::AnyElement = match self.state.nav {
+            crate::app::NavSection::Models => models_panel(self, &theme, cx).into_any_element(),
+            crate::app::NavSection::Monitor => monitor_panel(self, &theme).into_any_element(),
+            crate::app::NavSection::Chats => conversation_view,
         };
 
         let error_banner = self.state.last_error.as_ref().map(|error| {

@@ -6,7 +6,7 @@ use gpui_component::h_flex;
 use crate::app::AppState;
 use crate::theme::Theme;
 
-fn now_millis() -> i64 {
+pub(super) fn now_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
@@ -71,7 +71,7 @@ pub(super) fn top_bar_stats(state: &AppState, theme: &Theme) -> AnyElement {
 }
 
 /// Human-readable count for header figures (12345 -> "12.3K").
-fn format_count(value: u64) -> String {
+pub(super) fn format_count(value: u64) -> String {
     if value >= 1000 {
         format!("{:.1}K", value as f64 / 1000.0)
     } else {
