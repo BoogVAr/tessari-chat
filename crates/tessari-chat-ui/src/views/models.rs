@@ -39,8 +39,9 @@ impl RootView {
     pub(super) fn load_model(&mut self, path: String, preset: LoadPreset, cx: &mut Context<Self>) {
         self.dispatch(Message::ModelLoadStarted(path.clone()), cx);
         let store = self.store.clone();
+        let context_tokens = u64::from(self.context_k) * 1024;
         cx.spawn(async move |this, cx| {
-            let message = match store.load_model(path, preset).await {
+            let message = match store.load_model(path, preset, context_tokens).await {
                 Ok(label) => Message::ModelLoadFinished(label),
                 Err(error) => Message::Error(error),
             };
@@ -155,6 +156,39 @@ pub(super) fn models_panel(
                     theme,
                     cx,
                 )),
+        )
+        .child(
+            h_flex()
+                .gap(px(theme.space_2))
+                .items_center()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.text_secondary)
+                        .child("Context"),
+                )
+                .children([2_u32, 4, 8, 16, 32].into_iter().map(|k| {
+                    let selected = this.context_k == k;
+                    div()
+                        .id(SharedString::from(format!("context-{k}k")))
+                        .role(Role::Button)
+                        .rounded(px(theme.radius_interactive))
+                        .px_2p5()
+                        .py_1()
+                        .cursor_pointer()
+                        .text_xs()
+                        .bg(if selected { t.accent } else { t.surface_raised })
+                        .text_color(if selected {
+                            t.text_on_accent
+                        } else {
+                            t.text_primary
+                        })
+                        .child(format!("{k}K"))
+                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                            this.context_k = k;
+                            cx.notify();
+                        }))
+                })),
         )
         .child(
             v_flex()

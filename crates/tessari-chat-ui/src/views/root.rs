@@ -48,6 +48,7 @@ pub trait ChatStore: Send + Sync {
         &self,
         path: String,
         preset: LoadPreset,
+        context_tokens: u64,
     ) -> std::result::Result<String, String>;
 
     /// Stops the active engine and releases its resources.
@@ -84,6 +85,8 @@ pub struct RootView {
     pub(crate) store: Arc<dyn ChatStore>,
     composer: Entity<InputState>,
     pub(crate) preset: LoadPreset,
+    /// Selected context window size in thousands of tokens (models view).
+    pub(crate) context_k: u32,
 }
 
 impl RootView {
@@ -101,6 +104,7 @@ impl RootView {
             store: store.clone(),
             composer,
             preset: LoadPreset::Balanced,
+            context_k: 8,
         };
         view.reload_chats(cx);
         view.reload_models(cx);

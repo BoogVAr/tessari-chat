@@ -134,6 +134,7 @@ impl ChatStore for StorageStore {
         &self,
         path: String,
         preset: LoadPreset,
+        context_tokens: u64,
     ) -> std::result::Result<String, String> {
         // The launch (child process + health wait) needs the tokio runtime;
         // the caller is the GPUI executor, so the work is bridged.
@@ -142,7 +143,7 @@ impl ChatStore for StorageStore {
             let binary = llama_server_binary().ok_or_else(|| {
                 "llama-server binary not found (set TESSARI_CHAT_LLAMA_SERVER)".to_string()
             })?;
-            let placement = match preset {
+            let mut placement = match preset {
                 LoadPreset::Balanced => tessari_chat_core::engines::MemoryPlacement::balanced(),
                 LoadPreset::FullPerformance => {
                     tessari_chat_core::engines::MemoryPlacement::full_performance()
@@ -151,6 +152,9 @@ impl ChatStore for StorageStore {
                     tessari_chat_core::engines::MemoryPlacement::leave_room_for_my_work()
                 }
             };
+            placement.context_tokens = u32::try_from(context_tokens / 1024)
+                .map(|k| k.saturating_mul(1024))
+                .unwrap_or(u32::MAX);
             let port: u16 = std::env::var("TESSARI_CHAT_PORT")
                 .ok()
                 .and_then(|value| value.parse().ok())

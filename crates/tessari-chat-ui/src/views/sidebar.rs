@@ -156,4 +156,45 @@ pub(super) fn sidebar(
                     .collect::<Vec<_>>(),
             ),
         )
+        .child(loaded_model_block(this, theme))
+}
+
+/// Bottom-left card: the active model and its key parameters.
+fn loaded_model_block(this: &RootView, theme: &Theme) -> impl IntoElement {
+    let t = theme.colors;
+    let loaded = this.state.engine_label.is_some();
+    let label = this
+        .state
+        .engine_label
+        .clone()
+        .unwrap_or_else(|| "No model loaded".to_string());
+    let status = if this.state.streaming.is_some() {
+        "Generating a reply"
+    } else if loaded {
+        "Idle"
+    } else {
+        "Load a model to start"
+    };
+    let mut block = v_flex()
+        .gap(px(2.0))
+        .rounded(px(theme.radius_card))
+        .bg(t.surface_hover)
+        .p_3()
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.text_primary)
+                .child(label),
+        )
+        .child(div().text_xs().text_color(t.text_secondary).child(status));
+    if let Some(window) = this.state.context_window.filter(|window| *window > 0) {
+        block = block.child(
+            div()
+                .text_xs()
+                .text_color(t.text_secondary)
+                .child(format!("{} context", super::stats::format_count(window))),
+        );
+    }
+    block
 }
