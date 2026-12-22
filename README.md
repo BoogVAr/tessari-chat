@@ -1,4 +1,8 @@
-# tessari-chat
+<p align="center">
+  <img src="docs/brand/logo.svg" width="96" alt="tessari-chat logo">
+</p>
+
+<h1 align="center">tessari-chat</h1>
 
 Desktop application for running local LLM models. Built with Rust + GPUI; macOS is the first target, other operating systems are planned.
 

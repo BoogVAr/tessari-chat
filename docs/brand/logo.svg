@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="tessari-chat logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7B78F0"/>
+      <stop offset="1" stop-color="#524FD0"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)"/>
+  <!-- synapse links -->
+  <g stroke="#C9C8FA" stroke-width="3" stroke-linecap="round" opacity="0.85">
+    <line x1="40" y1="44" x2="88" y2="44"/>
+    <line x1="64" y1="44" x2="64" y2="90"/>
+    <line x1="64" y1="90" x2="40" y2="44" opacity="0.35"/>
+    <line x1="64" y1="90" x2="88" y2="44" opacity="0.35"/>
+  </g>
+  <!-- T stem and crossbar -->
+  <g stroke="#F4F4FF" stroke-width="13" stroke-linecap="round">
+    <line x1="64" y1="42" x2="64" y2="92"/>
+    <line x1="38" y1="42" x2="90" y2="42"/>
+  </g>
+  <!-- synapse nodes: the AI forms -->
+  <g>
+    <circle cx="38" cy="42" r="11" fill="url(#glow)"/>
+    <circle cx="38" cy="42" r="6.5" fill="#FFFFFF"/>
+    <circle cx="90" cy="42" r="11" fill="url(#glow)"/>
+    <circle cx="90" cy="42" r="6.5" fill="#FFFFFF"/>
+    <circle cx="64" cy="92" r="12" fill="url(#glow)"/>
+    <circle cx="64" cy="92" r="7" fill="#FFFFFF"/>
+  </g>
+</svg>
