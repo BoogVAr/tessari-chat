@@ -154,6 +154,10 @@ impl tessari_chat_core::engines::Engine for LlamaCppEngine {
     > {
         self.inner.stream_chat(request)
     }
+
+    fn context_window(&self) -> Option<u64> {
+        Some(u64::from(self.placement.context_tokens))
+    }
 }
 
 #[cfg(test)]

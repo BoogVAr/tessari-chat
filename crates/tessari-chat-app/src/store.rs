@@ -1,0 +1,252 @@
+//! Composition-root store: the `ChatStore` port over storage and engines.
+//!
+//! Engine work (child processes, HTTP streams, timers) needs a tokio runtime
+//! while GPUI drives its own executor; every engine-touching async operation
+//! is bridged onto the shared runtime with `crate::runtime::bridge`.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use futures::StreamExt;
+use tessari_chat_core::chats::{Chat, Role};
+use tessari_chat_core::engines::{ChatRequest, Engine, EngineEvent};
+use tessari_chat_types::{ChatId, EngineId};
+use tessari_chat_ui::views::{ChatStore, LoadPreset, ModelListItem, StreamEvent};
+
+use crate::runtime::{bridge, tokio_runtime};
+
+/// llama-server binary for the embedded runtime (dev default: reuse a local build).
+pub fn llama_server_binary() -> Option<PathBuf> {
+    if let Ok(custom) = std::env::var("TESSARI_CHAT_LLAMA_SERVER") {
+        let path = PathBuf::from(custom);
+        if path.exists() {
+            return Some(path);
+        }
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let candidate = home
+        .join("Library/Application Support/Atomic Chat/data/llamacpp-upstream/backends/b13494/macos-arm64/build/bin/llama-server");
+    candidate.exists().then_some(candidate)
+}
+
+/// The active engine slot; `load_model` replaces it.
+pub struct ActiveEngine {
+    /// Engine currently serving replies.
+    pub engine: Option<Arc<dyn Engine>>,
+    /// Identifier of the active engine.
+    pub id: EngineId,
+    /// Display label of the active model.
+    pub label: String,
+}
+
+/// Storage + engine port implementation injected into the UI.
+pub struct StorageStore {
+    chats: tessari_chat_storage::chats::ChatService,
+    engine: Arc<dyn Engine>,
+    engine_id: EngineId,
+    active: Arc<tokio::sync::RwLock<ActiveEngine>>,
+    discovery: tessari_chat_infrastructure::models_discovery::ModelDiscovery,
+}
+
+impl StorageStore {
+    /// Composes the store from opened storage and the configured engine.
+    pub fn new(
+        chats: tessari_chat_storage::chats::ChatService,
+        engine: Arc<dyn Engine>,
+        engine_id: EngineId,
+        label: String,
+        discovery: tessari_chat_infrastructure::models_discovery::ModelDiscovery,
+    ) -> Self {
+        let slot_engine = engine.clone();
+        let slot_id = engine_id.clone();
+        Self {
+            chats,
+            engine,
+            engine_id,
+            active: Arc::new(tokio::sync::RwLock::new(ActiveEngine {
+                engine: Some(slot_engine),
+                id: slot_id,
+                label,
+            })),
+            discovery,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl ChatStore for StorageStore {
+    async fn load_chats(&self) -> std::result::Result<Vec<Chat>, String> {
+        self.chats
+            .list_chats()
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn create_chat(&self) -> std::result::Result<Chat, String> {
+        self.chats
+            .create_chat(None)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn append_user_message(
+        &self,
+        chat_id: ChatId,
+        content: String,
+    ) -> std::result::Result<Chat, String> {
+        self.chats
+            .append_message(chat_id, Role::User, content)
+            .await
+            .map_err(|error| error.to_string())?;
+        self.chats
+            .get_chat(chat_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn engine_label(&self) -> String {
+        self.active.read().await.label.clone()
+    }
+
+    async fn context_window(&self) -> Option<u64> {
+        let active = self.active.read().await;
+        active
+            .engine
+            .as_ref()
+            .and_then(|engine| engine.context_window())
+    }
+
+    async fn discover_models(&self) -> std::result::Result<Vec<ModelListItem>, String> {
+        Ok(self
+            .discovery
+            .scan()
+            .into_iter()
+            .map(|model| ModelListItem {
+                name: model.name,
+                path: model.path.to_string_lossy().into_owned(),
+                size_mb: model.size_bytes / 1_048_576,
+                source: model.source.as_str(),
+            })
+            .collect())
+    }
+
+    async fn load_model(
+        &self,
+        path: String,
+        preset: LoadPreset,
+    ) -> std::result::Result<String, String> {
+        // The launch (child process + health wait) needs the tokio runtime;
+        // the caller is the GPUI executor, so the work is bridged.
+        let active = self.active.clone();
+        bridge(async move {
+            let binary = llama_server_binary().ok_or_else(|| {
+                "llama-server binary not found (set TESSARI_CHAT_LLAMA_SERVER)".to_string()
+            })?;
+            let placement = match preset {
+                LoadPreset::Balanced => tessari_chat_core::engines::MemoryPlacement::balanced(),
+                LoadPreset::FullPerformance => {
+                    tessari_chat_core::engines::MemoryPlacement::full_performance()
+                }
+                LoadPreset::LeaveRoom => {
+                    tessari_chat_core::engines::MemoryPlacement::leave_room_for_my_work()
+                }
+            };
+            let port: u16 = std::env::var("TESSARI_CHAT_PORT")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(47931);
+            let label = PathBuf::from(&path)
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "model".to_string());
+            let engine = tessari_chat_infrastructure::engines::LlamaCppEngine::new(
+                EngineId::new("embedded"),
+                binary,
+                &path,
+                port,
+            )
+            .map_err(|error| error.to_string())?
+            .with_placement(placement);
+            engine.start().await.map_err(|error| error.to_string())?;
+            let mut slot = active.write().await;
+            slot.engine = Some(Arc::new(engine));
+            slot.id = EngineId::new("embedded");
+            slot.label = label.clone();
+            Ok(label)
+        })
+        .await
+    }
+
+    fn stream_reply(
+        &self,
+        chat_id: ChatId,
+        content: String,
+    ) -> futures::stream::BoxStream<'static, std::result::Result<StreamEvent, String>> {
+        let chats = self.chats.clone();
+        let fallback = (self.engine.clone(), self.engine_id.clone());
+        let active_slot = self.active.clone();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let _worker = tokio_runtime().spawn(async move {
+            let result: std::result::Result<StreamEvent, String> = async {
+                let (engine, engine_id) = {
+                    let active = active_slot.read().await;
+                    match &active.engine {
+                        Some(engine) => (engine.clone(), active.id.clone()),
+                        None => fallback,
+                    }
+                };
+                chats
+                    .append_message(chat_id, Role::User, content)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let chat = chats
+                    .get_chat(chat_id)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let model = chat.title().to_string();
+                let request = ChatRequest::new(chat_id, engine_id, chat.messages().to_vec(), model)
+                    .map_err(|error| error.to_string())?;
+                let events: Vec<std::result::Result<StreamEvent, String>> = engine
+                    .stream_chat(request)
+                    .map(|event| match event {
+                        Ok(EngineEvent::Token { delta }) => Ok(StreamEvent::Token(delta)),
+                        Ok(EngineEvent::Usage {
+                            prompt_tokens,
+                            completion_tokens,
+                        }) => Ok(StreamEvent::Usage {
+                            prompt_tokens,
+                            completion_tokens,
+                        }),
+                        Ok(EngineEvent::Done) => Err("__done__".to_string()),
+                        Err(error) => Err(error.to_string()),
+                    })
+                    .collect()
+                    .await;
+                let mut text = String::new();
+                for event in &events {
+                    if let Ok(StreamEvent::Token(delta)) = event {
+                        text.push_str(delta);
+                    }
+                }
+                if !text.trim().is_empty() {
+                    chats
+                        .append_message(chat_id, Role::Assistant, text)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+                let chat = chats
+                    .get_chat(chat_id)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                Ok(StreamEvent::Chat(chat))
+            }
+            .await;
+            let _ = sender.send(result);
+        });
+        Box::pin(futures::stream::once(async move {
+            receiver
+                .await
+                .map_err(|_| "engine runtime bridge closed".to_string())?
+        }))
+    }
+}

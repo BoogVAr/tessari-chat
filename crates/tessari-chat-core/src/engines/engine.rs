@@ -12,6 +12,14 @@ use crate::Result;
 pub trait Engine: Send + Sync {
     /// Streams completion events for a request.
     fn stream_chat(&self, request: ChatRequest) -> BoxStream<'_, Result<EngineEvent>>;
+
+    /// The context window the engine runs with, when known.
+    ///
+    /// Default: unknown. Adapters that configure the window themselves
+    /// (embedded runtimes) override this so the header can show capacity.
+    fn context_window(&self) -> Option<u64> {
+        None
+    }
 }
 
 #[cfg(test)]
