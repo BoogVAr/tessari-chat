@@ -94,6 +94,10 @@ pub struct AppState {
     pub current: Option<ChatId>,
     /// Composer draft (ephemeral).
     pub draft: String,
+    /// Composer effort selector (strata tools row).
+    pub effort: ComposerEffort,
+    /// Composer mode selector (strata tools row).
+    pub mode: ComposerMode,
     /// Sidebar search filter (ephemeral).
     pub chat_filter: String,
     /// Whether the chat list has been loaded at least once.
@@ -132,6 +136,73 @@ pub struct AppState {
     pub downloads: Vec<ActiveDownload>,
     /// Whether the downloads queue window is visible.
     pub show_downloads: bool,
+}
+
+/// Composer effort selector (strata-style tools row). Not wired to engine
+/// parameters yet — the value is kept in state for the upcoming engine
+/// settings wave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ComposerEffort {
+    /// Fewer reasoning resources.
+    Low,
+    /// Default.
+    #[default]
+    Balanced,
+    /// Maximum effort.
+    High,
+}
+
+impl ComposerEffort {
+    /// Cycles Low → Balanced → High → Low.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Low => Self::Balanced,
+            Self::Balanced => Self::High,
+            Self::High => Self::Low,
+        }
+    }
+
+    /// Display label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Balanced => "Balanced",
+            Self::High => "High",
+        }
+    }
+}
+
+/// Composer mode selector (strata-style tools row). Not wired to the engine
+/// yet — kept in state for the upcoming engine settings wave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ComposerMode {
+    /// Engine decides.
+    #[default]
+    Auto,
+    /// Plain conversation.
+    Chat,
+    /// Coding-oriented behavior.
+    Code,
+}
+
+impl ComposerMode {
+    /// Cycles Auto → Chat → Code → Auto.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Chat,
+            Self::Chat => Self::Code,
+            Self::Code => Self::Auto,
+        }
+    }
+
+    /// Display label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Chat => "Chat",
+            Self::Code => "Code",
+        }
+    }
 }
 
 /// Sidebar sections.
@@ -179,6 +250,10 @@ pub enum Message {
     NewChat,
     /// Composer draft changed.
     DraftChanged(String),
+    /// Cycles the composer effort selector.
+    CycleEffort,
+    /// Cycles the composer mode selector.
+    CycleMode,
     /// User message shown immediately after sending (cleared when stored).
     PendingUser(Option<String>),
     /// Filter changed.
@@ -286,6 +361,8 @@ impl AppState {
             Message::SelectChat(id) => self.current = Some(id),
             Message::NewChat => self.current = None,
             Message::DraftChanged(draft) => self.draft = draft,
+            Message::CycleEffort => self.effort = self.effort.next(),
+            Message::CycleMode => self.mode = self.mode.next(),
             Message::PendingUser(message) => self.pending_user = message,
             Message::FilterChanged(filter) => self.chat_filter = filter,
             Message::EngineLabel(label) => self.engine_label = Some(label),

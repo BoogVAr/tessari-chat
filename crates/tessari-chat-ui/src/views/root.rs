@@ -539,30 +539,96 @@ fn composer_bar(
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let t = theme.colors;
-    h_flex()
+    v_flex()
         .w_full()
         .rounded(px(theme.radius_composer))
         .bg(t.surface_raised)
         .border_1()
         .border_color(t.border)
         .p_3()
-        .items_center()
         .gap(px(theme.space_2))
-        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-            // Cmd+Enter (or Ctrl+Enter) sends from the keyboard; plain Enter stays a newline.
-            let send = event.keystroke.key.as_str() == "enter"
-                && (event.keystroke.modifiers.platform || event.keystroke.modifiers.control);
-            if send {
-                this.send_draft(window, cx);
+        .child(
+            h_flex()
+                .gap(px(theme.space_2))
+                .items_center()
+                .child(tools_chip(
+                    this,
+                    theme,
+                    cx,
+                    "effort-chip",
+                    format!("{} ⌄", this.state.effort.label()),
+                ))
+                .child(tools_chip(
+                    this,
+                    theme,
+                    cx,
+                    "mode-chip",
+                    format!("{} ⌄", this.state.mode.label()),
+                )),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap(px(theme.space_2))
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                    // Cmd+Enter (or Ctrl+Enter) sends from the keyboard; plain Enter stays a newline.
+                    let send = event.keystroke.key.as_str() == "enter"
+                        && (event.keystroke.modifiers.platform
+                            || event.keystroke.modifiers.control);
+                    if send {
+                        this.send_draft(window, cx);
+                    }
+                }))
+                .child(Input::new(&this.composer).w_full())
+                .child(if this.state.streaming.is_some() {
+                    Button::new("stop-conversation")
+                        .outline()
+                        .label("Stop")
+                        .on_click(cx.listener(|this, _event, _window, cx| {
+                            // Closes the live view; the worker still persists
+                            // the completed reply in storage.
+                            this.dispatch(Message::ReplyFinished, cx);
+                        }))
+                } else {
+                    Button::new("send-conversation")
+                        .primary()
+                        .label("Send")
+                        .on_click(
+                            cx.listener(|this, event, window, cx| this.send(event, window, cx)),
+                        )
+                }),
+        )
+}
+
+/// One strata-style composer tool chip (effort / mode selectors).
+fn tools_chip(
+    _this: &RootView,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+    id: &'static str,
+    label: String,
+) -> impl IntoElement {
+    let t = theme.colors;
+    let cycle_effort = id == "effort-chip";
+    div()
+        .id(id)
+        .role(gpui::Role::Button)
+        .cursor_pointer()
+        .rounded(px(theme.radius_interactive))
+        .px_2p5()
+        .py_1()
+        .text_xs()
+        .bg(t.surface_hover)
+        .text_color(t.text_secondary)
+        .child(label)
+        .on_click(cx.listener(move |this, _event, _window, cx| {
+            if cycle_effort {
+                this.dispatch(Message::CycleEffort, cx);
+            } else {
+                this.dispatch(Message::CycleMode, cx);
             }
         }))
-        .child(Input::new(&this.composer).w_full())
-        .child(
-            Button::new("send-conversation")
-                .primary()
-                .label("Send")
-                .on_click(cx.listener(|this, event, window, cx| this.send(event, window, cx))),
-        )
 }
 
 impl Render for RootView {
