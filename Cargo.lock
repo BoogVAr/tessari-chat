@@ -5643,6 +5643,7 @@ name = "tessari-chat-app"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "futures",
  "gpui",
  "gpui-component",
  "gpui_platform",
@@ -5747,6 +5748,7 @@ name = "tessari-chat-ui"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "futures",
  "gpui",
  "gpui-component",
  "tessari-chat-constants",

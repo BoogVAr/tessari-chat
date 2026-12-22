@@ -3,10 +3,12 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use futures::StreamExt;
 use gpui::AppContext;
 use tessari_chat_core::chats::{Chat, Role};
-use tessari_chat_types::ChatId;
-use tessari_chat_ui::views::{ChatStore, RootView};
+use tessari_chat_core::engines::{ChatRequest, Engine, EngineEvent};
+use tessari_chat_types::{ChatId, EngineId};
+use tessari_chat_ui::views::{ChatStore, RootView, StreamEvent};
 
 use tessari_chat_app::Result;
 
@@ -27,6 +29,8 @@ fn data_root() -> Result<PathBuf> {
 
 struct StorageStore {
     chats: tessari_chat_storage::chats::ChatService,
+    engine: std::sync::Arc<dyn Engine>,
+    engine_id: EngineId,
 }
 
 #[async_trait::async_trait]
@@ -59,6 +63,62 @@ impl ChatStore for StorageStore {
             .await
             .map_err(|error| error.to_string())
     }
+
+    fn stream_reply(
+        &self,
+        chat_id: ChatId,
+        content: String,
+    ) -> futures::stream::BoxStream<'static, std::result::Result<StreamEvent, String>> {
+        let chats = self.chats.clone();
+        let engine = self.engine.clone();
+        let engine_id = self.engine_id.clone();
+        Box::pin(futures::stream::once(async move {
+            chats
+                .append_message(chat_id, Role::User, content)
+                .await
+                .map_err(|error| error.to_string())?;
+            let chat = chats
+                .get_chat(chat_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            let model = chat.title().to_string();
+            let request = ChatRequest::new(chat_id, engine_id, chat.messages().to_vec(), model)
+                .map_err(|error| error.to_string())?;
+            let events: Vec<std::result::Result<StreamEvent, String>> = engine
+                .stream_chat(request)
+                .map(|event| match event {
+                    Ok(EngineEvent::Token { delta }) => Ok(StreamEvent::Token(delta)),
+                    Ok(EngineEvent::Usage {
+                        prompt_tokens,
+                        completion_tokens,
+                    }) => Ok(StreamEvent::Usage {
+                        prompt_tokens,
+                        completion_tokens,
+                    }),
+                    Ok(EngineEvent::Done) => Err("__done__".to_string()),
+                    Err(error) => Err(error.to_string()),
+                })
+                .collect()
+                .await;
+            let mut text = String::new();
+            for event in &events {
+                if let Ok(StreamEvent::Token(delta)) = event {
+                    text.push_str(delta);
+                }
+            }
+            if !text.trim().is_empty() {
+                chats
+                    .append_message(chat_id, Role::Assistant, text)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+            let chat = chats
+                .get_chat(chat_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok(StreamEvent::Chat(chat))
+        }))
+    }
 }
 
 fn main() -> Result<()> {
@@ -80,6 +140,10 @@ fn main() -> Result<()> {
         });
     let store = Arc::new(StorageStore {
         chats: storage.chats(),
+        engine: std::sync::Arc::new(tessari_chat_infrastructure::engines::EchoEngine::new(
+            "No engine configured yet. Connect one in Settings → Engines (strata, atomic-chat, ollama, llama.cpp, mlx) — then I will answer with a real model.",
+        )),
+        engine_id: EngineId::new("echo"),
     });
 
     gpui_platform::application().run(move |cx: &mut gpui::App| {

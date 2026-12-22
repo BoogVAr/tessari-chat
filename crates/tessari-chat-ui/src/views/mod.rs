@@ -2,4 +2,4 @@
 
 mod root;
 
-pub use root::{ChatStore, RootView};
+pub use root::{ChatStore, RootView, StreamEvent};

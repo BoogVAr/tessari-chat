@@ -28,6 +28,29 @@ pub trait ChatStore: Send + Sync {
         chat_id: ChatId,
         content: String,
     ) -> std::result::Result<Chat, String>;
+    /// Streams an assistant reply: persists user + assistant messages,
+    /// yielding engine events (token deltas and usage) as they arrive.
+    fn stream_reply(
+        &self,
+        chat_id: ChatId,
+        content: String,
+    ) -> futures::stream::BoxStream<'static, std::result::Result<StreamEvent, String>>;
+}
+
+/// Events of a streaming reply.
+#[derive(Debug, Clone)]
+pub enum StreamEvent {
+    /// A chunk of assistant text.
+    Token(String),
+    /// Final usage statistics.
+    Usage {
+        /// Prompt tokens.
+        prompt_tokens: u64,
+        /// Completion tokens.
+        completion_tokens: u64,
+    },
+    /// Conversation state after persistence.
+    Chat(Chat),
 }
 
 /// Root view: owns the ephemeral UI state and drives the layout.
@@ -93,8 +116,7 @@ impl RootView {
         .detach();
     }
 
-    /// Sends the current draft (wired to the composer submit control in W007).
-    #[allow(dead_code)]
+    /// Sends the draft and streams the assistant reply.
     fn send(&mut self, _: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.state.draft.trim().to_string();
         if draft.is_empty() {
@@ -109,23 +131,83 @@ impl RootView {
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.dispatch(Message::DraftChanged(String::new()), cx);
         cx.spawn(async move |this, cx| {
-            let message = match chat_id {
-                Some(id) => match store.append_user_message(id, draft).await {
-                    Ok(chat) => Message::ChatUpserted(chat),
-                    Err(error) => Message::Error(error),
-                },
+            let chat_id = match chat_id {
+                Some(id) => id,
                 None => match store.create_chat().await {
-                    Ok(chat) => match store.append_user_message(chat.id(), draft).await {
-                        Ok(chat) => Message::ChatUpserted(chat),
-                        Err(error) => Message::Error(error),
-                    },
-                    Err(error) => Message::Error(error),
+                    Ok(chat) => chat.id(),
+                    Err(error) => {
+                        let _ = this.update(&mut *cx, |this, cx| {
+                            this.dispatch(Message::Error(error), cx)
+                        });
+                        return;
+                    }
                 },
             };
-            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+            {
+                let store = store.clone();
+                let draft = draft.clone();
+                let _ = this.update(&mut *cx, |this, cx| {
+                    this.dispatch(Message::ReplyStarted, cx)
+                });
+                let mut stream = store.stream_reply(chat_id, draft);
+                use futures::StreamExt;
+                while let Some(event) = stream.next().await {
+                    let message = match event {
+                        Ok(StreamEvent::Token(delta)) => Message::ReplyToken { delta },
+                        Ok(StreamEvent::Usage {
+                            prompt_tokens,
+                            completion_tokens,
+                        }) => Message::ReplyUsage {
+                            prompt_tokens,
+                            completion_tokens,
+                        },
+                        Ok(StreamEvent::Chat(chat)) => Message::ChatUpserted(chat),
+                        Err(error) => Message::Error(error),
+                    };
+                    let done = matches!(message, Message::ReplyFinished);
+                    let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+                    if done {
+                        break;
+                    }
+                }
+                let _ = this.update(&mut *cx, |this, cx| {
+                    this.dispatch(Message::ReplyFinished, cx)
+                });
+            }
         })
         .detach();
     }
+}
+
+fn composer_bar(
+    this: &RootView,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let t = theme.colors;
+    h_flex()
+        .w_full()
+        .rounded(px(theme.radius_composer))
+        .bg(t.surface_raised)
+        .border_1()
+        .border_color(t.border)
+        .p_3()
+        .items_center()
+        .gap(px(theme.space_2))
+        .child(Input::new(&this.composer).w_full())
+        .child(
+            Button::new("send-conversation")
+                .primary()
+                .label("Send")
+                .on_click(cx.listener(|this, event, window, cx| this.send(event, window, cx))),
+        )
+}
+
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or_default()
 }
 
 impl Render for RootView {
@@ -220,6 +302,36 @@ impl Render for RootView {
                         .flex_1()
                         .gap(px(theme.space_3))
                         .overflow_hidden()
+                        .children(self.state.streaming.as_ref().map(|reply| {
+                            h_flex()
+                                .gap(px(theme.space_2))
+                                .items_end()
+                                .child(
+                                    div()
+                                        .rounded(px(theme.radius_card))
+                                        .px_4()
+                                        .py_3()
+                                        .max_w(px(640.0))
+                                        .bg(t.surface_raised)
+                                        .text_color(t.text_primary)
+                                        .text_sm()
+                                        .child(if reply.text.is_empty() {
+                                            "…".to_string()
+                                        } else {
+                                            reply.text.clone()
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(t.text_secondary)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(format!(
+                                            "{:.1} tok/s",
+                                            reply.tokens_per_second(now_millis())
+                                        )),
+                                )
+                        }))
                         .children(chat.messages().iter().map(|message| {
                             let (background, color) = match message.role() {
                                 tessari_chat_core::chats::Role::User => {
@@ -236,7 +348,8 @@ impl Render for RootView {
                                 .text_color(color)
                                 .text_sm()
                                 .child(message.content().to_string())
-                        })),
+                        }))
+                        .child(composer_bar(self, &theme, cx)),
                 )
                 .into_any_element(),
             None => v_flex()
@@ -261,7 +374,12 @@ impl Render for RootView {
                         .border_1()
                         .border_color(t.border)
                         .p_4()
-                        .child(Input::new(&self.composer).w_full()),
+                        .child(Input::new(&self.composer).w_full())
+                        .child(h_flex().mt_2().justify_end().child(
+                            Button::new("send").primary().label("Send").on_click(
+                                cx.listener(|this, event, window, cx| this.send(event, window, cx)),
+                            ),
+                        )),
                 )
                 .into_any_element(),
         };

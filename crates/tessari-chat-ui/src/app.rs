@@ -18,6 +18,29 @@ pub struct AppState {
     pub chats_loaded: bool,
     /// Last error, kept as data with recovery (cleared on next action).
     pub last_error: Option<String>,
+    /// In-progress assistant reply (ephemeral streaming buffer).
+    pub streaming: Option<StreamingReply>,
+}
+
+/// A reply being streamed in, with live throughput.
+#[derive(Debug, Clone)]
+pub struct StreamingReply {
+    /// Text received so far.
+    pub text: String,
+    /// Generated tokens counted from the stream.
+    pub tokens: u64,
+    /// Prompt tokens reported by the engine.
+    pub prompt_tokens: u64,
+    /// Stream started at (for tok/s).
+    pub started_millis: i64,
+}
+
+impl StreamingReply {
+    /// Tokens per second over the elapsed wall time (tabular display value).
+    pub fn tokens_per_second(&self, now_millis: i64) -> f64 {
+        let elapsed_ms = now_millis.saturating_sub(self.started_millis).max(1);
+        self.tokens as f64 / (elapsed_ms as f64 / 1000.0)
+    }
 }
 
 /// Intent/fact messages; every state write flows through `update`.
@@ -34,6 +57,22 @@ pub enum Message {
     FilterChanged(String),
     /// A chat was persisted (created or appended).
     ChatUpserted(Chat),
+    /// Assistant reply started streaming.
+    ReplyStarted,
+    /// Next chunk of the assistant reply.
+    ReplyToken {
+        /// Text delta.
+        delta: String,
+    },
+    /// Usage statistics arrived.
+    ReplyUsage {
+        /// Prompt tokens.
+        prompt_tokens: u64,
+        /// Completion tokens.
+        completion_tokens: u64,
+    },
+    /// Assistant reply finished.
+    ReplyFinished,
     /// An operation failed; the message is user-facing.
     Error(String),
     /// Dismiss the current error.
@@ -58,7 +97,38 @@ impl AppState {
                 self.current = Some(self.chats[0].id());
                 self.last_error = None;
             }
-            Message::Error(message) => self.last_error = Some(message),
+            Message::ReplyStarted => {
+                self.streaming = Some(StreamingReply {
+                    text: String::new(),
+                    tokens: 0,
+                    prompt_tokens: 0,
+                    started_millis: now_millis(),
+                });
+            }
+            Message::ReplyToken { delta } => {
+                if let Some(reply) = &mut self.streaming {
+                    reply.text.push_str(&delta);
+                    reply.tokens = reply.tokens.saturating_add(1);
+                }
+            }
+            Message::ReplyUsage {
+                prompt_tokens,
+                completion_tokens,
+            } => {
+                if let Some(reply) = &mut self.streaming {
+                    reply.prompt_tokens = prompt_tokens;
+                    reply.tokens = completion_tokens.max(reply.tokens);
+                }
+            }
+            Message::ReplyFinished => {
+                // The worker persisted the full reply through the store;
+                // the ephemeral buffer simply closes.
+                self.streaming = None;
+            }
+            Message::Error(message) => {
+                self.streaming = None;
+                self.last_error = Some(message);
+            }
             Message::DismissError => self.last_error = None,
         }
     }
@@ -76,6 +146,13 @@ impl AppState {
         self.current
             .and_then(|id| self.chats.iter().find(|chat| chat.id() == id))
     }
+}
+
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -124,6 +201,26 @@ mod tests {
         assert!(state.last_error.is_some());
         state.update(Message::DismissError);
         assert!(state.last_error.is_none());
+    }
+
+    #[test]
+    fn streaming_reply_accumulates_and_measures_tps() {
+        let mut state = AppState::default();
+        state.update(Message::ReplyStarted);
+        state.update(Message::ReplyToken {
+            delta: "hel".into(),
+        });
+        state.update(Message::ReplyToken { delta: "lo".into() });
+        state.update(Message::ReplyUsage {
+            prompt_tokens: 3,
+            completion_tokens: 2,
+        });
+        let reply = state.streaming.as_ref().unwrap();
+        assert_eq!(reply.text, "hello");
+        assert_eq!(reply.tokens, 2);
+        assert!(reply.tokens_per_second(reply.started_millis + 1000) <= 2.0);
+        state.update(Message::ReplyFinished);
+        assert!(state.streaming.is_none());
     }
 
     #[test]
