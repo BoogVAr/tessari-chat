@@ -20,6 +20,8 @@ pub struct AppState {
     pub last_error: Option<String>,
     /// In-progress assistant reply (ephemeral streaming buffer).
     pub streaming: Option<StreamingReply>,
+    /// Active engine model label.
+    pub engine_label: Option<String>,
 }
 
 /// A reply being streamed in, with live throughput.
@@ -57,6 +59,8 @@ pub enum Message {
     FilterChanged(String),
     /// A chat was persisted (created or appended).
     ChatUpserted(Chat),
+    /// Active engine label loaded.
+    EngineLabel(String),
     /// Assistant reply started streaming.
     ReplyStarted,
     /// Next chunk of the assistant reply.
@@ -91,6 +95,7 @@ impl AppState {
             Message::NewChat => self.current = None,
             Message::DraftChanged(draft) => self.draft = draft,
             Message::FilterChanged(filter) => self.chat_filter = filter,
+            Message::EngineLabel(label) => self.engine_label = Some(label),
             Message::ChatUpserted(chat) => {
                 self.chats.retain(|existing| existing.id() != chat.id());
                 self.chats.insert(0, chat);

@@ -31,6 +31,56 @@ struct StorageStore {
     chats: tessari_chat_storage::chats::ChatService,
     engine: std::sync::Arc<dyn Engine>,
     engine_id: EngineId,
+    engine_label: String,
+}
+
+/// Builds the active engine from configuration.
+///
+/// `TESSARI_CHAT_ENGINE` env var: `openai:<base_url>:<model>` connects any
+/// OpenAI-compatible server (strata, atomic-chat, ollama, LM Studio, llama-server).
+/// Without it, an echo fallback keeps the chat UX end-to-end.
+fn configured_engine() -> (std::sync::Arc<dyn Engine>, EngineId, String) {
+    let parse = std::env::var("TESSARI_CHAT_ENGINE").ok().and_then(|value| {
+        let mut parts = value.splitn(3, ':');
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some("openai"), Some(base_url), Some(model))
+                if !base_url.is_empty() && !model.is_empty() =>
+            {
+                Some((base_url.to_string(), model.to_string()))
+            }
+            _ => None,
+        }
+    });
+    match parse {
+        Some((base_url, model)) => {
+            match tessari_chat_infrastructure::engines::OpenAiCompatibleEngine::new(
+                EngineId::new("primary"),
+                base_url.clone(),
+                model.clone(),
+            ) {
+                Ok(engine) => (
+                    std::sync::Arc::new(engine) as std::sync::Arc<dyn Engine>,
+                    EngineId::new("primary"),
+                    model,
+                ),
+                Err(error) => {
+                    eprintln!("TESSARI_CHAT_ENGINE ignored: {error}");
+                    echo_engine()
+                }
+            }
+        }
+        None => echo_engine(),
+    }
+}
+
+fn echo_engine() -> (std::sync::Arc<dyn Engine>, EngineId, String) {
+    (
+        std::sync::Arc::new(tessari_chat_infrastructure::engines::EchoEngine::new(
+            "No engine configured yet. Set TESSARI_CHAT_ENGINE=openai:<url>:<model> or connect one in Settings.",
+        )),
+        EngineId::new("echo"),
+        "No model".to_string(),
+    )
 }
 
 #[async_trait::async_trait]
@@ -62,6 +112,10 @@ impl ChatStore for StorageStore {
             .get_chat(chat_id)
             .await
             .map_err(|error| error.to_string())
+    }
+
+    async fn engine_label(&self) -> String {
+        self.engine_label.clone()
     }
 
     fn stream_reply(
@@ -138,12 +192,12 @@ fn main() -> Result<()> {
                 .block_on(tessari_chat_storage::Storage::in_memory())
                 .unwrap_or_else(|error| panic!("no storage available: {error}"))
         });
+    let (engine, engine_id, engine_label) = configured_engine();
     let store = Arc::new(StorageStore {
         chats: storage.chats(),
-        engine: std::sync::Arc::new(tessari_chat_infrastructure::engines::EchoEngine::new(
-            "No engine configured yet. Connect one in Settings → Engines (strata, atomic-chat, ollama, llama.cpp, mlx) — then I will answer with a real model.",
-        )),
-        engine_id: EngineId::new("echo"),
+        engine,
+        engine_id,
+        engine_label,
     });
 
     gpui_platform::application().run(move |cx: &mut gpui::App| {

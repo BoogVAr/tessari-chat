@@ -28,6 +28,9 @@ pub trait ChatStore: Send + Sync {
         chat_id: ChatId,
         content: String,
     ) -> std::result::Result<Chat, String>;
+    /// Display label of the active engine's model.
+    async fn engine_label(&self) -> String;
+
     /// Streams an assistant reply: persists user + assistant messages,
     /// yielding engine events (token deltas and usage) as they arrive.
     fn stream_reply(
@@ -72,10 +75,18 @@ impl RootView {
         .detach();
         let view = Self {
             state: AppState::default(),
-            store,
+            store: store.clone(),
             composer,
         };
         view.reload_chats(cx);
+        let store = view.store.clone();
+        cx.spawn(async move |this, cx| {
+            let label = store.engine_label().await;
+            let _ = this.update(&mut *cx, |this, cx| {
+                this.dispatch(Message::EngineLabel(label), cx)
+            });
+        })
+        .detach();
         view
     }
 
@@ -292,6 +303,11 @@ impl Render for RootView {
                 ),
             );
 
+        let engine_label = self
+            .state
+            .engine_label
+            .clone()
+            .unwrap_or_else(|| "No model loaded".to_string());
         let conversation = match current.clone() {
             Some(chat) => v_flex()
                 .flex_1()
