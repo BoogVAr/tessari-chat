@@ -1,0 +1,15 @@
+[package]
+name = "tessari-chat-daemons"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+tessari-chat-storage.workspace = true
+tessari-chat-core.workspace = true
+tessari-chat-types.workspace = true
+tessari-chat-constants.workspace = true
+tessari-chat-infrastructure.workspace = true
+tessari-chat-observability.workspace = true

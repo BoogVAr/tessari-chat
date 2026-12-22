@@ -1,0 +1,1 @@
+//! tessari-chat constants crate.

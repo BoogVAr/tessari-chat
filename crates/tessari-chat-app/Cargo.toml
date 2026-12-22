@@ -1,0 +1,19 @@
+[package]
+name = "tessari-chat-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+tessari-chat-constants.workspace = true
+tessari-chat-types.workspace = true
+tessari-chat-core.workspace = true
+tessari-chat-infrastructure.workspace = true
+tessari-chat-observability.workspace = true
+tessari-chat-storage.workspace = true
+tessari-chat-daemons.workspace = true
+tessari-chat-ui.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,11 @@
+[package]
+name = "tessari-chat-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+tessari-chat-types.workspace = true
+tessari-chat-constants.workspace = true

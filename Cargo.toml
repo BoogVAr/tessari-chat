@@ -1,0 +1,22 @@
+[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.100"
+license = "Apache-2.0"
+version = "0.0.1"
+
+[workspace.dependencies]
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tracing = "0.1"
+tessari-chat-constants = { path = "crates/tessari-chat-constants" }
+tessari-chat-types = { path = "crates/tessari-chat-types" }
+tessari-chat-core = { path = "crates/tessari-chat-core" }
+tessari-chat-observability = { path = "crates/tessari-chat-observability" }
+tessari-chat-infrastructure = { path = "crates/tessari-chat-infrastructure" }
+tessari-chat-storage = { path = "crates/tessari-chat-storage" }
+tessari-chat-daemons = { path = "crates/tessari-chat-daemons" }
+tessari-chat-ui = { path = "crates/tessari-chat-ui" }
