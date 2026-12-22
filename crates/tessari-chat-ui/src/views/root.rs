@@ -229,11 +229,21 @@ impl Render for RootView {
                     .items_center()
                     .justify_between()
                     .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.text_primary)
-                            .child("tessari"),
+                        h_flex()
+                            .items_center()
+                            .gap(px(theme.space_2))
+                            .child(
+                                gpui::svg()
+                                    .data(include_bytes!("../../assets/logo-mark-light.svg"))
+                                    .size(px(22.0)),
+                            )
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.text_primary)
+                                    .child("tessari"),
+                            ),
                     )
                     .child(
                         div()

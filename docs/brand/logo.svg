@@ -10,33 +10,27 @@
     </radialGradient>
   </defs>
 
-  <!-- square badge -->
   <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)"/>
 
-  <!-- cloud-circle outline: one continuous stroke with soft outward bumps -->
-  <path d="M96.84,60.78 L96.84,60.78 Q102.06,50.15 91.23,45.36 L87.09,40.42 Q84.25,28.93 72.87,32.22 L66.53,31.10 Q56.97,24.12 50.37,33.95 L44.79,37.17 Q32.98,37.97 34.24,49.74 L32.04,55.79 Q23.50,64.00 32.04,72.21 L34.24,78.26 Q32.98,90.03 44.79,90.83 L50.37,94.05 Q56.97,103.88 66.53,96.90 L72.87,95.78 Q84.25,99.07 87.09,87.58 L91.23,82.64 Q102.06,77.85 96.84,67.22 Z" fill="none" stroke="#F4F4FF" stroke-width="4.5" stroke-linejoin="round"/>
+  <path d="M101.82,60.29 L101.82,60.29 Q106.29,48.61 95.35,42.53 L90.59,36.85 Q86.50,25.03 74.22,27.40 L66.92,26.11 Q56.19,19.68 48.30,29.39 L41.88,33.10 Q29.53,35.07 29.73,47.58 L27.19,54.55 Q19.00,64.00 27.19,73.45 L29.73,80.42 Q29.53,92.93 41.88,94.90 L48.30,98.61 Q56.19,108.32 66.92,101.89 L74.22,100.60 Q86.50,102.97 90.59,91.15 L95.35,85.47 Q106.29,79.39 101.82,67.71 Z" fill="none" stroke="#F4F4FF" stroke-width="4.5" stroke-linejoin="round"/>
 
-  <!-- synapse links -->
-  <g stroke="#C9C8FA" stroke-width="3" stroke-linecap="round" opacity="0.9">
-    <line x1="42" y1="48" x2="86" y2="48"/>
-    <line x1="64" y1="48" x2="64" y2="88"/>
-    <line x1="64" y1="88" x2="42" y2="48" opacity="0.35"/>
-    <line x1="64" y1="88" x2="86" y2="48" opacity="0.35"/>
+  <g stroke="#E3E2FF" stroke-width="1.0" stroke-linecap="round">
+    <line x1="34" y1="57" x2="45" y2="49" opacity="0.28"/><line x1="34" y1="57" x2="45" y2="64" opacity="0.28"/><line x1="34" y1="57" x2="45" y2="79" opacity="0.28"/><line x1="34" y1="71" x2="45" y2="49" opacity="0.28"/><line x1="34" y1="71" x2="45" y2="64" opacity="0.28"/><line x1="34" y1="71" x2="45" y2="79" opacity="0.28"/><line x1="45" y1="49" x2="83" y2="49" opacity="0.26"/><line x1="45" y1="49" x2="83" y2="64" opacity="0.26"/><line x1="45" y1="49" x2="83" y2="79" opacity="0.26"/><line x1="45" y1="64" x2="83" y2="49" opacity="0.26"/><line x1="45" y1="64" x2="83" y2="64" opacity="0.26"/><line x1="45" y1="64" x2="83" y2="79" opacity="0.26"/><line x1="45" y1="79" x2="83" y2="49" opacity="0.26"/><line x1="45" y1="79" x2="83" y2="64" opacity="0.26"/><line x1="45" y1="79" x2="83" y2="79" opacity="0.26"/><line x1="83" y1="49" x2="95" y2="64" opacity="0.38"/><line x1="83" y1="64" x2="95" y2="64" opacity="0.38"/><line x1="83" y1="79" x2="95" y2="64" opacity="0.38"/>
   </g>
-
-  <!-- T -->
-  <g stroke="#F4F4FF" stroke-width="12" stroke-linecap="round">
-    <line x1="64" y1="46" x2="64" y2="90"/>
-    <line x1="40" y1="46" x2="88" y2="46"/>
+  <g fill="#E3E2FF">
+    <circle cx="34" cy="57" r="2.5" opacity="0.5"/><circle cx="34" cy="71" r="2.5" opacity="0.5"/><circle cx="45" cy="49" r="2.2" opacity="0.6"/><circle cx="45" cy="64" r="2.2" opacity="0.6"/><circle cx="45" cy="79" r="2.2" opacity="0.6"/><circle cx="83" cy="49" r="2.2" opacity="0.7"/><circle cx="83" cy="64" r="2.2" opacity="0.7"/><circle cx="83" cy="79" r="2.2" opacity="0.7"/>
   </g>
-
-  <!-- synapse nodes -->
   <g>
-    <circle cx="40" cy="46" r="10" fill="url(#glow)"/>
-    <circle cx="40" cy="46" r="6" fill="#FFFFFF"/>
-    <circle cx="88" cy="46" r="10" fill="url(#glow)"/>
-    <circle cx="88" cy="46" r="6" fill="#FFFFFF"/>
-    <circle cx="64" cy="90" r="11" fill="url(#glow)"/>
-    <circle cx="64" cy="90" r="6.5" fill="#FFFFFF"/>
+    <circle cx="95" cy="64" r="6" fill="url(#glow)"/>
+    <circle cx="95" cy="64" r="3" fill="#FFFFFF" opacity="0.95"/>
+  </g>
+
+  <g stroke="#F4F4FF" stroke-width="10" stroke-linecap="round">
+    <line x1="64" y1="52" x2="64" y2="84"/>
+    <line x1="49" y1="52" x2="79" y2="52"/>
+  </g>
+
+  <g fill="#6A67E8">
+    <circle cx="55" cy="52" r="1.9"/><circle cx="64" cy="52" r="1.9"/><circle cx="73" cy="52" r="1.9"/><circle cx="64" cy="62" r="1.9"/><circle cx="64" cy="71" r="1.9"/><circle cx="64" cy="80" r="1.9"/>
   </g>
 </svg>
