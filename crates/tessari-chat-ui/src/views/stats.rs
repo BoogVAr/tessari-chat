@@ -79,9 +79,19 @@ pub(super) fn format_count(value: u64) -> String {
     }
 }
 
+/// Human-readable elapsed time (83000 -> "1m 23s"); sub-minute -> "42s".
+pub(super) fn format_elapsed(millis: i64) -> String {
+    let seconds = millis.max(0) / 1000;
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else {
+        format!("{}m {:02}s", seconds / 60, seconds % 60)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::format_count;
+    use super::{format_count, format_elapsed};
 
     #[test]
     fn format_count_scales_thousands() {
@@ -89,5 +99,12 @@ mod tests {
         assert_eq!(format_count(999), "999");
         assert_eq!(format_count(28_800), "28.8K");
         assert_eq!(format_count(262_144), "262.1K");
+    }
+
+    #[test]
+    fn format_elapsed_splits_minutes_and_seconds() {
+        assert_eq!(format_elapsed(400), "0s");
+        assert_eq!(format_elapsed(83_000), "1m 23s");
+        assert_eq!(format_elapsed(163_000), "2m 43s");
     }
 }

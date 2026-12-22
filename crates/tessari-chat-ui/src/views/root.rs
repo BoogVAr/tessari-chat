@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    div, px, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled,
-    Window,
+    div, px, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, Styled, Window,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -17,7 +17,7 @@ use crate::app::{AppState, Message};
 use super::models::{models_panel, LoadPreset, ModelListItem};
 use super::monitor::monitor_panel;
 use super::sidebar::sidebar;
-use super::stats::top_bar_stats;
+use super::stats::{format_count, format_elapsed, now_millis, top_bar_stats};
 use crate::theme::Theme;
 
 /// Storage port the composition root injects (keeps the UI free of storage deps).
@@ -49,6 +49,9 @@ pub trait ChatStore: Send + Sync {
         path: String,
         preset: LoadPreset,
     ) -> std::result::Result<String, String>;
+
+    /// Stops the active engine and releases its resources.
+    async fn unload_model(&self) -> std::result::Result<(), String>;
 
     /// Streams an assistant reply: persists user + assistant messages,
     /// yielding engine events (token deltas and usage) as they arrive.
@@ -172,6 +175,11 @@ impl RootView {
 
     /// Sends the draft and streams the assistant reply.
     fn send(&mut self, _: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.send_draft(window, cx);
+    }
+
+    /// Shared send path for the button and the Cmd+Enter shortcut.
+    fn send_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.state.draft.trim().to_string();
         if draft.is_empty() {
             return;
@@ -248,6 +256,12 @@ fn composer_bar(
         .p_3()
         .items_center()
         .gap(px(theme.space_2))
+        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+            // Cmd+Enter sends from the keyboard; plain Enter stays a newline.
+            if event.keystroke.key.as_str() == "enter" && event.keystroke.modifiers.platform {
+                this.send_draft(window, cx);
+            }
+        }))
         .child(Input::new(&this.composer).w_full())
         .child(
             Button::new("send-conversation")
@@ -291,21 +305,38 @@ impl Render for RootView {
                         .gap(px(theme.space_3))
                         .overflow_hidden()
                         .children(self.state.streaming.as_ref().map(|reply| {
-                            h_flex().gap(px(theme.space_2)).items_end().child(
-                                div()
-                                    .rounded(px(theme.radius_card))
-                                    .px_4()
-                                    .py_3()
-                                    .max_w(px(640.0))
-                                    .bg(t.surface_raised)
-                                    .text_color(t.text_primary)
-                                    .text_sm()
-                                    .child(if reply.text.is_empty() {
-                                        "…".to_string()
-                                    } else {
-                                        reply.text.clone()
-                                    }),
-                            )
+                            let now = now_millis();
+                            let elapsed = now.saturating_sub(reply.started_millis);
+                            let mut column = v_flex().gap(px(theme.space_2)).items_start().child(
+                                h_flex()
+                                    .gap(px(theme.space_3))
+                                    .items_center()
+                                    .child(
+                                        div().w(px(6.0)).h(px(6.0)).rounded(px(3.0)).bg(t.accent),
+                                    )
+                                    .child(div().text_xs().text_color(t.text_secondary).child(
+                                        format!(
+                                            "Thinking…  {:.1} tok/s  {}  {} tokens",
+                                            reply.tokens_per_second(now),
+                                            format_elapsed(elapsed),
+                                            format_count(reply.tokens),
+                                        ),
+                                    )),
+                            );
+                            if !reply.text.is_empty() {
+                                column = column.child(
+                                    div()
+                                        .rounded(px(theme.radius_card))
+                                        .px_4()
+                                        .py_3()
+                                        .max_w(px(640.0))
+                                        .bg(t.surface_raised)
+                                        .text_color(t.text_primary)
+                                        .text_sm()
+                                        .child(reply.text.clone()),
+                                );
+                            }
+                            column.into_any_element()
                         }))
                         .children(chat.messages().iter().map(|message| {
                             let (background, color) = match message.role() {

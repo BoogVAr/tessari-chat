@@ -158,6 +158,12 @@ impl tessari_chat_core::engines::Engine for LlamaCppEngine {
     fn context_window(&self) -> Option<u64> {
         Some(u64::from(self.placement.context_tokens))
     }
+
+    fn shutdown(&self) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.stop().await;
+        })
+    }
 }
 
 #[cfg(test)]

@@ -20,6 +20,14 @@ pub trait Engine: Send + Sync {
     fn context_window(&self) -> Option<u64> {
         None
     }
+
+    /// Stops the engine and releases its resources.
+    ///
+    /// Default: no-op (remote engines hold nothing to release). Managed
+    /// sidecars override this to terminate their child process.
+    fn shutdown(&self) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
 }
 
 #[cfg(test)]

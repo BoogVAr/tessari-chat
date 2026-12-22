@@ -52,6 +52,18 @@ impl RootView {
         })
         .detach();
     }
+
+    pub(super) fn unload_model(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.unload_model().await {
+                Ok(()) => Message::ModelUnloaded,
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
 }
 
 pub(super) fn models_panel(
@@ -61,17 +73,54 @@ pub(super) fn models_panel(
 ) -> impl IntoElement {
     let t = theme.colors;
     let loading = this.state.loading_model.clone();
-    v_flex()
+    let panel = v_flex()
         .flex_1()
         .h_full()
         .p_6()
         .gap(px(theme.space_4))
         .child(
-            div()
-                .text_base()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.text_primary)
-                .child("Models on this computer"),
+            h_flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child("Models on this computer"),
+                )
+                .child(
+                    this.state
+                        .engine_label
+                        .as_ref()
+                        .map(|label| {
+                            h_flex()
+                                .gap(px(theme.space_2))
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(t.text_secondary)
+                                        .child(format!("Loaded: {label}")),
+                                )
+                                .child(
+                                    Button::new("unload-model")
+                                        .outline()
+                                        .label("Unload")
+                                        .on_click(cx.listener(|this, _event, _window, cx| {
+                                            super::RootView::unload_model(this, cx);
+                                        })),
+                                )
+                                .into_any_element()
+                        })
+                        .unwrap_or_else(|| {
+                            div()
+                                .text_xs()
+                                .text_color(t.text_secondary)
+                                .child("No model loaded")
+                                .into_any_element()
+                        }),
+                ),
         )
         .child(
             div()
@@ -165,7 +214,8 @@ pub(super) fn models_panel(
                                 .into_any_element()
                         })
                 })),
-        )
+        );
+    panel
 }
 
 fn preset_button(

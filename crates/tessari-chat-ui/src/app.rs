@@ -93,6 +93,8 @@ pub enum Message {
     ModelLoadStarted(String),
     /// A model finished loading (engine label).
     ModelLoadFinished(String),
+    /// The active model was unloaded; no engine serves replies.
+    ModelUnloaded,
     /// Context window of the active engine became known.
     ContextWindow(Option<u64>),
     /// Assistant reply started streaming.
@@ -146,6 +148,11 @@ impl AppState {
             Message::ModelLoadFinished(label) => {
                 self.loading_model = None;
                 self.engine_label = Some(label);
+            }
+            Message::ModelUnloaded => {
+                self.engine_label = None;
+                self.context_window = None;
+                self.streaming = None;
             }
             Message::ContextWindow(window) => self.context_window = window,
             Message::ChatUpserted(chat) => {

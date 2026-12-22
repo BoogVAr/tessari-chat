@@ -177,6 +177,26 @@ impl ChatStore for StorageStore {
         .await
     }
 
+    async fn unload_model(&self) -> std::result::Result<(), String> {
+        // Terminating the sidecar and clearing the slot is engine work:
+        // bridged onto the shared runtime like every other engine call.
+        let active = self.active.clone();
+        bridge(async move {
+            // Take the engine out and drop the write guard before awaiting
+            // the shutdown (no lock held across the suspension point).
+            let engine = {
+                let mut slot = active.write().await;
+                slot.label = "No model loaded".to_string();
+                slot.engine.take()
+            };
+            if let Some(engine) = engine {
+                engine.shutdown().await;
+            }
+            Ok(())
+        })
+        .await
+    }
+
     fn stream_reply(
         &self,
         chat_id: ChatId,
