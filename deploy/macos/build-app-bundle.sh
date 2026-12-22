@@ -10,6 +10,15 @@ BIN="$ROOT/target/release/tessari-chat-app"
 
 test -x "$BIN" || { echo "release binary missing; run cargo build --release first" >&2; exit 1; }
 
+# Freshness guard: refuse to ship a release binary older than the newest
+# source file — a stale binary once reproduced a crash whose fix was
+# already committed, because the rebuild step was skipped.
+NEWEST_SRC="$(find "$ROOT/crates" -name '*.rs' -newer "$BIN" -print -quit 2>/dev/null || true)"
+if [ -n "$NEWEST_SRC" ]; then
+  echo "release binary is older than $NEWEST_SRC; run cargo build --release first" >&2
+  exit 1
+fi
+
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/tessari-chat"
