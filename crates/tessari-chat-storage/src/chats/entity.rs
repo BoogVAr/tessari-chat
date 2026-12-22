@@ -16,6 +16,9 @@ pub(crate) struct ChatEntity {
     /// Owning project id (uuid string), when grouped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    /// Working directory for file/tools work in this chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
 }
 
 /// Stored project row (a named group of chats).
@@ -42,6 +45,9 @@ pub(crate) struct MessageEntity {
     pub role: String,
     /// Message body.
     pub content: String,
+    /// Attached file/image path (drag & drop), when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment_path: Option<String>,
     /// Creation time (unix millis).
     pub created_at_millis: i64,
 }

@@ -135,6 +135,7 @@ mod tests {
             created_at_millis: 1,
             updated_at_millis: 1,
             project_id: None,
+            working_dir: None,
         }
     }
 
@@ -150,6 +151,7 @@ mod tests {
             chat_id: "a".to_string(),
             role: "user".to_string(),
             content: "hi".to_string(),
+            attachment_path: None,
             created_at_millis: 2,
         };
         repo.append_message(&message).await.unwrap();

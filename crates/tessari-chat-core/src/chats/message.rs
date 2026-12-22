@@ -44,6 +44,7 @@ pub struct ChatMessage {
     role: Role,
     content: String,
     created_at: SystemTime,
+    attachment_path: Option<String>,
 }
 
 impl ChatMessage {
@@ -65,7 +66,19 @@ impl ChatMessage {
             role,
             content,
             created_at,
+            attachment_path: None,
         })
+    }
+
+    /// Attaches a file/image path (drag & drop); builder style.
+    pub fn with_attachment(mut self, path: impl Into<String>) -> Self {
+        self.attachment_path = Some(path.into());
+        self
+    }
+
+    /// Attached file/image path, when the message carries one.
+    pub fn attachment_path(&self) -> Option<&str> {
+        self.attachment_path.as_deref()
     }
 
     /// Message id.

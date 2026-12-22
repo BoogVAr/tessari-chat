@@ -38,6 +38,7 @@ impl ChatService {
             created_at_millis: now,
             updated_at_millis: now,
             project_id: project_id.map(|id| id.to_string()),
+            working_dir: None,
         };
         self.repository.save_chat(&entity).await?;
         Self::entity_to_chat(entity, Vec::new())
@@ -49,6 +50,7 @@ impl ChatService {
         chat_id: ChatId,
         role: Role,
         content: impl Into<String>,
+        attachment_path: Option<String>,
     ) -> Result<ChatMessage> {
         let content = content.into();
         let entity = MessageEntity {
@@ -56,6 +58,7 @@ impl ChatService {
             chat_id: chat_id.to_string(),
             role: role.as_str().to_string(),
             content,
+            attachment_path,
             created_at_millis: now_millis()?,
         };
         let message = Self::entity_to_message(&entity)?;
@@ -70,6 +73,7 @@ impl ChatService {
             created_at_millis: system_to_millis(chat.created_at())?,
             updated_at_millis: entity.created_at_millis,
             project_id: chat.project_id().map(|id| id.to_string()),
+            working_dir: chat.working_dir().map(str::to_string),
         };
         self.repository.save_chat(&updated).await?;
         Ok(message)
@@ -114,6 +118,7 @@ impl ChatService {
             created_at_millis: system_to_millis(chat.created_at())?,
             updated_at_millis: now_millis()?,
             project_id: chat.project_id().map(|id| id.to_string()),
+            working_dir: chat.working_dir().map(str::to_string),
         };
         self.repository.save_chat(&updated).await?;
         Self::entity_to_chat(updated, chat.messages().to_vec())
@@ -122,6 +127,22 @@ impl ChatService {
     /// Lists messages of a conversation in order.
     pub async fn messages(&self, chat_id: ChatId) -> Result<Vec<ChatMessage>> {
         self.messages_for(&chat_id.to_string()).await
+    }
+
+    /// Sets the chat's working directory (file/tools work happens there).
+    pub async fn set_chat_working_dir(&self, chat_id: ChatId, working_dir: String) -> Result<Chat> {
+        let mut chat = self.load_chat(chat_id).await?;
+        chat.set_working_dir(working_dir);
+        let updated = ChatEntity {
+            id: chat.id().to_string(),
+            title: chat.title().to_string(),
+            created_at_millis: system_to_millis(chat.created_at())?,
+            updated_at_millis: now_millis()?,
+            project_id: chat.project_id().map(|id| id.to_string()),
+            working_dir: chat.working_dir().map(str::to_string),
+        };
+        self.repository.save_chat(&updated).await?;
+        Self::entity_to_chat(updated, chat.messages().to_vec())
     }
 
     /// Creates a new project.
@@ -209,6 +230,7 @@ impl ChatService {
                 .as_deref()
                 .map(parse_project_id)
                 .transpose()?,
+            entity.working_dir,
         ))
     }
 
@@ -234,6 +256,10 @@ impl ChatService {
             entity.content.clone(),
             millis_to_system(entity.created_at_millis)?,
         )
+        .map(|message| match &entity.attachment_path {
+            Some(path) => message.with_attachment(path.clone()),
+            None => message,
+        })
         .map_err(|error| crate::Error::Decode(error.to_string()))
     }
 }
@@ -283,7 +309,7 @@ mod tests {
         let service = service();
         let chat = service.create_chat(None, None).await.unwrap();
         service
-            .append_message(chat.id(), Role::User, "Hello tessari")
+            .append_message(chat.id(), Role::User, "Hello tessari", None)
             .await
             .unwrap();
         let loaded = service.get_chat(chat.id()).await.unwrap();
@@ -303,7 +329,7 @@ mod tests {
             .await
             .unwrap();
         service
-            .append_message(first.id(), Role::User, "bump")
+            .append_message(first.id(), Role::User, "bump", None)
             .await
             .unwrap();
         let chats = service.list_chats().await.unwrap();
@@ -334,7 +360,7 @@ mod tests {
         let service = service();
         let chat = service.create_chat(None, None).await.unwrap();
         service
-            .append_message(chat.id(), Role::User, "to be deleted")
+            .append_message(chat.id(), Role::User, "to be deleted", None)
             .await
             .unwrap();
         service.delete_chat(chat.id()).await.unwrap();
@@ -390,6 +416,36 @@ mod tests {
                 .await,
             Err(crate::Error::ProjectNotFound)
         ));
+    }
+
+    #[tokio::test]
+    async fn working_dir_and_attachment_round_trip() {
+        let service = service();
+        let chat = service.create_chat(None, None).await.unwrap();
+        let updated = service
+            .set_chat_working_dir(chat.id(), "/tmp/work".to_string())
+            .await
+            .unwrap();
+        assert_eq!(updated.working_dir(), Some("/tmp/work"));
+        assert_eq!(
+            service.get_chat(chat.id()).await.unwrap().working_dir(),
+            Some("/tmp/work")
+        );
+
+        service
+            .append_message(
+                chat.id(),
+                Role::User,
+                "see this",
+                Some("/tmp/work/pic.png".to_string()),
+            )
+            .await
+            .unwrap();
+        let loaded = service.get_chat(chat.id()).await.unwrap();
+        assert_eq!(
+            loaded.messages()[0].attachment_path(),
+            Some("/tmp/work/pic.png")
+        );
     }
 
     #[tokio::test]

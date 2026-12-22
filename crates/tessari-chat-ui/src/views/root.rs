@@ -71,11 +71,18 @@ pub trait ChatStore: Send + Sync {
     /// Cancels the in-flight reply: the store drops the engine request and
     /// persists whatever text already arrived.
     fn cancel_reply(&self);
-    /// Persists a user message in the conversation.
+    /// Persists a user message (optionally with an attachment) in the conversation.
     async fn append_user_message(
         &self,
         chat_id: ChatId,
         content: String,
+        attachment_path: Option<String>,
+    ) -> std::result::Result<Chat, String>;
+    /// Sets the chat's working directory (file/tools work happens there).
+    async fn set_chat_working_dir(
+        &self,
+        chat_id: ChatId,
+        working_dir: String,
     ) -> std::result::Result<Chat, String>;
     /// Display label of the active engine's model.
     async fn engine_label(&self) -> String;
@@ -107,6 +114,7 @@ pub trait ChatStore: Send + Sync {
         &self,
         chat_id: ChatId,
         content: String,
+        attachment_path: Option<String>,
     ) -> futures::stream::BoxStream<'static, std::result::Result<StreamEvent, String>>;
 }
 
@@ -389,6 +397,36 @@ impl RootView {
         }
     }
 
+    /// Opens the native folder picker and stores the choice on the chat.
+    pub(crate) fn pick_working_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = self.state.current_chat().cloned() else {
+            return;
+        };
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose the chat's working folder".into()),
+        });
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let picked = match receiver.await {
+                Ok(Ok(Some(mut paths))) => paths.pop(),
+                _ => None,
+            };
+            let Some(path) = picked else { return };
+            let message = match store
+                .set_chat_working_dir(chat.id(), path.to_string_lossy().into_owned())
+                .await
+            {
+                Ok(chat) => Message::ChatUpserted(chat),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
     /// Runs the online catalog search from the search box.
     pub(crate) fn run_catalog_search(&mut self, cx: &mut Context<Self>) {
         let query = self.catalog_search_input.read(cx).value().to_string();
@@ -495,6 +533,9 @@ impl RootView {
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.dispatch(Message::DraftChanged(String::new()), cx);
         // Show the user's message immediately; storage confirms it later.
+        let attachment = self.state.draft_attachment.take();
+        self.state.pending_attachment = attachment.clone();
+        self.dispatch(Message::SetDraftAttachment(None), cx);
         self.dispatch(Message::PendingUser(Some(draft.clone())), cx);
         cx.spawn(async move |this, cx| {
             let chat_id = match chat_id {
@@ -515,7 +556,7 @@ impl RootView {
                 let _ = this.update(&mut *cx, |this, cx| {
                     this.dispatch(Message::ReplyStarted, cx)
                 });
-                let mut stream = store.stream_reply(chat_id, draft);
+                let mut stream = store.stream_reply(chat_id, draft, attachment);
                 use futures::StreamExt;
                 while let Some(event) = stream.next().await {
                     let message = match event {
@@ -551,7 +592,19 @@ fn composer_bar(
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let t = theme.colors;
+    let current_chat = this.state.current_chat().cloned();
     v_flex()
+        .id("composer-card")
+        .on_drop(
+            cx.listener(|this, event: &gpui::ExternalPaths, _window, cx| {
+                if let Some(path) = event.paths().first() {
+                    this.dispatch(
+                        Message::SetDraftAttachment(Some(path.to_string_lossy().into_owned())),
+                        cx,
+                    );
+                }
+            }),
+        )
         .w_full()
         .rounded(px(theme.radius_composer))
         .bg(t.surface_raised)
@@ -559,6 +612,7 @@ fn composer_bar(
         .border_color(t.border)
         .p_3()
         .gap(px(theme.space_2))
+        .child(folder_chip(this, current_chat.as_ref(), theme, cx))
         .child(
             h_flex()
                 .relative()
@@ -584,7 +638,35 @@ fn composer_bar(
                     this.state
                         .composer_menu
                         .map(|menu| composer_menu(this, menu, theme, cx)),
-                ),
+                )
+                .children(this.state.draft_attachment.as_ref().map(|path| {
+                    let file_name = std::path::Path::new(path)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.clone());
+                    h_flex()
+                        .items_center()
+                        .gap(px(theme.space_1))
+                        .rounded(px(theme.radius_interactive))
+                        .px_2p5()
+                        .py_1()
+                        .text_xs()
+                        .bg(t.surface_hover)
+                        .text_color(t.text_secondary)
+                        .child(format!("\u{1F4CE} {file_name}"))
+                        .child(
+                            div()
+                                .id("clear-attachment")
+                                .role(gpui::Role::Button)
+                                .cursor_pointer()
+                                .child("\u{2715}")
+                                .on_click(cx.listener(move |this, _event, _window, cx| {
+                                    let _ = &file_name;
+                                    this.dispatch(Message::SetDraftAttachment(None), cx);
+                                })),
+                        )
+                        .into_any_element()
+                })),
         )
         .child(
             h_flex()
@@ -620,6 +702,79 @@ fn composer_bar(
                         )
                 }),
         )
+}
+
+/// Per-chat working-directory chip above the composer (strata style).
+fn folder_chip(
+    _this: &RootView,
+    chat: Option<&tessari_chat_core::chats::Chat>,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let t = theme.colors;
+    let (label, has_dir) = match chat.and_then(|chat| chat.working_dir()) {
+        Some(dir) => {
+            let name = std::path::Path::new(dir)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| dir.to_string());
+            (format!("\u{1F4C1} {name}"), true)
+        }
+        None => ("\u{1F4C1} Select a folder".to_string(), false),
+    };
+    div()
+        .id("working-folder-chip")
+        .role(gpui::Role::Button)
+        .cursor_pointer()
+        .rounded(px(theme.radius_interactive))
+        .px_2p5()
+        .py_1()
+        .text_xs()
+        .bg(if has_dir {
+            t.surface_hover
+        } else {
+            gpui::transparent_black()
+        })
+        .text_color(t.text_secondary)
+        .child(label)
+        .on_click(cx.listener(move |this, _event, _window, cx| {
+            this.pick_working_folder(cx);
+        }))
+}
+
+/// Attachment line for a message bubble: image preview or file chip.
+fn attachment_element(path: &str, theme: &crate::theme::Theme) -> gpui::AnyElement {
+    let t = theme.colors;
+    let file_name = std::path::Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string());
+    let is_image = matches!(
+        std::path::Path::new(path)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_lowercase)
+            .as_deref(),
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp")
+    );
+    if is_image {
+        gpui::img(path.to_string())
+            .max_w(px(360.0))
+            .rounded(px(theme.radius_card))
+            .into_any_element()
+    } else {
+        h_flex()
+            .items_center()
+            .gap(px(theme.space_1))
+            .rounded(px(theme.radius_interactive))
+            .px_2p5()
+            .py_1()
+            .bg(t.surface_hover)
+            .text_color(t.text_secondary)
+            .text_xs()
+            .child(format!("\u{1F4CE} {file_name}"))
+            .into_any_element()
+    }
 }
 
 /// One strata-style composer selector chip; clicking opens its dropdown menu.
@@ -762,6 +917,11 @@ impl Render for RootView {
                                 .text_color(color)
                                 .text_sm()
                                 .child(message.content().to_string())
+                                .children(
+                                    message
+                                        .attachment_path()
+                                        .map(|path| attachment_element(path, &theme)),
+                                )
                         }))
                         .children(self.state.pending_user.as_ref().map(|content| {
                             div()
@@ -773,6 +933,12 @@ impl Render for RootView {
                                 .text_color(t.text_on_accent)
                                 .text_sm()
                                 .child(content.clone())
+                                .children(
+                                    self.state
+                                        .pending_attachment
+                                        .as_deref()
+                                        .map(|path| attachment_element(path, &theme)),
+                                )
                                 .into_any_element()
                         }))
                         .children(self.state.streaming.as_ref().map(|reply| {

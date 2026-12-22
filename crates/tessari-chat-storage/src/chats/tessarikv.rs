@@ -269,6 +269,7 @@ mod tests {
             chat_id: CHAT_UUID.to_string(),
             role: "user".to_string(),
             content: String::new(),
+            attachment_path: None,
             created_at_millis: millis,
         }
     }

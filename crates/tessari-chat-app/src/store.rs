@@ -231,13 +231,25 @@ impl ChatStore for StorageStore {
         &self,
         chat_id: ChatId,
         content: String,
+        attachment_path: Option<String>,
     ) -> std::result::Result<Chat, String> {
         self.chats
-            .append_message(chat_id, Role::User, content)
+            .append_message(chat_id, Role::User, content, attachment_path)
             .await
             .map_err(|error| error.to_string())?;
         self.chats
             .get_chat(chat_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn set_chat_working_dir(
+        &self,
+        chat_id: ChatId,
+        working_dir: String,
+    ) -> std::result::Result<Chat, String> {
+        self.chats
+            .set_chat_working_dir(chat_id, working_dir)
             .await
             .map_err(|error| error.to_string())
     }
@@ -350,6 +362,7 @@ impl ChatStore for StorageStore {
         &self,
         chat_id: ChatId,
         content: String,
+        attachment_path: Option<String>,
     ) -> futures::stream::BoxStream<'static, std::result::Result<StreamEvent, String>> {
         let chats = self.chats.clone();
         let fallback = (self.engine.clone(), self.engine_id.clone());
@@ -371,7 +384,7 @@ impl ChatStore for StorageStore {
                 }
             };
             if let Err(error) = chats
-                .append_message(chat_id, Role::User, content)
+                .append_message(chat_id, Role::User, content, attachment_path)
                 .await
                 .map_err(|error| error.to_string())
             {
@@ -426,7 +439,7 @@ impl ChatStore for StorageStore {
             }
             if !text.trim().is_empty() {
                 if let Err(error) = chats
-                    .append_message(chat_id, Role::Assistant, text)
+                    .append_message(chat_id, Role::Assistant, text, None)
                     .await
                     .map_err(|error| error.to_string())
                 {

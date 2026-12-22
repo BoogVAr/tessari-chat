@@ -18,6 +18,7 @@ pub struct Chat {
     updated_at: SystemTime,
     messages: Vec<ChatMessage>,
     project_id: Option<ProjectId>,
+    working_dir: Option<String>,
 }
 
 impl Chat {
@@ -30,6 +31,7 @@ impl Chat {
             updated_at: now,
             messages: Vec::new(),
             project_id: None,
+            working_dir: None,
         }
     }
 
@@ -41,6 +43,7 @@ impl Chat {
         updated_at: SystemTime,
         messages: Vec<ChatMessage>,
         project_id: Option<ProjectId>,
+        working_dir: Option<String>,
     ) -> Self {
         Self {
             id,
@@ -49,6 +52,7 @@ impl Chat {
             updated_at,
             messages,
             project_id,
+            working_dir,
         }
     }
 
@@ -125,6 +129,16 @@ impl Chat {
     /// Moves the conversation into (or out of) a project.
     pub fn set_project_id(&mut self, project_id: Option<ProjectId>) {
         self.project_id = project_id;
+    }
+
+    /// The chat's working directory (file/tools work happens there).
+    pub fn working_dir(&self) -> Option<&str> {
+        self.working_dir.as_deref()
+    }
+
+    /// Sets the chat's working directory.
+    pub fn set_working_dir(&mut self, working_dir: impl Into<String>) {
+        self.working_dir = Some(working_dir.into());
     }
 }
 

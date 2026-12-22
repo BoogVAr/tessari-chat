@@ -20,7 +20,7 @@ async fn chats_survive_reopen() {
         let chats = storage.chats();
         let chat = chats.create_chat(None, None).await.unwrap();
         chats
-            .append_message(chat.id(), Role::User, "persist me")
+            .append_message(chat.id(), Role::User, "persist me", None)
             .await
             .unwrap();
         chat.id()

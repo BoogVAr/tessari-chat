@@ -110,6 +110,10 @@ pub struct AppState {
     pub streaming: Option<StreamingReply>,
     /// User message shown immediately after sending, before storage confirms it.
     pub pending_user: Option<String>,
+    /// Attachment path riding with the pending/sent user message.
+    pub pending_attachment: Option<String>,
+    /// Attachment staged in the composer (drag & drop), not sent yet.
+    pub draft_attachment: Option<String>,
     /// Active engine model label.
     pub engine_label: Option<String>,
     /// Sidebar navigation.
@@ -273,6 +277,8 @@ pub enum Message {
     SetMode(ComposerMode),
     /// User message shown immediately after sending (cleared when stored).
     PendingUser(Option<String>),
+    /// Stages or clears a composer attachment (drag & drop).
+    SetDraftAttachment(Option<String>),
     /// Filter changed.
     FilterChanged(String),
     /// A chat was persisted (created or appended).
@@ -396,6 +402,7 @@ impl AppState {
                 self.composer_menu = None;
             }
             Message::PendingUser(message) => self.pending_user = message,
+            Message::SetDraftAttachment(path) => self.draft_attachment = path,
             Message::FilterChanged(filter) => self.chat_filter = filter,
             Message::EngineLabel(label) => self.engine_label = Some(label),
             Message::Nav(nav) => self.nav = nav,
@@ -428,6 +435,7 @@ impl AppState {
                 self.current = Some(self.chats[0].id());
                 self.last_error = None;
                 self.pending_user = None;
+                self.pending_attachment = None;
                 if self.renaming == Some(RenameSubject::Chat(id)) {
                     self.renaming = None;
                 }
@@ -546,10 +554,12 @@ impl AppState {
                 // the ephemeral buffer simply closes.
                 self.streaming = None;
                 self.pending_user = None;
+                self.pending_attachment = None;
             }
             Message::Error(message) => {
                 self.streaming = None;
                 self.pending_user = None;
+                self.pending_attachment = None;
                 self.last_error = Some(message);
             }
             Message::DismissError => self.last_error = None,
@@ -734,6 +744,7 @@ mod tests {
             std::time::SystemTime::now(),
             std::time::SystemTime::now(),
             Vec::new(),
+            None,
             None,
         );
         state.update(Message::ChatUpserted(renamed));
