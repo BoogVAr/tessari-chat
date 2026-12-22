@@ -467,7 +467,7 @@ impl Render for RootView {
                                             div()
                                                 .text_xs()
                                                 .text_color(t.text_secondary)
-                                                .child("No model loaded"),
+                                                .child(engine_label.clone()),
                                         )
                                         .child(
                                             Button::new("choose-model")

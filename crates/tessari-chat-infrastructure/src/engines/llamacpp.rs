@@ -10,6 +10,8 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 
+use tessari_chat_core::engines::MemoryPlacement;
+
 use super::OpenAiCompatibleEngine;
 
 /// How long we wait for the server to answer its port.
@@ -21,6 +23,7 @@ pub struct LlamaCppEngine {
     server_binary: PathBuf,
     model_path: PathBuf,
     port: u16,
+    placement: MemoryPlacement,
     inner: OpenAiCompatibleEngine,
 }
 
@@ -50,8 +53,41 @@ impl LlamaCppEngine {
             server_binary: server_binary.into(),
             model_path,
             port,
+            placement: MemoryPlacement::default(),
             inner,
         })
+    }
+
+    /// Sets the memory placement policy (GPU layers / RAM pinning / SSD spill).
+    pub fn with_placement(mut self, placement: MemoryPlacement) -> Self {
+        self.placement = placement;
+        self
+    }
+
+    /// llama-server arguments for the current model and placement.
+    fn server_args(&self) -> Vec<String> {
+        let mut args = vec![
+            "--model".to_string(),
+            self.model_path.to_string_lossy().into_owned(),
+            "--port".to_string(),
+            self.port.to_string(),
+            "--host".to_string(),
+            "127.0.0.1".to_string(),
+            "--jinja".to_string(),
+            "--n-gpu-layers".to_string(),
+            self.placement.gpu_layers.as_flag_value(),
+            "-c".to_string(),
+            self.placement.context_tokens.to_string(),
+            "-t".to_string(),
+            self.placement.threads.to_string(),
+        ];
+        if self.placement.keep_in_ram {
+            args.push("--mlock".to_string());
+        }
+        if !self.placement.allow_ssd_spill {
+            args.push("--no-mmap".to_string());
+        }
+        args
     }
 
     /// Server binary path this engine manages.
@@ -61,16 +97,13 @@ impl LlamaCppEngine {
 
     /// Starts the server process and waits for its endpoint to accept connections.
     pub async fn start(&self) -> tessari_chat_core::Result<()> {
-        let mut process = Command::new(&self.server_binary)
-            .arg("--model")
-            .arg(&self.model_path)
-            .arg("--port")
-            .arg(self.port.to_string())
-            .arg("--host")
-            .arg("127.0.0.1")
+        let mut command = Command::new(&self.server_binary);
+        command
+            .args(self.server_args())
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut process = command
             .spawn()
             .map_err(|error| tessari_chat_core::Error::Engine(error.to_string()))?;
 
@@ -126,6 +159,39 @@ impl tessari_chat_core::engines::Engine for LlamaCppEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_args_encode_placement() {
+        let model = std::env::temp_dir().join(format!("tessari-args-{}.gguf", std::process::id()));
+        std::fs::write(&model, b"gguf").unwrap();
+        let mut engine = LlamaCppEngine::new(
+            tessari_chat_types::EngineId::new("t"),
+            "/bin/llama-server",
+            &model,
+            8080,
+        )
+        .unwrap();
+        engine.placement = MemoryPlacement {
+            gpu_layers: tessari_chat_core::engines::GpuLayers::Count(20),
+            context_tokens: 16384,
+            threads: 6,
+            keep_in_ram: true,
+            allow_ssd_spill: false,
+        };
+        let args = engine.server_args();
+        let flag = |name: &str| {
+            args.iter()
+                .position(|arg| arg == name)
+                .and_then(|index| args.get(index + 1))
+                .cloned()
+                .unwrap_or_default()
+        };
+        assert_eq!(flag("--n-gpu-layers"), "20");
+        assert_eq!(flag("-c"), "16384");
+        assert_eq!(flag("-t"), "6");
+        assert!(args.iter().any(|arg| arg == "--mlock"));
+        assert!(args.iter().any(|arg| arg == "--no-mmap"));
+    }
 
     #[test]
     fn rejects_missing_model_file() {
