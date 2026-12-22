@@ -344,23 +344,21 @@ fn format_of(engine: &str) -> String {
 /// Best-effort parameter count from a repo/model name ("Qwen4-35B-A3B" -> "35B").
 fn params_from_name(name: &str) -> String {
     let bytes = name.as_bytes();
-    for (index, window) in bytes.windows(2).enumerate() {
-        let suffix = window[1];
-        let is_size_suffix =
-            matches!(suffix, b'B' | b'b' | b'M' | b'm') && window[0].is_ascii_digit();
-        if is_size_suffix {
-            let digits: String = bytes[..=index]
-                .iter()
-                .rev()
-                .take_while(|b| b.is_ascii_digit() || **b == b'.')
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .map(|b| *b as char)
-                .collect();
-            if !digits.is_empty() {
-                return format!("{digits}{}", suffix.to_ascii_uppercase());
-            }
+    for i in 0..bytes.len().saturating_sub(1) {
+        let suffix = bytes[i + 1];
+        if !matches!(suffix, b'B' | b'b' | b'M' | b'm') || !bytes[i].is_ascii_digit() {
+            continue;
+        }
+        let mut start = i;
+        while start > 0 && (bytes[start - 1].is_ascii_digit() || bytes[start - 1] == b'.') {
+            start -= 1;
+        }
+        if start > 0 && bytes[start - 1].is_ascii_alphanumeric() {
+            continue;
+        }
+        let digits: String = bytes[start..=i].iter().map(|b| *b as char).collect();
+        if !digits.is_empty() {
+            return format!("{digits}{}", suffix.to_ascii_uppercase());
         }
     }
     "unknown".to_string()
@@ -384,19 +382,17 @@ fn select_label(this: &RootView) -> String {
     }
 }
 
-/// The open file select menu (absolute, above the sibling rows).
+/// The opened file select: the option list expands INLINE under the select
+/// (an absolutely positioned menu misdraws inside the scrolling results).
 fn file_select_menu(
     this: &RootView,
     theme: &crate::theme::Theme,
     cx: &mut Context<RootView>,
-) -> impl IntoElement {
+) -> gpui::AnyElement {
     let t = theme.colors;
     let selected = this.state.catalog_download_choice.clone();
-    div()
-        .absolute()
-        .top(px(30.0))
-        .left_0()
-        .right_0()
+    v_flex()
+        .gap(px(2.0))
         .rounded(px(theme.radius_card))
         .border_1()
         .border_color(t.border)
@@ -438,6 +434,7 @@ fn file_select_menu(
                     );
                 }))
         }))
+        .into_any_element()
 }
 
 /// Format badge for the currently chosen file in the download select.

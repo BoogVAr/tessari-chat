@@ -831,7 +831,7 @@ fn composer_menu(
     };
     div()
         .absolute()
-        .top(px(64.0))
+        .bottom(px(72.0))
         .left(px(12.0))
         .min_w(px(140.0))
         .rounded(px(theme.radius_card))
