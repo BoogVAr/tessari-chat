@@ -104,6 +104,8 @@ pub struct AppState {
     pub mode: ComposerMode,
     /// Which composer selector menu is open.
     pub composer_menu: Option<ComposerMenu>,
+    /// Messages folded to a one-line preview in the conversation view.
+    pub collapsed_messages: HashSet<tessari_chat_types::MessageId>,
     /// Sidebar search filter (ephemeral).
     pub chat_filter: String,
     /// Whether the chat list has been loaded at least once.
@@ -353,6 +355,8 @@ pub enum Message {
     },
     /// Toggles the downloads queue window.
     ToggleDownloadsWindow,
+    /// Folds/unfolds one message in the conversation view.
+    ToggleMessageCollapsed(tessari_chat_types::MessageId),
     /// Active engine label loaded.
     EngineLabel(String),
     /// Sidebar navigation changed.
@@ -556,6 +560,11 @@ impl AppState {
             }
             Message::ToggleDownloadsWindow => {
                 self.show_downloads = !self.show_downloads;
+            }
+            Message::ToggleMessageCollapsed(id) => {
+                if !self.collapsed_messages.insert(id) {
+                    self.collapsed_messages.remove(&id);
+                }
             }
             Message::ReplyStarted => {
                 self.streaming = Some(StreamingReply {
@@ -824,6 +833,16 @@ mod tests {
             key: "a/m.gguf".to_string(),
         });
         assert!(state.downloads[0].done);
+    }
+
+    #[test]
+    fn message_collapses_and_unfolds() {
+        let mut state = AppState::default();
+        let id = tessari_chat_types::MessageId::new();
+        state.update(Message::ToggleMessageCollapsed(id));
+        assert!(state.collapsed_messages.contains(&id));
+        state.update(Message::ToggleMessageCollapsed(id));
+        assert!(!state.collapsed_messages.contains(&id));
     }
 
     #[test]

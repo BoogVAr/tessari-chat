@@ -922,7 +922,19 @@ impl Render for RootView {
                                 }
                                 _ => (t.surface_raised, t.text_primary),
                             };
+                            let message_id = message.id();
+                            let collapsed = self.state.collapsed_messages.contains(&message_id);
+                            let preview: String = message
+                                .content()
+                                .chars()
+                                .take(90)
+                                .collect::<String>()
+                                .trim_end()
+                                .to_string();
                             div()
+                                .id(gpui::SharedString::from(format!("msg-{}", message.id())))
+                                .role(gpui::Role::Button)
+                                .cursor_pointer()
                                 .rounded(px(theme.radius_card))
                                 .px_4()
                                 .py_3()
@@ -930,12 +942,20 @@ impl Render for RootView {
                                 .bg(background)
                                 .text_color(color)
                                 .text_sm()
-                                .child(message.content().to_string())
+                                .child(if collapsed {
+                                    format!("{}…", preview)
+                                } else {
+                                    message.content().to_string()
+                                })
                                 .children(
-                                    message
-                                        .attachment_path()
+                                    (!collapsed)
+                                        .then(|| message.attachment_path())
+                                        .flatten()
                                         .map(|path| attachment_element(path, &theme)),
                                 )
+                                .on_click(cx.listener(move |this, _event, _window, cx| {
+                                    this.dispatch(Message::ToggleMessageCollapsed(message_id), cx);
+                                }))
                         }))
                         .children(self.state.pending_user.as_ref().map(|content| {
                             div()
