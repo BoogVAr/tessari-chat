@@ -1,17 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="tessari-chat mark">
-  <g fill="none" stroke="#6A67E8" stroke-width="6">
-    <circle cx="64" cy="33" r="15"/>
-    <circle cx="85" cy="40" r="16"/>
-    <circle cx="96" cy="59" r="15"/>
-    <circle cx="92" cy="81" r="16"/>
-    <circle cx="77" cy="95" r="15"/>
-    <circle cx="56" cy="97" r="16"/>
-    <circle cx="38" cy="88" r="15"/>
-    <circle cx="29" cy="69" r="16"/>
-    <circle cx="33" cy="48" r="15"/>
-    <circle cx="46" cy="36" r="16"/>
-    <circle cx="64" cy="66" r="35"/>
-  </g>
+  <path d="M96.84,60.78 L96.84,60.78 Q102.06,50.15 91.23,45.36 L87.09,40.42 Q84.25,28.93 72.87,32.22 L66.53,31.10 Q56.97,24.12 50.37,33.95 L44.79,37.17 Q32.98,37.97 34.24,49.74 L32.04,55.79 Q23.50,64.00 32.04,72.21 L34.24,78.26 Q32.98,90.03 44.79,90.83 L50.37,94.05 Q56.97,103.88 66.53,96.90 L72.87,95.78 Q84.25,99.07 87.09,87.58 L91.23,82.64 Q102.06,77.85 96.84,67.22 Z" fill="none" stroke="#6A67E8" stroke-width="6" stroke-linejoin="round"/>
   <g stroke="#6A67E8" stroke-width="12" stroke-linecap="round">
     <line x1="64" y1="46" x2="64" y2="90"/>
     <line x1="40" y1="46" x2="88" y2="46"/>
