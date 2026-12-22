@@ -5693,6 +5693,7 @@ dependencies = [
 name = "tessari-chat-infrastructure"
 version = "0.0.1"
 dependencies = [
+ "bytes",
  "futures",
  "reqwest",
  "serde",
