@@ -65,6 +65,10 @@ pub trait ChatStore: Send + Sync {
         repo_id: &str,
         file: String,
     ) -> futures::stream::BoxStream<'static, std::result::Result<DownloadEvent, String>>;
+
+    /// Cancels the in-flight reply: the store drops the engine request and
+    /// persists whatever text already arrived.
+    fn cancel_reply(&self);
     /// Persists a user message in the conversation.
     async fn append_user_message(
         &self,
@@ -153,6 +157,10 @@ pub struct RootView {
     pub(crate) selected_model_path: Option<String>,
     /// Online catalog search box.
     pub(crate) catalog_search_input: Entity<InputState>,
+    /// Scroll handle of the conversation column (auto-stick to the bottom).
+    pub(crate) messages_scroll: gpui::ScrollHandle,
+    /// Last rendered message count (detects new messages for auto-scroll).
+    pub(crate) seen_message_count: usize,
 }
 
 impl RootView {
@@ -179,6 +187,8 @@ impl RootView {
             context_custom,
             selected_model_path: None,
             catalog_search_input,
+            messages_scroll: gpui::ScrollHandle::default(),
+            seen_message_count: 0,
         };
         view.reload_chats(cx);
         view.reload_models(cx);
@@ -586,8 +596,9 @@ fn composer_bar(
                         .outline()
                         .label("Stop")
                         .on_click(cx.listener(|this, _event, _window, cx| {
-                            // Closes the live view; the worker still persists
-                            // the completed reply in storage.
+                            // Truly interrupts the engine request; the worker
+                            // persists whatever text already arrived.
+                            this.store.cancel_reply();
                             this.dispatch(Message::ReplyFinished, cx);
                         }))
                 } else {
@@ -661,9 +672,11 @@ impl Render for RootView {
                 )
                 .child(
                     v_flex()
+                        .id("messages-scroll")
                         .flex_1()
                         .gap(px(theme.space_3))
-                        .overflow_hidden()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.messages_scroll)
                         .children(chat.messages().iter().map(|message| {
                             let (background, color) = match message.role() {
                                 tessari_chat_core::chats::Role::User => {
@@ -872,6 +885,17 @@ impl Render for RootView {
             .state
             .show_downloads
             .then(|| downloads_window(self, &theme, cx));
+
+        // Auto-stick the conversation to the latest message while streaming
+        // or when a new message lands.
+        let message_count = current
+            .as_ref()
+            .map(|chat| chat.messages().len())
+            .unwrap_or(0);
+        if self.state.streaming.is_some() || message_count != self.seen_message_count {
+            self.messages_scroll.scroll_to_bottom();
+            self.seen_message_count = message_count;
+        }
 
         div()
             .size_full()

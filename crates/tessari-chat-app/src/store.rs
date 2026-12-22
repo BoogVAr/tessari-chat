@@ -46,6 +46,10 @@ pub struct StorageStore {
     engine_id: EngineId,
     active: Arc<tokio::sync::RwLock<ActiveEngine>>,
     discovery: tessari_chat_infrastructure::models_discovery::ModelDiscovery,
+    /// Set by `cancel_reply`: the in-flight stream worker sees it between
+    /// engine events, drops the engine stream (cancelling the request) and
+    /// persists whatever text already arrived.
+    reply_cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl StorageStore {
@@ -69,6 +73,7 @@ impl StorageStore {
                 label,
             })),
             discovery,
+            reply_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 }
@@ -184,6 +189,11 @@ impl ChatStore for StorageStore {
                 })
         })
         .await
+    }
+
+    fn cancel_reply(&self) {
+        self.reply_cancel
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn download_model(
@@ -344,10 +354,12 @@ impl ChatStore for StorageStore {
         let chats = self.chats.clone();
         let fallback = (self.engine.clone(), self.engine_id.clone());
         let active_slot = self.active.clone();
+        let cancel = self.reply_cancel.clone();
         // Events are forwarded as they arrive (live tokens), not collected:
         // the worker sends into the channel right after each engine event.
         let (sender, receiver) = futures::channel::mpsc::unbounded();
         let _worker = tokio_runtime().spawn(async move {
+            cancel.store(false, std::sync::atomic::Ordering::SeqCst);
             let send = |event: std::result::Result<StreamEvent, String>| {
                 let _ = sender.unbounded_send(event);
             };
@@ -388,6 +400,11 @@ impl ChatStore for StorageStore {
             let mut text = String::new();
             let mut stream = engine.stream_chat(request);
             while let Some(event) = stream.next().await {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    // Stop pressed: dropping the engine stream cancels the
+                    // request; the partial text is persisted below.
+                    break;
+                }
                 match event {
                     Ok(EngineEvent::Token { delta }) => {
                         text.push_str(&delta);
