@@ -75,6 +75,14 @@ pub(super) fn sidebar(
                 ))
                 .child(nav_entry(
                     this,
+                    "nav-search",
+                    "Model Search",
+                    crate::app::NavSection::ModelSearch,
+                    theme,
+                    cx,
+                ))
+                .child(nav_entry(
+                    this,
                     "nav-monitor",
                     "Monitor",
                     crate::app::NavSection::Monitor,

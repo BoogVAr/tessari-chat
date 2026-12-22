@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gpui::{
     div, px, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, Styled, Window,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Window,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -46,6 +46,25 @@ pub trait ChatStore: Send + Sync {
     ) -> std::result::Result<ChatProject, String>;
     /// Deletes a project (its chats become ungrouped).
     async fn delete_project(&self, project_id: ProjectId) -> std::result::Result<(), String>;
+
+    /// Searches the online model catalog (Hugging Face).
+    async fn search_catalog(
+        &self,
+        query: &str,
+    ) -> std::result::Result<Vec<crate::app::ModelSearchItem>, String>;
+
+    /// Lists the GGUF files (quant variants) of a catalog repo.
+    async fn catalog_files(
+        &self,
+        repo_id: &str,
+    ) -> std::result::Result<Vec<crate::app::CatalogFileInfo>, String>;
+
+    /// Downloads one catalog file into the app's models directory.
+    fn download_model(
+        &self,
+        repo_id: &str,
+        file: String,
+    ) -> futures::stream::BoxStream<'static, std::result::Result<DownloadEvent, String>>;
     /// Persists a user message in the conversation.
     async fn append_user_message(
         &self,
@@ -101,6 +120,23 @@ pub enum StreamEvent {
     Chat(Chat),
 }
 
+/// Events of a catalog file download.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadEvent {
+    /// Total bytes expected (0 = unknown).
+    Total {
+        /// Total bytes.
+        total: u64,
+    },
+    /// Downloaded bytes so far.
+    Progress {
+        /// Downloaded bytes.
+        downloaded: u64,
+    },
+    /// The file landed on disk.
+    Finished,
+}
+
 /// Root view: owns the ephemeral UI state and drives the layout.
 pub struct RootView {
     pub(crate) state: AppState,
@@ -115,6 +151,8 @@ pub struct RootView {
     pub(crate) context_custom: Entity<InputState>,
     /// Model row selected on the model page (drives the Load button).
     pub(crate) selected_model_path: Option<String>,
+    /// Online catalog search box.
+    pub(crate) catalog_search_input: Entity<InputState>,
 }
 
 impl RootView {
@@ -129,6 +167,8 @@ impl RootView {
         .detach();
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Name…"));
         let context_custom = cx.new(|cx| InputState::new(window, cx).placeholder("Custom"));
+        let catalog_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search models on Hugging Face…"));
         let view = Self {
             state: AppState::default(),
             store: store.clone(),
@@ -138,6 +178,7 @@ impl RootView {
             context_k: 8,
             context_custom,
             selected_model_path: None,
+            catalog_search_input,
         };
         view.reload_chats(cx);
         view.reload_models(cx);
@@ -334,6 +375,92 @@ impl RootView {
             DeleteSubject::Chat(id) => self.delete_chat(id, cx),
             DeleteSubject::Project(id) => self.delete_project(id, cx),
         }
+    }
+
+    /// Runs the online catalog search from the search box.
+    pub(crate) fn run_catalog_search(&mut self, cx: &mut Context<Self>) {
+        let query = self.catalog_search_input.read(cx).value().to_string();
+        self.dispatch(Message::CatalogSearchStarted, cx);
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.search_catalog(&query).await {
+                Ok(results) => Message::CatalogSearched(results),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    /// Expands a catalog repo and loads its GGUF file list.
+    pub(crate) fn select_catalog_repo(&mut self, repo: String, cx: &mut Context<Self>) {
+        if self.state.catalog_selected.as_deref() == Some(repo.as_str()) {
+            // Clicking the expanded row collapses it back.
+            let message = Message::CatalogSearched(self.state.catalog_results.clone());
+            self.dispatch(message, cx);
+            return;
+        }
+        self.dispatch(Message::SelectCatalogRepo(repo.clone()), cx);
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.catalog_files(&repo).await {
+                Ok(files) => Message::CatalogFilesLoaded(files),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    /// Starts downloading one catalog file into the app's models directory.
+    pub(crate) fn download_catalog_file(
+        &mut self,
+        repo: String,
+        file: String,
+        cx: &mut Context<Self>,
+    ) {
+        let file_name = std::path::Path::new(&file)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| file.clone());
+        let key = format!("{repo}/{file}");
+        self.dispatch(
+            Message::DownloadStarted {
+                key: key.clone(),
+                file_name,
+            },
+            cx,
+        );
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let mut stream = store.download_model(&repo, file);
+            use futures::StreamExt;
+            while let Some(event) = stream.next().await {
+                let message = match event {
+                    Ok(DownloadEvent::Total { total }) => Message::DownloadTotal {
+                        key: key.clone(),
+                        total,
+                    },
+                    Ok(DownloadEvent::Progress { downloaded }) => Message::DownloadProgress {
+                        key: key.clone(),
+                        downloaded,
+                    },
+                    Ok(DownloadEvent::Finished) => Message::DownloadFinished { key: key.clone() },
+                    Err(error) => Message::Error(error),
+                };
+                let done = matches!(
+                    message,
+                    Message::DownloadFinished { .. } | Message::Error(_)
+                );
+                let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+                if done {
+                    break;
+                }
+            }
+            // The new file must show up in the Downloaded list.
+            let _ = this.update(&mut *cx, |this, cx| this.reload_models(cx));
+        })
+        .detach();
     }
 
     /// Sends the draft and streams the assistant reply.
@@ -571,6 +698,9 @@ impl Render for RootView {
         let conversation: gpui::AnyElement = match self.state.nav {
             crate::app::NavSection::Models => models_panel(self, &theme, cx).into_any_element(),
             crate::app::NavSection::Monitor => monitor_panel(self, &theme).into_any_element(),
+            crate::app::NavSection::ModelSearch => {
+                super::search::search_panel(self, &theme, cx).into_any_element()
+            }
             crate::app::NavSection::Chats => conversation_view,
         };
 
@@ -672,6 +802,11 @@ impl Render for RootView {
                 .into_any_element()
         });
 
+        let downloads_window_el = self
+            .state
+            .show_downloads
+            .then(|| downloads_window(self, &theme, cx));
+
         div()
             .size_full()
             .bg(t.surface_base)
@@ -715,6 +850,7 @@ impl Render for RootView {
                                                     .child(engine_label.clone()),
                                             )
                                             .child(top_bar_stats(&self.state, &theme))
+                                            .child(download_badge(&self.state, &theme, cx))
                                             .child(
                                                 Button::new("choose-model")
                                                     .outline()
@@ -725,7 +861,148 @@ impl Render for RootView {
                             .children(error_banner)
                             .child(conversation),
                     )
-                    .children(confirm_dialog),
+                    .children(confirm_dialog)
+                    .children(downloads_window_el),
             )
     }
+}
+
+/// Top-bar download icon; visible while downloads are running or queued.
+fn download_badge(
+    state: &AppState,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let t = theme.colors;
+    let active = state
+        .downloads
+        .iter()
+        .filter(|download| !download.done)
+        .count();
+    div()
+        .id("downloads-toggle")
+        .role(gpui::Role::Button)
+        .cursor_pointer()
+        .rounded(px(theme.radius_interactive))
+        .px_2()
+        .py_1()
+        .text_xs()
+        .text_color(if active > 0 {
+            t.accent
+        } else {
+            t.text_secondary
+        })
+        .child(format!("↓ {active}"))
+        .on_click(cx.listener(|this, _event, _window, cx| {
+            this.dispatch(Message::ToggleDownloadsWindow, cx);
+        }))
+}
+
+/// The downloads queue window: file, progress bar, percent, size, speed.
+fn downloads_window(
+    this: &RootView,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let t = theme.colors;
+    let now = now_millis();
+    let rows = this.state.downloads.iter().map(|download| {
+        let ratio = download.ratio().unwrap_or(0.0);
+        let percent = format!("{:.0}%", ratio * 100.0);
+        let size = match download.total {
+            Some(total) => format!(
+                "{:.2} / {:.2} GB",
+                download.downloaded as f64 / 1_073_741_824.0,
+                total as f64 / 1_073_741_824.0
+            ),
+            None => format!("{:.2} GB", download.downloaded as f64 / 1_073_741_824.0),
+        };
+        let speed = format!("{:.1} MB/s", download.bytes_per_second(now) / 1_048_576.0);
+        h_flex()
+            .w_full()
+            .items_center()
+            .gap(px(theme.space_3))
+            .child(
+                div()
+                    .flex_1()
+                    .text_sm()
+                    .text_color(t.text_primary)
+                    .child(download.file_name.clone()),
+            )
+            .child(
+                h_flex()
+                    .w(px(160.0))
+                    .h(px(6.0))
+                    .rounded(px(3.0))
+                    .bg(t.surface_hover)
+                    .child(
+                        div()
+                            .w(px(160.0 * ratio as f32))
+                            .h(px(6.0))
+                            .rounded(px(3.0))
+                            .bg(t.accent),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(t.text_secondary)
+                    .child(if download.done {
+                        "Downloaded".to_string()
+                    } else {
+                        format!("{percent} · {size} · {speed}")
+                    }),
+            )
+    });
+    let empty = this.state.downloads.is_empty();
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(t.surface_base.opacity(0.6))
+        .child(
+            v_flex()
+                .w(px(560.0))
+                .max_h(px(420.0))
+                .rounded(px(theme.radius_card))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.surface_raised)
+                .p_4()
+                .gap(px(theme.space_3))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child("Downloads"),
+                        )
+                        .child(
+                            Button::new("close-downloads")
+                                .ghost()
+                                .label("Close")
+                                .on_click(cx.listener(|this, _event, _window, cx| {
+                                    this.dispatch(Message::ToggleDownloadsWindow, cx);
+                                })),
+                        ),
+                )
+                .child(if empty {
+                    div()
+                        .text_sm()
+                        .text_color(t.text_secondary)
+                        .child("No downloads yet.")
+                        .into_any_element()
+                } else {
+                    v_flex()
+                        .gap(px(theme.space_3))
+                        .children(rows)
+                        .into_any_element()
+                }),
+        )
 }

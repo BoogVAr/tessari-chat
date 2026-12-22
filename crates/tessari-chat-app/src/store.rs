@@ -11,7 +11,7 @@ use futures::StreamExt;
 use tessari_chat_core::chats::{Chat, Role};
 use tessari_chat_core::engines::{ChatRequest, Engine, EngineEvent};
 use tessari_chat_types::{ChatId, EngineId};
-use tessari_chat_ui::views::{ChatStore, LoadPreset, ModelListItem, StreamEvent};
+use tessari_chat_ui::views::{ChatStore, DownloadEvent, LoadPreset, ModelListItem, StreamEvent};
 
 use crate::runtime::{bridge, tokio_runtime};
 
@@ -141,6 +141,80 @@ impl ChatStore for StorageStore {
             .delete_project(project_id)
             .await
             .map_err(|error| error.to_string())
+    }
+
+    async fn search_catalog(
+        &self,
+        query: &str,
+    ) -> std::result::Result<Vec<tessari_chat_ui::ModelSearchItem>, String> {
+        let query = query.to_string();
+        bridge(async move {
+            tessari_chat_infrastructure::hf::search_models(&query, 25)
+                .await
+                .map(|models| {
+                    models
+                        .into_iter()
+                        .map(|model| tessari_chat_ui::ModelSearchItem {
+                            repo_id: model.id,
+                            downloads: model.downloads,
+                            likes: model.likes,
+                        })
+                        .collect()
+                })
+        })
+        .await
+    }
+
+    async fn catalog_files(
+        &self,
+        repo_id: &str,
+    ) -> std::result::Result<Vec<tessari_chat_ui::CatalogFileInfo>, String> {
+        let repo = repo_id.to_string();
+        bridge(async move {
+            tessari_chat_infrastructure::hf::list_gguf_files(&repo)
+                .await
+                .map(|files| {
+                    files
+                        .into_iter()
+                        .map(|file| tessari_chat_ui::CatalogFileInfo {
+                            name: file.name,
+                            size_bytes: file.size_bytes,
+                        })
+                        .collect()
+                })
+        })
+        .await
+    }
+
+    fn download_model(
+        &self,
+        repo_id: &str,
+        file: String,
+    ) -> futures::stream::BoxStream<'static, std::result::Result<DownloadEvent, String>> {
+        let dest_dir = self
+            .discovery
+            .tessari_root()
+            .map(|root| root.to_path_buf())
+            .unwrap_or_else(std::env::temp_dir);
+        let stream = tessari_chat_infrastructure::hf::download_file(repo_id, &file, dest_dir);
+        // hf::download_file already runs on the shared tokio runtime (it spawns
+        // its own segment tasks); here we only translate its event type.
+        use futures::StreamExt;
+        stream
+            .map(|event| {
+                event.map(|progress| match progress {
+                    tessari_chat_infrastructure::hf::DownloadProgress::Total(total) => {
+                        DownloadEvent::Total { total }
+                    }
+                    tessari_chat_infrastructure::hf::DownloadProgress::Bytes(downloaded) => {
+                        DownloadEvent::Progress { downloaded }
+                    }
+                    tessari_chat_infrastructure::hf::DownloadProgress::Finished(_) => {
+                        DownloadEvent::Finished
+                    }
+                })
+            })
+            .boxed()
     }
 
     async fn append_user_message(

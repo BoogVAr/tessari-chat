@@ -23,6 +23,58 @@ pub enum DeleteSubject {
     Project(ProjectId),
 }
 
+/// One model from the online catalog (Hugging Face search result).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelSearchItem {
+    /// Repo id, e.g. `mlx-community/Qwen2.5-7B-Instruct-4bit`.
+    pub repo_id: String,
+    /// Download count when reported.
+    pub downloads: u64,
+    /// Likes when reported.
+    pub likes: u64,
+}
+
+/// One GGUF file (quant variant) of a catalog repo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogFileInfo {
+    /// File name relative to the repo root.
+    pub name: String,
+    /// Size in bytes when reported (0 = unknown, e.g. LFS blobs).
+    pub size_bytes: u64,
+}
+
+/// A download in flight (or just finished), keyed by `repo/file`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveDownload {
+    /// Key: `repo/file`.
+    pub key: String,
+    /// Base file name shown in the UI.
+    pub file_name: String,
+    /// Downloaded bytes so far.
+    pub downloaded: u64,
+    /// Total bytes expected, once known.
+    pub total: Option<u64>,
+    /// Start time (for the average speed).
+    pub started_millis: i64,
+    /// Whether the file landed on disk.
+    pub done: bool,
+}
+
+impl ActiveDownload {
+    /// Progress in 0.0..=1.0 when the total is known.
+    pub fn ratio(&self) -> Option<f64> {
+        self.total
+            .filter(|total| *total > 0)
+            .map(|total| (self.downloaded as f64 / total as f64).clamp(0.0, 1.0))
+    }
+
+    /// Average speed in bytes per second since the download started.
+    pub fn bytes_per_second(&self, now_millis: i64) -> f64 {
+        let elapsed_ms = now_millis.saturating_sub(self.started_millis).max(1);
+        self.downloaded as f64 / (elapsed_ms as f64 / 1000.0)
+    }
+}
+
 /// Ephemeral UI + view state over the durable domain (chats live in storage).
 #[derive(Default)]
 pub struct AppState {
@@ -66,6 +118,20 @@ pub struct AppState {
     pub context_window: Option<u64>,
     /// Last usage report (prompt, completion) for the top bar context figure.
     pub last_usage: Option<(u64, u64)>,
+    /// Online catalog (Hugging Face) search results.
+    pub catalog_results: Vec<ModelSearchItem>,
+    /// Whether a catalog search is in flight.
+    pub catalog_searching: bool,
+    /// The repo whose details/files are expanded.
+    pub catalog_selected: Option<String>,
+    /// GGUF files of the selected repo.
+    pub catalog_files: Vec<CatalogFileInfo>,
+    /// Whether the file list of the selected repo is loading.
+    pub catalog_loading_files: bool,
+    /// Downloads in flight or just finished.
+    pub downloads: Vec<ActiveDownload>,
+    /// Whether the downloads queue window is visible.
+    pub show_downloads: bool,
 }
 
 /// Sidebar sections.
@@ -78,6 +144,8 @@ pub enum NavSection {
     Models,
     /// Live system resources and model state.
     Monitor,
+    /// Online model catalog: search and download.
+    ModelSearch,
 }
 
 /// A reply being streamed in, with live throughput.
@@ -135,6 +203,42 @@ pub enum Message {
     ConfirmDelete(DeleteSubject),
     /// Cancels the pending deletion.
     CancelDelete,
+    /// Online catalog search started.
+    CatalogSearchStarted,
+    /// Online catalog search results arrived.
+    CatalogSearched(Vec<ModelSearchItem>),
+    /// Expands one catalog repo (loads its file list).
+    SelectCatalogRepo(String),
+    /// GGUF file list of the selected repo arrived.
+    CatalogFilesLoaded(Vec<CatalogFileInfo>),
+    /// A file download started.
+    DownloadStarted {
+        /// Key: `repo/file`.
+        key: String,
+        /// Base file name.
+        file_name: String,
+    },
+    /// The expected total size became known.
+    DownloadTotal {
+        /// Key: `repo/file`.
+        key: String,
+        /// Total bytes (0 = unknown).
+        total: u64,
+    },
+    /// Download progress (downloaded bytes so far).
+    DownloadProgress {
+        /// Key: `repo/file`.
+        key: String,
+        /// Downloaded bytes.
+        downloaded: u64,
+    },
+    /// A download finished (the file is on disk).
+    DownloadFinished {
+        /// Key: `repo/file`.
+        key: String,
+    },
+    /// Toggles the downloads queue window.
+    ToggleDownloadsWindow,
     /// Active engine label loaded.
     EngineLabel(String),
     /// Sidebar navigation changed.
@@ -259,6 +363,51 @@ impl AppState {
             Message::CancelRename => self.renaming = None,
             Message::ConfirmDelete(subject) => self.confirm_delete = Some(subject),
             Message::CancelDelete => self.confirm_delete = None,
+            Message::CatalogSearchStarted => self.catalog_searching = true,
+            Message::CatalogSearched(results) => {
+                self.catalog_searching = false;
+                self.catalog_results = results;
+                self.catalog_selected = None;
+                self.catalog_files = Vec::new();
+            }
+            Message::SelectCatalogRepo(repo) => {
+                self.catalog_selected = Some(repo);
+                self.catalog_files = Vec::new();
+                self.catalog_loading_files = true;
+            }
+            Message::CatalogFilesLoaded(files) => {
+                self.catalog_loading_files = false;
+                self.catalog_files = files;
+            }
+            Message::DownloadStarted { key, file_name } => {
+                self.downloads.retain(|download| download.key != key);
+                self.downloads.push(ActiveDownload {
+                    key,
+                    file_name,
+                    downloaded: 0,
+                    total: None,
+                    started_millis: now_millis(),
+                    done: false,
+                });
+            }
+            Message::DownloadTotal { key, total } => {
+                if let Some(download) = self.downloads.iter_mut().find(|d| d.key == key) {
+                    download.total = (total > 0).then_some(total);
+                }
+            }
+            Message::DownloadProgress { key, downloaded } => {
+                if let Some(download) = self.downloads.iter_mut().find(|d| d.key == key) {
+                    download.downloaded = downloaded;
+                }
+            }
+            Message::DownloadFinished { key } => {
+                if let Some(download) = self.downloads.iter_mut().find(|d| d.key == key) {
+                    download.done = true;
+                }
+            }
+            Message::ToggleDownloadsWindow => {
+                self.show_downloads = !self.show_downloads;
+            }
             Message::ReplyStarted => {
                 self.streaming = Some(StreamingReply {
                     text: String::new(),
@@ -480,5 +629,52 @@ mod tests {
         );
         state.update(Message::ChatUpserted(renamed));
         assert_eq!(state.renaming, None);
+    }
+
+    fn download(key: &str) -> ActiveDownload {
+        ActiveDownload {
+            key: key.to_string(),
+            file_name: "model.gguf".to_string(),
+            downloaded: 0,
+            total: None,
+            started_millis: 1_000,
+            done: false,
+        }
+    }
+
+    #[test]
+    fn download_progress_tracks_total_and_speed() {
+        let mut state = AppState::default();
+        state.update(Message::DownloadStarted {
+            key: "a/m.gguf".to_string(),
+            file_name: "m.gguf".to_string(),
+        });
+        state.update(Message::DownloadTotal {
+            key: "a/m.gguf".to_string(),
+            total: 2_000,
+        });
+        state.update(Message::DownloadProgress {
+            key: "a/m.gguf".to_string(),
+            downloaded: 1_000,
+        });
+        let item = state
+            .downloads
+            .iter()
+            .find(|d| d.key == "a/m.gguf")
+            .unwrap();
+        assert_eq!(item.total, Some(2_000));
+        assert!((item.ratio().unwrap() - 0.5).abs() < f64::EPSILON);
+        // 1000 bytes over 1 second.
+        assert!((item.bytes_per_second(2_000) - 1000.0).abs() < f64::EPSILON);
+        state.update(Message::DownloadFinished {
+            key: "a/m.gguf".to_string(),
+        });
+        assert!(state.downloads[0].done);
+    }
+
+    #[test]
+    fn download_ratio_is_none_without_total() {
+        let item = download("a/m.gguf");
+        assert!(item.ratio().is_none());
     }
 }

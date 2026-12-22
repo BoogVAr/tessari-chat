@@ -43,22 +43,28 @@ pub struct DiscoveredModel {
 /// Scans known layouts for model files (GGUF, Safetensors).
 pub struct ModelDiscovery {
     roots: Vec<(PathBuf, ModelSource)>,
+    /// The app's own models directory (downloads land here).
+    tessari_root: Option<PathBuf>,
 }
 
 impl Default for ModelDiscovery {
     fn default() -> Self {
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let mut roots = Vec::new();
+        let mut tessari_root = None;
         if let Some(home) = home {
             roots.push((home.join(".lmstudio/models"), ModelSource::LmStudio));
             roots.push((home.join(".ollama/models"), ModelSource::Ollama));
-            roots.push((
-                home.join(tessari_chat_constants::DEFAULT_DATA_ROOT)
-                    .join(tessari_chat_constants::DEFAULT_MODELS_DIR),
-                ModelSource::Tessari,
-            ));
+            let own = home
+                .join(tessari_chat_constants::DEFAULT_DATA_ROOT)
+                .join(tessari_chat_constants::DEFAULT_MODELS_DIR);
+            tessari_root = Some(own.clone());
+            roots.push((own, ModelSource::Tessari));
         }
-        Self { roots }
+        Self {
+            roots,
+            tessari_root,
+        }
     }
 }
 
@@ -67,6 +73,11 @@ impl ModelDiscovery {
     pub fn with_folder(mut self, path: impl Into<PathBuf>) -> Self {
         self.roots.push((path.into(), ModelSource::Folder));
         self
+    }
+
+    /// The app's own models directory, where downloads are saved.
+    pub fn tessari_root(&self) -> Option<&std::path::Path> {
+        self.tessari_root.as_deref()
     }
 
     /// Scans every configured root; unreadable roots are skipped.

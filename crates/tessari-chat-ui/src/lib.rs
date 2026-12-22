@@ -6,5 +6,8 @@ pub mod views;
 
 mod app;
 
-pub use app::{AppState, Message};
+pub use app::{
+    ActiveDownload, AppState, CatalogFileInfo, DeleteSubject, Message, ModelSearchItem,
+    RenameSubject,
+};
 pub use error::{Error, Result};
