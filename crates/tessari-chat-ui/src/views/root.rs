@@ -474,10 +474,12 @@ impl RootView {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| file.clone());
         let key = format!("{repo}/{file}");
+        let engine = engine_for_file(&file);
         self.dispatch(
             Message::DownloadStarted {
                 key: key.clone(),
                 file_name,
+                engine,
             },
             cx,
         );
@@ -595,6 +597,7 @@ fn composer_bar(
     let current_chat = this.state.current_chat().cloned();
     v_flex()
         .id("composer-card")
+        .relative()
         .on_drop(
             cx.listener(|this, event: &gpui::ExternalPaths, _window, cx| {
                 if let Some(path) = event.paths().first() {
@@ -634,11 +637,6 @@ fn composer_bar(
                     ComposerMenu::Mode,
                     format!("{} ⌄", this.state.mode.label()),
                 ))
-                .children(
-                    this.state
-                        .composer_menu
-                        .map(|menu| composer_menu(this, menu, theme, cx)),
-                )
                 .children(this.state.draft_attachment.as_ref().map(|path| {
                     let file_name = std::path::Path::new(path)
                         .file_name()
@@ -701,6 +699,11 @@ fn composer_bar(
                             cx.listener(|this, event, window, cx| this.send(event, window, cx)),
                         )
                 }),
+        )
+        .children(
+            this.state
+                .composer_menu
+                .map(|menu| composer_menu(this, menu, theme, cx)),
         )
 }
 
@@ -777,6 +780,17 @@ fn attachment_element(path: &str, theme: &crate::theme::Theme) -> gpui::AnyEleme
     }
 }
 
+/// Engine that will run a downloaded file (by extension).
+pub(crate) fn engine_for_file(file: &str) -> String {
+    if file.ends_with(".gguf") {
+        "llama.cpp".to_string()
+    } else if file.ends_with(".safetensors") {
+        "MLX".to_string()
+    } else {
+        "unknown".to_string()
+    }
+}
+
 /// One strata-style composer selector chip; clicking opens its dropdown menu.
 fn tools_chip(
     _this: &RootView,
@@ -817,8 +831,8 @@ fn composer_menu(
     };
     div()
         .absolute()
-        .top(px(28.0))
-        .left_0()
+        .top(px(64.0))
+        .left(px(12.0))
         .min_w(px(140.0))
         .rounded(px(theme.radius_card))
         .border_1()
@@ -1122,6 +1136,15 @@ impl Render for RootView {
             .show_downloads
             .then(|| downloads_window(self, &theme, cx));
 
+        // First visit to Model Search preloads the popular list (empty query
+        // sorts by downloads on the API side).
+        if self.state.nav == crate::app::NavSection::ModelSearch
+            && !self.state.catalog_searched
+            && !self.state.catalog_searching
+        {
+            self.run_catalog_search(cx);
+        }
+
         // Auto-stick the conversation to the latest message while streaming
         // or when a new message lands.
         let message_count = current
@@ -1253,7 +1276,7 @@ fn downloads_window(
                     .flex_1()
                     .text_sm()
                     .text_color(t.text_primary)
-                    .child(download.file_name.clone()),
+                    .child(format!("{} · {}", download.file_name, download.engine)),
             )
             .child(
                 h_flex()

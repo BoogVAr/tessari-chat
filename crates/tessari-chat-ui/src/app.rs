@@ -32,6 +32,8 @@ pub struct ModelSearchItem {
     pub downloads: u64,
     /// Likes when reported.
     pub likes: u64,
+    /// Last-modified timestamp (ISO) when reported.
+    pub last_modified: Option<String>,
 }
 
 /// One GGUF file (quant variant) of a catalog repo.
@@ -50,6 +52,8 @@ pub struct ActiveDownload {
     pub key: String,
     /// Base file name shown in the UI.
     pub file_name: String,
+    /// Engine that will run the downloaded model (e.g. llama.cpp).
+    pub engine: String,
     /// Downloaded bytes so far.
     pub downloaded: u64,
     /// Total bytes expected, once known.
@@ -132,12 +136,18 @@ pub struct AppState {
     pub catalog_results: Vec<ModelSearchItem>,
     /// Whether a catalog search is in flight.
     pub catalog_searching: bool,
+    /// Whether at least one search has completed (gates the popular preload).
+    pub catalog_searched: bool,
     /// The repo whose details/files are expanded.
     pub catalog_selected: Option<String>,
     /// GGUF files of the selected repo.
     pub catalog_files: Vec<CatalogFileInfo>,
     /// Whether the file list of the selected repo is loading.
     pub catalog_loading_files: bool,
+    /// Which GGUF file the download select chose (defaults to the first).
+    pub catalog_download_choice: Option<String>,
+    /// Whether the download-file select menu is open.
+    pub catalog_file_menu_open: bool,
     /// Downloads in flight or just finished.
     pub downloads: Vec<ActiveDownload>,
     /// Whether the downloads queue window is visible.
@@ -309,12 +319,18 @@ pub enum Message {
     SelectCatalogRepo(String),
     /// GGUF file list of the selected repo arrived.
     CatalogFilesLoaded(Vec<CatalogFileInfo>),
+    /// Toggles the download-file select menu.
+    ToggleCatalogFileMenu,
+    /// Chooses which GGUF file the Download button fetches.
+    SetCatalogDownloadChoice(String),
     /// A file download started.
     DownloadStarted {
         /// Key: `repo/file`.
         key: String,
         /// Base file name.
         file_name: String,
+        /// Engine that will run the downloaded model.
+        engine: String,
     },
     /// The expected total size became known.
     DownloadTotal {
@@ -483,6 +499,7 @@ impl AppState {
             Message::CatalogSearchStarted => self.catalog_searching = true,
             Message::CatalogSearched(results) => {
                 self.catalog_searching = false;
+                self.catalog_searched = true;
                 self.catalog_results = results;
                 self.catalog_selected = None;
                 self.catalog_files = Vec::new();
@@ -495,12 +512,27 @@ impl AppState {
             Message::CatalogFilesLoaded(files) => {
                 self.catalog_loading_files = false;
                 self.catalog_files = files;
+                self.catalog_download_choice =
+                    self.catalog_files.first().map(|file| file.name.clone());
+                self.catalog_file_menu_open = false;
             }
-            Message::DownloadStarted { key, file_name } => {
+            Message::ToggleCatalogFileMenu => {
+                self.catalog_file_menu_open = !self.catalog_file_menu_open;
+            }
+            Message::SetCatalogDownloadChoice(name) => {
+                self.catalog_download_choice = Some(name);
+                self.catalog_file_menu_open = false;
+            }
+            Message::DownloadStarted {
+                key,
+                file_name,
+                engine,
+            } => {
                 self.downloads.retain(|download| download.key != key);
                 self.downloads.push(ActiveDownload {
                     key,
                     file_name,
+                    engine,
                     downloaded: 0,
                     total: None,
                     started_millis: now_millis(),
@@ -755,6 +787,7 @@ mod tests {
         ActiveDownload {
             key: key.to_string(),
             file_name: "model.gguf".to_string(),
+            engine: "llama.cpp".to_string(),
             downloaded: 0,
             total: None,
             started_millis: 1_000,
@@ -768,6 +801,7 @@ mod tests {
         state.update(Message::DownloadStarted {
             key: "a/m.gguf".to_string(),
             file_name: "m.gguf".to_string(),
+            engine: "llama.cpp".to_string(),
         });
         state.update(Message::DownloadTotal {
             key: "a/m.gguf".to_string(),

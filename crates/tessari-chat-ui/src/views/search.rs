@@ -1,5 +1,5 @@
 //! Model Search view: online catalog (Hugging Face) search, repo details,
-//! and GGUF quant-variant downloads.
+//! and GGUF quant-variant downloads with a select-style picker.
 
 use gpui::{
     div, px, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
@@ -12,7 +12,7 @@ use gpui_component::{h_flex, v_flex};
 use super::stats::format_count;
 use super::RootView;
 
-/// The catalog panel: search box, result rows, expanded download options.
+/// The catalog panel: search box, scrollable results, download options.
 pub(super) fn search_panel(
     this: &RootView,
     theme: &crate::theme::Theme,
@@ -21,7 +21,7 @@ pub(super) fn search_panel(
     let t = theme.colors;
     v_flex()
         .flex_1()
-        .h_full()
+        .min_h_0()
         .p_6()
         .gap(px(theme.space_4))
         .child(
@@ -33,31 +33,33 @@ pub(super) fn search_panel(
         )
         .child(
             h_flex()
-                .on_key_down(
-                    cx.listener(|this, event: &gpui::KeyDownEvent, _window, cx| {
-                        if event.keystroke.key.as_str() == "enter" {
-                            this.run_catalog_search(cx);
-                        }
-                    }),
-                )
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _window, cx| {
+                    if event.keystroke.key.as_str() == "enter" {
+                        this.run_catalog_search(cx);
+                    }
+                }))
                 .child(Input::new(&this.catalog_search_input).w(px(420.0))),
         )
-        .child(div().text_xs().text_color(t.text_secondary).child(
-            if this.state.catalog_searching {
-                "Searching…"
-            } else {
-                "Press Enter to search Hugging Face; click a model to see its download options."
-            },
-        ))
+        .child(
+            div()
+                .text_xs()
+                .text_color(t.text_secondary)
+                .child(if this.state.catalog_searching {
+                    "Searching…"
+                } else {
+                    "Popular models by default; press Enter to search Hugging Face. Click a model for download options."
+                }),
+        )
         .child(
             v_flex()
+                .id("catalog-results")
                 .flex_1()
+                .min_h_0()
                 .gap(px(theme.space_2))
-                .overflow_hidden()
+                .overflow_y_scroll()
                 .children(this.state.catalog_results.iter().map(|model| {
                     let repo = model.repo_id.clone();
                     let selected = this.state.catalog_selected.as_deref() == Some(repo.as_str());
-                    let short_name = repo.rsplit('/').next().unwrap_or(repo.as_str()).to_string();
                     v_flex()
                         .gap(px(theme.space_2))
                         .child(
@@ -85,29 +87,34 @@ pub(super) fn search_panel(
                                         .child(if selected { "▾" } else { "▸" }),
                                 )
                                 .child(
-                                    div()
+                                    v_flex()
                                         .flex_1()
-                                        .text_sm()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(t.text_primary)
-                                        .child(short_name),
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(t.text_primary)
+                                                .child(repo.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(t.text_secondary)
+                                                .child(format!(
+                                                    "↓ {} · ♥ {} · {}",
+                                                    format_count(model.downloads),
+                                                    format_count(model.likes),
+                                                    short_date(model.last_modified.as_deref()),
+                                                )),
+                                        ),
                                 )
-                                .child(div().text_xs().text_color(t.text_secondary).child(format!(
-                                    "↓ {} · ♥ {}",
-                                    format_count(model.downloads),
-                                    format_count(model.likes)
-                                )))
                                 .on_click(cx.listener(move |this, _event, _window, cx| {
                                     this.select_catalog_repo(repo.clone(), cx);
                                 })),
                         )
                         .children(if selected {
-                            Some(download_options(
-                                this,
-                                repo_id_ref(model.repo_id.as_str()),
-                                theme,
-                                cx,
-                            ))
+                            Some(download_options(this, &model.repo_id, theme, cx))
                         } else {
                             None
                         })
@@ -115,11 +122,19 @@ pub(super) fn search_panel(
         )
 }
 
-fn repo_id_ref(repo: &str) -> &str {
-    repo
+/// "3 days ago" / "2026-11-01" style label from an ISO timestamp.
+fn short_date(iso: Option<&str>) -> String {
+    let Some(iso) = iso else {
+        return "updated unknown".to_string();
+    };
+    // HF returns `2026-12-21T10:11:12.000Z`; take the date part.
+    match iso.split('T').next() {
+        Some(date) if !date.is_empty() => format!("updated {date}"),
+        _ => "updated unknown".to_string(),
+    }
 }
 
-/// The expanded block of a selected repo: details + the GGUF download list.
+/// The expanded block of a selected repo: details + the GGUF download select.
 fn download_options(
     this: &RootView,
     repo: &str,
@@ -128,6 +143,7 @@ fn download_options(
 ) -> gpui::AnyElement {
     let t = theme.colors;
     let repo_owned = repo.to_string();
+    let repo_href = repo_owned.clone();
     let body = if this.state.catalog_loading_files {
         div()
             .text_xs()
@@ -141,29 +157,45 @@ fn download_options(
             .child("No GGUF files in this repo.")
             .into_any_element()
     } else {
+        let choice = this.state.catalog_download_choice.clone();
+        let key = choice.as_ref().map(|file| format!("{repo_owned}/{file}"));
+        let download = key
+            .as_ref()
+            .and_then(|key| this.state.downloads.iter().find(|d| &d.key == key));
         v_flex()
-            .gap(px(theme.space_2))
-            .children(this.state.catalog_files.iter().map(|file| {
-                let key = format!("{repo_owned}/{}", file.name);
-                let download = this.state.downloads.iter().find(|d| d.key == key);
-                let size = if file.size_bytes > 0 {
-                    format!("{:.2} GB", file.size_bytes as f64 / 1_073_741_824.0)
-                } else {
-                    "size unknown".to_string()
-                };
+            .relative()
+            .gap(px(theme.space_3))
+            .child(
                 h_flex()
-                    .w_full()
                     .items_center()
                     .gap(px(theme.space_3))
-                    .child({
-                        let file_name = file.name.clone();
+                    // The file select.
+                    .child(
                         div()
+                            .id("catalog-file-select")
+                            .role(Role::Button)
+                            .cursor_pointer()
                             .flex_1()
+                            .rounded(px(theme.radius_interactive))
+                            .border_1()
+                            .border_color(t.border)
+                            .px_2p5()
+                            .py_1p5()
                             .text_sm()
                             .text_color(t.text_primary)
-                            .child(file_name)
-                    })
-                    .child(div().text_xs().text_color(t.text_secondary).child(size))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(theme.space_2))
+                                    .child(file_format_badge(this, t))
+                                    .child(select_label(this))
+                                    .text_sm()
+                                    .text_color(t.text_primary),
+                            )
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.dispatch(crate::app::Message::ToggleCatalogFileMenu, cx);
+                            })),
+                    )
                     .child(match download {
                         Some(download) if download.done => div()
                             .text_xs()
@@ -180,8 +212,8 @@ fn download_options(
                             .into_any_element(),
                         None => {
                             let repo_for_button = repo_owned.clone();
-                            let file_for_button = file.name.clone();
-                            Button::new(SharedString::from(format!("download-{key}")))
+                            let file_for_button = choice.clone().unwrap_or_default();
+                            Button::new("catalog-download")
                                 .primary()
                                 .label("Download")
                                 .on_click(cx.listener(move |this, _event, _window, cx| {
@@ -193,18 +225,92 @@ fn download_options(
                                 }))
                                 .into_any_element()
                         }
-                    })
-            }))
+                    }),
+            )
+            .children(
+                this.state
+                    .catalog_file_menu_open
+                    .then(|| file_select_menu(this, theme, cx)),
+            )
             .into_any_element()
+    };
+    let params = params_from_name(repo);
+    let chosen = this
+        .state
+        .catalog_download_choice
+        .as_ref()
+        .and_then(|name| {
+            this.state
+                .catalog_files
+                .iter()
+                .find(|file| &file.name == name)
+        });
+    let download_size = chosen
+        .and_then(|file| (file.size_bytes > 0).then_some(file.size_bytes))
+        .map(|bytes| format!("{:.2} GB", bytes as f64 / 1_073_741_824.0))
+        .unwrap_or_else(|| "size unknown".to_string());
+    let engine = chosen
+        .map(|file| super::root::engine_for_file(&file.name))
+        .unwrap_or_else(|| "llama.cpp".to_string());
+    let detail = |label: &str, value: String| {
+        v_flex()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(t.text_secondary)
+                    .child(label.to_string()),
+            )
+            .child(div().text_sm().text_color(t.text_primary).child(value))
     };
     v_flex()
         .ml(px(24.0))
-        .gap(px(theme.space_2))
+        .gap(px(theme.space_3))
         .child(
-            div()
-                .text_xs()
-                .text_color(t.text_secondary)
-                .child(repo.to_string()),
+            h_flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    v_flex()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child(repo.to_string()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(t.text_secondary)
+                                .child("Hugging Face"),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("open-repo")
+                        .role(Role::Button)
+                        .cursor_pointer()
+                        .rounded(px(theme.radius_interactive))
+                        .px_2p5()
+                        .py_1()
+                        .text_xs()
+                        .bg(t.surface_hover)
+                        .text_color(t.text_secondary)
+                        .child("Open on Hugging Face ↗")
+                        .on_click(cx.listener(move |_, _event, _window, cx| {
+                            cx.open_url(&format!("https://huggingface.co/{repo_href}"));
+                        })),
+                ),
+        )
+        .child(
+            h_flex()
+                .gap(px(theme.space_6))
+                .child(detail("Parameters", params))
+                .child(detail("Format", format_of(&engine)))
+                .child(detail("Engines", engine))
+                .child(detail("Download size", download_size)),
         )
         .child(
             v_flex()
@@ -223,5 +329,142 @@ fn download_options(
                 )
                 .child(body),
         )
+        .into_any_element()
+}
+
+/// Format label for an engine: llama.cpp runs GGUF, MLX runs safetensors.
+fn format_of(engine: &str) -> String {
+    if engine == "MLX" {
+        "Safetensors".to_string()
+    } else {
+        "GGUF".to_string()
+    }
+}
+
+/// Best-effort parameter count from a repo/model name ("Qwen4-35B-A3B" -> "35B").
+fn params_from_name(name: &str) -> String {
+    let bytes = name.as_bytes();
+    for (index, window) in bytes.windows(2).enumerate() {
+        let suffix = window[1];
+        let is_size_suffix =
+            matches!(suffix, b'B' | b'b' | b'M' | b'm') && window[0].is_ascii_digit();
+        if is_size_suffix {
+            let digits: String = bytes[..=index]
+                .iter()
+                .rev()
+                .take_while(|b| b.is_ascii_digit() || **b == b'.')
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .map(|b| *b as char)
+                .collect();
+            if !digits.is_empty() {
+                return format!("{digits}{}", suffix.to_ascii_uppercase());
+            }
+        }
+    }
+    "unknown".to_string()
+}
+
+/// Label of the file select: chosen file with its size.
+fn select_label(this: &RootView) -> String {
+    match &this.state.catalog_download_choice {
+        Some(name) => {
+            let size = this
+                .state
+                .catalog_files
+                .iter()
+                .find(|file| &file.name == name)
+                .and_then(|file| (file.size_bytes > 0).then_some(file.size_bytes))
+                .map(|bytes| format!("{:.2} GB", bytes as f64 / 1_073_741_824.0))
+                .unwrap_or_else(|| "size unknown".to_string());
+            format!("{name} · {size}")
+        }
+        None => "Choose a GGUF file…".to_string(),
+    }
+}
+
+/// The open file select menu (absolute, above the sibling rows).
+fn file_select_menu(
+    this: &RootView,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let t = theme.colors;
+    let selected = this.state.catalog_download_choice.clone();
+    div()
+        .absolute()
+        .top(px(30.0))
+        .left_0()
+        .right_0()
+        .rounded(px(theme.radius_card))
+        .border_1()
+        .border_color(t.border)
+        .bg(t.surface_raised)
+        .p_1()
+        .children(this.state.catalog_files.iter().map(|file| {
+            let is_selected = selected.as_deref() == Some(file.name.as_str());
+            let name = file.name.clone();
+            let size = if file.size_bytes > 0 {
+                format!("{:.2} GB", file.size_bytes as f64 / 1_073_741_824.0)
+            } else {
+                "size unknown".to_string()
+            };
+            div()
+                .id(SharedString::from(format!("file-pick-{}", file.name)))
+                .role(Role::Button)
+                .cursor_pointer()
+                .rounded(px(theme.radius_interactive))
+                .px_2p5()
+                .py_1p5()
+                .text_sm()
+                .bg(if is_selected {
+                    t.surface_hover
+                } else {
+                    gpui::transparent_black()
+                })
+                .text_color(t.text_primary)
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(theme.space_2))
+                        .child(file_format_badge_for(&file.name, t))
+                        .child(format!("{} · {size}", file.name)),
+                )
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.dispatch(
+                        crate::app::Message::SetCatalogDownloadChoice(name.clone()),
+                        cx,
+                    );
+                }))
+        }))
+}
+
+/// Format badge for the currently chosen file in the download select.
+fn file_format_badge(this: &RootView, t: crate::theme::ThemeColors) -> gpui::AnyElement {
+    match &this.state.catalog_download_choice {
+        Some(name) => file_format_badge_for(name, t),
+        None => div().into_any_element(),
+    }
+}
+
+/// GGUF badge (accent) or MLX badge (muted) by file extension.
+fn file_format_badge_for(name: &str, t: crate::theme::ThemeColors) -> gpui::AnyElement {
+    let (label, bg, color) = if name.ends_with(".gguf") {
+        ("GGUF", t.accent, t.text_on_accent)
+    } else if name.ends_with(".safetensors") {
+        ("MLX", t.surface_hover, t.text_secondary)
+    } else {
+        ("FILE", t.surface_hover, t.text_secondary)
+    };
+    div()
+        .rounded(px(4.0))
+        .px_1p5()
+        .py_0p5()
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .bg(bg)
+        .text_color(color)
+        .child(label)
         .into_any_element()
 }

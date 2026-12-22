@@ -163,6 +163,7 @@ impl ChatStore for StorageStore {
                             repo_id: model.id,
                             downloads: model.downloads,
                             likes: model.likes,
+                            last_modified: model.last_modified,
                         })
                         .collect()
                 })
@@ -176,7 +177,7 @@ impl ChatStore for StorageStore {
     ) -> std::result::Result<Vec<tessari_chat_ui::CatalogFileInfo>, String> {
         let repo = repo_id.to_string();
         bridge(async move {
-            tessari_chat_infrastructure::hf::list_gguf_files(&repo)
+            tessari_chat_infrastructure::hf::list_model_files(&repo)
                 .await
                 .map(|files| {
                     files

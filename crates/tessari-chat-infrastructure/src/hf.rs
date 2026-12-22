@@ -16,6 +16,9 @@ pub struct HfModel {
     /// Likes when reported.
     #[serde(default)]
     pub likes: u64,
+    /// Last-modified timestamp (ISO) when reported.
+    #[serde(default)]
+    pub last_modified: Option<String>,
 }
 
 /// One GGUF file inside a model repo.
@@ -42,8 +45,9 @@ struct RepoSibling {
     size: Option<u64>,
 }
 
-/// Lists the GGUF files of a repo (the quant variants a user can pick from).
-pub async fn list_gguf_files(repo: &str) -> Result<Vec<HfFile>, String> {
+/// Lists the downloadable weight files of a repo: GGUF quant variants and
+/// MLX safetensors shards.
+pub async fn list_model_files(repo: &str) -> Result<Vec<HfFile>, String> {
     // The repo id is a PATH here (`org/name`), so only illegal path bytes are
     // escaped — encoding the slash (org%2Fname) makes the API answer 400.
     let safe_repo: String = repo
@@ -63,7 +67,7 @@ pub async fn list_gguf_files(repo: &str) -> Result<Vec<HfFile>, String> {
     Ok(info
         .siblings
         .into_iter()
-        .filter(|sibling| sibling.name.ends_with(".gguf"))
+        .filter(|sibling| sibling.name.ends_with(".gguf") || sibling.name.ends_with(".safetensors"))
         .map(|sibling| HfFile {
             name: sibling.name,
             size_bytes: sibling.size.unwrap_or(0),
