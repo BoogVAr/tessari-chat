@@ -90,7 +90,7 @@ pub(super) fn sidebar(
                 .on_click(cx.listener(|this, event, window, cx| this.new_chat(event, window, cx))),
         )
         .child(super::chat_tree::chat_tree(this, theme, cx))
-        .child(loaded_model_block(this, theme))
+        .child(loaded_model_block(this, theme, cx))
 }
 
 /// One sidebar menu entry (Chats / Models / Monitor) — a row, not a tab.
@@ -124,8 +124,13 @@ fn nav_entry(
         }))
 }
 
-/// Bottom-left card: the active model and its key parameters.
-fn loaded_model_block(this: &RootView, theme: &Theme) -> impl IntoElement {
+/// Bottom-left card: the active model and its key parameters. Clicking it
+/// opens the model page (load/unload, selection, context).
+fn loaded_model_block(
+    this: &RootView,
+    theme: &Theme,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
     let t = theme.colors;
     let loaded = this.state.engine_label.is_some();
     let label = this
@@ -141,6 +146,9 @@ fn loaded_model_block(this: &RootView, theme: &Theme) -> impl IntoElement {
         "Load a model to start"
     };
     let mut block = v_flex()
+        .id("loaded-model-block")
+        .role(Role::Button)
+        .cursor_pointer()
         .gap(px(2.0))
         .rounded(px(theme.radius_card))
         .bg(t.surface_hover)
@@ -161,5 +169,7 @@ fn loaded_model_block(this: &RootView, theme: &Theme) -> impl IntoElement {
                 .child(format!("{} context", super::stats::format_count(window))),
         );
     }
-    block
+    block.on_click(cx.listener(|this, _event, _window, cx| {
+        this.dispatch(Message::Nav(crate::app::NavSection::Models), cx);
+    }))
 }

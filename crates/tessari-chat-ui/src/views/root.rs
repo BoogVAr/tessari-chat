@@ -111,6 +111,10 @@ pub struct RootView {
     pub(crate) preset: LoadPreset,
     /// Selected context window size in thousands of tokens (models view).
     pub(crate) context_k: u32,
+    /// Custom context input; a valid value overrides the chips.
+    pub(crate) context_custom: Entity<InputState>,
+    /// Model row selected on the model page (drives the Load button).
+    pub(crate) selected_model_path: Option<String>,
 }
 
 impl RootView {
@@ -124,6 +128,7 @@ impl RootView {
         })
         .detach();
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Name…"));
+        let context_custom = cx.new(|cx| InputState::new(window, cx).placeholder("Custom"));
         let view = Self {
             state: AppState::default(),
             store: store.clone(),
@@ -131,6 +136,8 @@ impl RootView {
             rename_input,
             preset: LoadPreset::Balanced,
             context_k: 8,
+            context_custom,
+            selected_model_path: None,
         };
         view.reload_chats(cx);
         view.reload_models(cx);
