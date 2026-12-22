@@ -12,7 +12,9 @@ use gpui_component::{h_flex, v_flex};
 use tessari_chat_core::chats::{Chat, ChatProject};
 use tessari_chat_types::{ChatId, ProjectId};
 
-use crate::app::{AppState, DeleteSubject, Message, RenameSubject};
+use crate::app::{
+    AppState, ComposerEffort, ComposerMenu, ComposerMode, DeleteSubject, Message, RenameSubject,
+};
 
 use super::models::{models_panel, LoadPreset, ModelListItem};
 use super::monitor::monitor_panel;
@@ -559,6 +561,7 @@ fn composer_bar(
         .gap(px(theme.space_2))
         .child(
             h_flex()
+                .relative()
                 .gap(px(theme.space_2))
                 .items_center()
                 .child(tools_chip(
@@ -566,6 +569,7 @@ fn composer_bar(
                     theme,
                     cx,
                     "effort-chip",
+                    ComposerMenu::Effort,
                     format!("{} ⌄", this.state.effort.label()),
                 ))
                 .child(tools_chip(
@@ -573,8 +577,14 @@ fn composer_bar(
                     theme,
                     cx,
                     "mode-chip",
+                    ComposerMenu::Mode,
                     format!("{} ⌄", this.state.mode.label()),
-                )),
+                ))
+                .children(
+                    this.state
+                        .composer_menu
+                        .map(|menu| composer_menu(this, menu, theme, cx)),
+                ),
         )
         .child(
             h_flex()
@@ -612,16 +622,16 @@ fn composer_bar(
         )
 }
 
-/// One strata-style composer tool chip (effort / mode selectors).
+/// One strata-style composer selector chip; clicking opens its dropdown menu.
 fn tools_chip(
     _this: &RootView,
     theme: &crate::theme::Theme,
     cx: &mut Context<RootView>,
     id: &'static str,
+    menu: crate::app::ComposerMenu,
     label: String,
 ) -> impl IntoElement {
     let t = theme.colors;
-    let cycle_effort = id == "effort-chip";
     div()
         .id(id)
         .role(gpui::Role::Button)
@@ -634,12 +644,70 @@ fn tools_chip(
         .text_color(t.text_secondary)
         .child(label)
         .on_click(cx.listener(move |this, _event, _window, cx| {
-            if cycle_effort {
-                this.dispatch(Message::CycleEffort, cx);
-            } else {
-                this.dispatch(Message::CycleMode, cx);
-            }
+            this.dispatch(Message::ToggleComposerMenu(menu), cx);
         }))
+}
+
+/// The dropdown menu of a composer selector, rendered under the tools row.
+fn composer_menu(
+    this: &RootView,
+    menu: crate::app::ComposerMenu,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> gpui::AnyElement {
+    let t = theme.colors;
+    let (options, selected): (Vec<&str>, &str) = match menu {
+        ComposerMenu::Effort => (vec!["Low", "Balanced", "High"], this.state.effort.label()),
+        ComposerMenu::Mode => (vec!["Auto", "Chat", "Code"], this.state.mode.label()),
+    };
+    div()
+        .absolute()
+        .top(px(28.0))
+        .left_0()
+        .min_w(px(140.0))
+        .rounded(px(theme.radius_card))
+        .border_1()
+        .border_color(t.border)
+        .bg(t.surface_raised)
+        .p_1()
+        .children(options.iter().map(|value| {
+            let is_selected = *value == selected;
+            let value = *value;
+            div()
+                .id(gpui::SharedString::from(format!("menu-{value}")))
+                .role(gpui::Role::Button)
+                .cursor_pointer()
+                .rounded(px(theme.radius_interactive))
+                .px_2p5()
+                .py_1p5()
+                .text_sm()
+                .bg(if is_selected {
+                    t.surface_hover
+                } else {
+                    gpui::transparent_black()
+                })
+                .text_color(t.text_primary)
+                .child(value)
+                .on_click(cx.listener(move |this, _event, _window, cx| match menu {
+                    ComposerMenu::Effort => {
+                        let effort = match value {
+                            "Low" => ComposerEffort::Low,
+                            "High" => ComposerEffort::High,
+                            _ => ComposerEffort::Balanced,
+                        };
+                        this.dispatch(Message::SetEffort(effort), cx);
+                    }
+                    ComposerMenu::Mode => {
+                        let mode = match value {
+                            "Chat" => ComposerMode::Chat,
+                            "Code" => ComposerMode::Code,
+                            _ => ComposerMode::Auto,
+                        };
+                        this.dispatch(Message::SetMode(mode), cx);
+                    }
+                }))
+        }))
+        .into_any_element()
 }
 
 impl Render for RootView {
@@ -658,7 +726,8 @@ impl Render for RootView {
         let conversation_view = match current.clone() {
             Some(chat) => v_flex()
                 .flex_1()
-                .h_full()
+                .min_w_0()
+                .min_h_0()
                 .p_6()
                 .gap(px(theme.space_4))
                 .child(
@@ -745,7 +814,8 @@ impl Render for RootView {
                 .into_any_element(),
             None => v_flex()
                 .flex_1()
-                .h_full()
+                .min_w_0()
+                .min_h_0()
                 .items_center()
                 .justify_center()
                 .gap(px(theme.space_6))

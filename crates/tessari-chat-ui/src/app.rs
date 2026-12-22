@@ -98,6 +98,8 @@ pub struct AppState {
     pub effort: ComposerEffort,
     /// Composer mode selector (strata tools row).
     pub mode: ComposerMode,
+    /// Which composer selector menu is open.
+    pub composer_menu: Option<ComposerMenu>,
     /// Sidebar search filter (ephemeral).
     pub chat_filter: String,
     /// Whether the chat list has been loaded at least once.
@@ -205,6 +207,15 @@ impl ComposerMode {
     }
 }
 
+/// Which composer selector menu is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComposerMenu {
+    /// The effort selector menu.
+    Effort,
+    /// The mode selector menu.
+    Mode,
+}
+
 /// Sidebar sections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NavSection {
@@ -254,6 +265,12 @@ pub enum Message {
     CycleEffort,
     /// Cycles the composer mode selector.
     CycleMode,
+    /// Opens one composer selector menu (closes it when already open).
+    ToggleComposerMenu(ComposerMenu),
+    /// Sets the composer effort.
+    SetEffort(ComposerEffort),
+    /// Sets the composer mode.
+    SetMode(ComposerMode),
     /// User message shown immediately after sending (cleared when stored).
     PendingUser(Option<String>),
     /// Filter changed.
@@ -363,6 +380,21 @@ impl AppState {
             Message::DraftChanged(draft) => self.draft = draft,
             Message::CycleEffort => self.effort = self.effort.next(),
             Message::CycleMode => self.mode = self.mode.next(),
+            Message::ToggleComposerMenu(menu) => {
+                self.composer_menu = if self.composer_menu == Some(menu) {
+                    None
+                } else {
+                    Some(menu)
+                };
+            }
+            Message::SetEffort(effort) => {
+                self.effort = effort;
+                self.composer_menu = None;
+            }
+            Message::SetMode(mode) => {
+                self.mode = mode;
+                self.composer_menu = None;
+            }
             Message::PendingUser(message) => self.pending_user = message,
             Message::FilterChanged(filter) => self.chat_filter = filter,
             Message::EngineLabel(label) => self.engine_label = Some(label),
