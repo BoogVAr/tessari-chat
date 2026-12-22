@@ -1,5 +1,8 @@
-//! Window views: sidebar rail, conversation surface, composer-first empty state.
+//! Window views: sidebar rail, conversation surface, models, composer-first empty state.
 
+mod models;
 mod root;
+mod sidebar;
 
+pub use models::{LoadPreset, ModelListItem};
 pub use root::{ChatStore, RootView, StreamEvent};

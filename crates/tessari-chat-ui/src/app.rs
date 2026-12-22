@@ -22,6 +22,24 @@ pub struct AppState {
     pub streaming: Option<StreamingReply>,
     /// Active engine model label.
     pub engine_label: Option<String>,
+    /// Sidebar navigation.
+    pub nav: NavSection,
+    /// Discovered models (models view).
+    pub models: Vec<crate::views::ModelListItem>,
+    /// Models discovered at least once.
+    pub models_loaded: bool,
+    /// Path of the model being loaded, if any.
+    pub loading_model: Option<String>,
+}
+
+/// Sidebar sections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NavSection {
+    /// Conversations.
+    #[default]
+    Chats,
+    /// Model loading.
+    Models,
 }
 
 /// A reply being streamed in, with live throughput.
@@ -61,6 +79,14 @@ pub enum Message {
     ChatUpserted(Chat),
     /// Active engine label loaded.
     EngineLabel(String),
+    /// Sidebar navigation changed.
+    Nav(NavSection),
+    /// Models discovered.
+    ModelsLoaded(Vec<crate::views::ModelListItem>),
+    /// A model load started.
+    ModelLoadStarted(String),
+    /// A model finished loading (engine label).
+    ModelLoadFinished(String),
     /// Assistant reply started streaming.
     ReplyStarted,
     /// Next chunk of the assistant reply.
@@ -96,6 +122,23 @@ impl AppState {
             Message::DraftChanged(draft) => self.draft = draft,
             Message::FilterChanged(filter) => self.chat_filter = filter,
             Message::EngineLabel(label) => self.engine_label = Some(label),
+            Message::Nav(nav) => self.nav = nav,
+            Message::ModelsLoaded(models) => {
+                self.models = models;
+                self.models_loaded = true;
+            }
+            Message::ModelLoadStarted(path) => {
+                self.loading_model = Some(
+                    std::path::Path::new(&path)
+                        .file_stem()
+                        .map(|stem| stem.to_string_lossy().into_owned())
+                        .unwrap_or(path),
+                );
+            }
+            Message::ModelLoadFinished(label) => {
+                self.loading_model = None;
+                self.engine_label = Some(label);
+            }
             Message::ChatUpserted(chat) => {
                 self.chats.retain(|existing| existing.id() != chat.id());
                 self.chats.insert(0, chat);

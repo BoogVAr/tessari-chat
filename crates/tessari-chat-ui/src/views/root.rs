@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    div, px, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled,
+    Window,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -13,6 +13,9 @@ use tessari_chat_core::chats::Chat;
 use tessari_chat_types::ChatId;
 
 use crate::app::{AppState, Message};
+
+use super::models::{models_panel, LoadPreset, ModelListItem};
+use super::sidebar::sidebar;
 use crate::theme::Theme;
 
 /// Storage port the composition root injects (keeps the UI free of storage deps).
@@ -30,6 +33,17 @@ pub trait ChatStore: Send + Sync {
     ) -> std::result::Result<Chat, String>;
     /// Display label of the active engine's model.
     async fn engine_label(&self) -> String;
+
+    /// Discovers models installed on this machine.
+    async fn discover_models(&self) -> std::result::Result<Vec<ModelListItem>, String>;
+
+    /// Starts a model on the embedded runtime with a memory placement preset.
+    /// Returns the engine label when the server is ready.
+    async fn load_model(
+        &self,
+        path: String,
+        preset: LoadPreset,
+    ) -> std::result::Result<String, String>;
 
     /// Streams an assistant reply: persists user + assistant messages,
     /// yielding engine events (token deltas and usage) as they arrive.
@@ -58,9 +72,10 @@ pub enum StreamEvent {
 
 /// Root view: owns the ephemeral UI state and drives the layout.
 pub struct RootView {
-    state: AppState,
-    store: Arc<dyn ChatStore>,
+    pub(crate) state: AppState,
+    pub(crate) store: Arc<dyn ChatStore>,
     composer: Entity<InputState>,
+    pub(crate) preset: LoadPreset,
 }
 
 impl RootView {
@@ -77,8 +92,10 @@ impl RootView {
             state: AppState::default(),
             store: store.clone(),
             composer,
+            preset: LoadPreset::Balanced,
         };
         view.reload_chats(cx);
+        view.reload_models(cx);
         let store = view.store.clone();
         cx.spawn(async move |this, cx| {
             let label = store.engine_label().await;
@@ -94,9 +111,21 @@ impl RootView {
         Theme::dark()
     }
 
-    fn dispatch(&mut self, message: Message, cx: &mut Context<Self>) {
+    pub(crate) fn dispatch(&mut self, message: Message, cx: &mut Context<Self>) {
         self.state.update(message);
         cx.notify();
+    }
+
+    fn reload_models(&self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.discover_models().await {
+                Ok(models) => Message::ModelsLoaded(models),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
     }
 
     fn reload_chats(&self, cx: &mut Context<Self>) {
@@ -112,7 +141,12 @@ impl RootView {
         .detach();
     }
 
-    fn new_chat(&mut self, _: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn new_chat(
+        &mut self,
+        _: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.dispatch(Message::NewChat, cx);
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -227,88 +261,14 @@ impl Render for RootView {
         let t = theme.colors;
         let current = self.state.current_chat().cloned();
 
-        let sidebar = v_flex()
-            .w(px(260.0))
-            .h_full()
-            .bg(t.surface_raised)
-            .border_r_1()
-            .border_color(t.border)
-            .p_4()
-            .gap(px(theme.space_3))
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(theme.space_2))
-                            .child(
-                                gpui::svg()
-                                    .data(include_bytes!("../../assets/logo-mark-light.svg"))
-                                    .size(px(22.0)),
-                            )
-                            .child(
-                                div()
-                                    .text_lg()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.text_primary)
-                                    .child("tessari"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(t.text_secondary)
-                            .child(tessari_chat_constants::APP_VERSION),
-                    ),
-            )
-            .child(
-                Button::new("new-chat")
-                    .primary()
-                    .label("New chat")
-                    .w_full()
-                    .on_click(
-                        cx.listener(|this, event, window, cx| this.new_chat(event, window, cx)),
-                    ),
-            )
-            .child(div().text_xs().text_color(t.text_secondary).child("CHATS"))
-            .child(
-                v_flex().gap(px(theme.space_1)).children(
-                    self.state
-                        .visible_chats()
-                        .map(|chat| {
-                            let selected = current.as_ref().is_some_and(|c| c.id() == chat.id());
-                            let id = chat.id();
-                            div()
-                                .id(SharedString::from(format!("chat-{}", chat.id())))
-                                .role(Role::Button)
-                                .rounded(px(theme.radius_interactive))
-                                .px_3()
-                                .py_2()
-                                .cursor_pointer()
-                                .bg(if selected {
-                                    t.surface_hover
-                                } else {
-                                    gpui::transparent_black()
-                                })
-                                .text_color(t.text_primary)
-                                .text_sm()
-                                .child(chat.title().to_string())
-                                .on_click(cx.listener(move |this, _event, _window, cx| {
-                                    this.dispatch(Message::SelectChat(id), cx);
-                                }))
-                        })
-                        .collect::<Vec<_>>(),
-                ),
-            );
+        let sidebar = sidebar(self, &theme, cx);
 
         let engine_label = self
             .state
             .engine_label
             .clone()
             .unwrap_or_else(|| "No model loaded".to_string());
-        let conversation = match current.clone() {
+        let conversation_view = match current.clone() {
             Some(chat) => v_flex()
                 .flex_1()
                 .h_full()
@@ -408,6 +368,11 @@ impl Render for RootView {
                         )),
                 )
                 .into_any_element(),
+        };
+        let conversation: gpui::AnyElement = if self.state.nav == crate::app::NavSection::Models {
+            models_panel(self, &theme, cx).into_any_element()
+        } else {
+            conversation_view
         };
 
         let error_banner = self.state.last_error.as_ref().map(|error| {
