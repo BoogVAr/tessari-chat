@@ -30,6 +30,10 @@ pub struct AppState {
     pub models_loaded: bool,
     /// Path of the model being loaded, if any.
     pub loading_model: Option<String>,
+    /// Context window of the active engine, when known (top bar capacity).
+    pub context_window: Option<u64>,
+    /// Last usage report (prompt, completion) for the top bar context figure.
+    pub last_usage: Option<(u64, u64)>,
 }
 
 /// Sidebar sections.
@@ -87,6 +91,8 @@ pub enum Message {
     ModelLoadStarted(String),
     /// A model finished loading (engine label).
     ModelLoadFinished(String),
+    /// Context window of the active engine became known.
+    ContextWindow(Option<u64>),
     /// Assistant reply started streaming.
     ReplyStarted,
     /// Next chunk of the assistant reply.
@@ -139,6 +145,7 @@ impl AppState {
                 self.loading_model = None;
                 self.engine_label = Some(label);
             }
+            Message::ContextWindow(window) => self.context_window = window,
             Message::ChatUpserted(chat) => {
                 self.chats.retain(|existing| existing.id() != chat.id());
                 self.chats.insert(0, chat);
@@ -167,6 +174,7 @@ impl AppState {
                     reply.prompt_tokens = prompt_tokens;
                     reply.tokens = completion_tokens.max(reply.tokens);
                 }
+                self.last_usage = Some((prompt_tokens, completion_tokens));
             }
             Message::ReplyFinished => {
                 // The worker persisted the full reply through the store;
@@ -269,6 +277,22 @@ mod tests {
         assert!(reply.tokens_per_second(reply.started_millis + 1000) <= 2.0);
         state.update(Message::ReplyFinished);
         assert!(state.streaming.is_none());
+    }
+
+    #[test]
+    fn usage_and_window_feed_the_top_bar() {
+        let mut state = AppState::default();
+        state.update(Message::ContextWindow(Some(262_144)));
+        state.update(Message::ReplyStarted);
+        state.update(Message::ReplyUsage {
+            prompt_tokens: 28_800,
+            completion_tokens: 120,
+        });
+        assert_eq!(state.context_window, Some(262_144));
+        assert_eq!(state.last_usage, Some((28_800, 120)));
+        state.update(Message::ReplyFinished);
+        // The figure persists after the reply closes.
+        assert_eq!(state.last_usage, Some((28_800, 120)));
     }
 
     #[test]

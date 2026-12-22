@@ -45,6 +45,10 @@ impl RootView {
                 Err(error) => Message::Error(error),
             };
             let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+            let window = store.context_window().await;
+            let _ = this.update(&mut *cx, |this, cx| {
+                this.dispatch(Message::ContextWindow(window), cx)
+            });
         })
         .detach();
     }

@@ -16,6 +16,7 @@ use crate::app::{AppState, Message};
 
 use super::models::{models_panel, LoadPreset, ModelListItem};
 use super::sidebar::sidebar;
+use super::stats::top_bar_stats;
 use crate::theme::Theme;
 
 /// Storage port the composition root injects (keeps the UI free of storage deps).
@@ -33,6 +34,9 @@ pub trait ChatStore: Send + Sync {
     ) -> std::result::Result<Chat, String>;
     /// Display label of the active engine's model.
     async fn engine_label(&self) -> String;
+
+    /// Context window of the active engine, when known (top bar capacity).
+    async fn context_window(&self) -> Option<u64>;
 
     /// Discovers models installed on this machine.
     async fn discover_models(&self) -> std::result::Result<Vec<ModelListItem>, String>;
@@ -101,6 +105,10 @@ impl RootView {
             let label = store.engine_label().await;
             let _ = this.update(&mut *cx, |this, cx| {
                 this.dispatch(Message::EngineLabel(label), cx)
+            });
+            let window = store.context_window().await;
+            let _ = this.update(&mut *cx, |this, cx| {
+                this.dispatch(Message::ContextWindow(window), cx)
             });
         })
         .detach();
@@ -248,13 +256,6 @@ fn composer_bar(
         )
 }
 
-fn now_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
-        .unwrap_or_default()
-}
-
 impl Render for RootView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme();
@@ -289,34 +290,21 @@ impl Render for RootView {
                         .gap(px(theme.space_3))
                         .overflow_hidden()
                         .children(self.state.streaming.as_ref().map(|reply| {
-                            h_flex()
-                                .gap(px(theme.space_2))
-                                .items_end()
-                                .child(
-                                    div()
-                                        .rounded(px(theme.radius_card))
-                                        .px_4()
-                                        .py_3()
-                                        .max_w(px(640.0))
-                                        .bg(t.surface_raised)
-                                        .text_color(t.text_primary)
-                                        .text_sm()
-                                        .child(if reply.text.is_empty() {
-                                            "…".to_string()
-                                        } else {
-                                            reply.text.clone()
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(t.text_secondary)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(format!(
-                                            "{:.1} tok/s",
-                                            reply.tokens_per_second(now_millis())
-                                        )),
-                                )
+                            h_flex().gap(px(theme.space_2)).items_end().child(
+                                div()
+                                    .rounded(px(theme.radius_card))
+                                    .px_4()
+                                    .py_3()
+                                    .max_w(px(640.0))
+                                    .bg(t.surface_raised)
+                                    .text_color(t.text_primary)
+                                    .text_sm()
+                                    .child(if reply.text.is_empty() {
+                                        "…".to_string()
+                                    } else {
+                                        reply.text.clone()
+                                    }),
+                            )
                         }))
                         .children(chat.messages().iter().map(|message| {
                             let (background, color) = match message.role() {
@@ -434,6 +422,7 @@ impl Render for RootView {
                                                 .text_color(t.text_secondary)
                                                 .child(engine_label.clone()),
                                         )
+                                        .child(top_bar_stats(&self.state, &theme))
                                         .child(
                                             Button::new("choose-model")
                                                 .outline()

@@ -3,6 +3,7 @@
 mod models;
 mod root;
 mod sidebar;
+mod stats;
 
 pub use models::{LoadPreset, ModelListItem};
 pub use root::{ChatStore, RootView, StreamEvent};
