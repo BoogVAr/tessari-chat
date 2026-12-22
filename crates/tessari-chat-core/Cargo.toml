@@ -9,3 +9,5 @@ license.workspace = true
 thiserror.workspace = true
 tessari-chat-types.workspace = true
 tessari-chat-constants.workspace = true
+futures.workspace = true
+tokio.workspace = true

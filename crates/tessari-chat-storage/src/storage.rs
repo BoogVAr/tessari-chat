@@ -1,0 +1,88 @@
+//! Storage aggregate: the only public entry point of the crate.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use tessari_chat_constants::{CHATS_KEYSPACE, MESSAGES_KEYSPACE, SETTINGS_KEYSPACE};
+use tessarikv::{Db, DbOptions};
+
+use crate::chats::{keyspace_options, ChatRepository, ChatService, TessariKvChatRepository};
+use crate::settings::{SettingsRepository, SettingsService, TessariKvSettingsRepository};
+use crate::Result;
+
+/// Aggregate exposing only domain services.
+#[derive(Clone)]
+pub struct Storage {
+    chats: ChatService,
+    settings: SettingsService,
+}
+
+impl Storage {
+    /// Opens an in-memory store (nothing survives the process; tests, ephemeral mode).
+    pub async fn in_memory() -> Result<Self> {
+        let options = Self::options()?
+            .to_builder()
+            .storage(tessarikv::StorageMode::Memory)
+            .build()
+            .map_err(|error| crate::Error::Engine(error.to_string()))?;
+        let db = Db::open(":memory:", options).await?;
+        Self::from_db(db).await
+    }
+
+    /// Opens a durable store rooted at `path` (the `db` directory of the data root).
+    pub async fn open_tessarikv(path: impl AsRef<Path>) -> Result<Self> {
+        let options = Self::options()?;
+        let db = Db::open(path, options).await?;
+        Self::from_db(db).await
+    }
+
+    /// Every keyspace is named at every open (the engine refuses unnamed ones).
+    fn options() -> Result<DbOptions> {
+        DbOptions::builder()
+            .create_if_missing(true)
+            .create_missing_keyspaces(true)
+            .keyspace(CHATS_KEYSPACE, keyspace_options())
+            .keyspace(MESSAGES_KEYSPACE, keyspace_options())
+            .keyspace(SETTINGS_KEYSPACE, keyspace_options())
+            .build()
+            .map_err(|error| crate::Error::Engine(error.to_string()))
+    }
+
+    async fn from_db(db: Db) -> Result<Self> {
+        let db = Arc::new(db);
+        let chats: Arc<dyn ChatRepository> =
+            Arc::new(TessariKvChatRepository::new(db.clone()).await?);
+        let settings: Arc<dyn SettingsRepository> =
+            Arc::new(TessariKvSettingsRepository::new(db).await?);
+        Ok(Self::new(chats, settings))
+    }
+
+    fn new(chats: Arc<dyn ChatRepository>, settings: Arc<dyn SettingsRepository>) -> Self {
+        Self {
+            chats: ChatService::new(chats),
+            settings: SettingsService::new(settings),
+        }
+    }
+
+    /// Chat domain service.
+    pub fn chats(&self) -> ChatService {
+        self.chats.clone()
+    }
+
+    /// Settings domain service (all application settings live in the database).
+    pub fn settings(&self) -> SettingsService {
+        self.settings.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn in_memory_storage_opens() {
+        let storage = Storage::in_memory().await.unwrap();
+        let chat = storage.chats().create_chat(None).await.unwrap();
+        assert!(!chat.title().is_empty());
+    }
+}

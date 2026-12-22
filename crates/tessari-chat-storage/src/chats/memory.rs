@@ -1,0 +1,110 @@
+//! In-memory repository backend (process-lifetime data).
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+
+use super::{ChatEntity, ChatRepository, MessageEntity};
+use crate::Result;
+
+#[derive(Default)]
+pub(crate) struct MemoryChatRepository {
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    chats: HashMap<String, ChatEntity>,
+    /// Chat id -> ordered message rows.
+    messages: HashMap<String, Vec<MessageEntity>>,
+}
+
+#[async_trait]
+impl ChatRepository for MemoryChatRepository {
+    async fn save_chat(&self, chat: &ChatEntity) -> Result<()> {
+        self.state
+            .lock()
+            .expect("memory repository poisoned")
+            .chats
+            .insert(chat.id.clone(), chat.clone());
+        Ok(())
+    }
+
+    async fn get_chat(&self, id: &str) -> Result<Option<ChatEntity>> {
+        Ok(self
+            .state
+            .lock()
+            .expect("memory repository poisoned")
+            .chats
+            .get(id)
+            .cloned())
+    }
+
+    async fn list_chats(&self) -> Result<Vec<ChatEntity>> {
+        Ok(self
+            .state
+            .lock()
+            .expect("memory repository poisoned")
+            .chats
+            .values()
+            .cloned()
+            .collect())
+    }
+
+    async fn append_message(&self, message: &MessageEntity) -> Result<()> {
+        self.state
+            .lock()
+            .expect("memory repository poisoned")
+            .messages
+            .entry(message.chat_id.clone())
+            .or_default()
+            .push(message.clone());
+        Ok(())
+    }
+
+    async fn list_messages(&self, chat_id: &str) -> Result<Vec<MessageEntity>> {
+        Ok(self
+            .state
+            .lock()
+            .expect("memory repository poisoned")
+            .messages
+            .get(chat_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entity(id: &str) -> ChatEntity {
+        ChatEntity {
+            id: id.to_string(),
+            title: "t".to_string(),
+            created_at_millis: 1,
+            updated_at_millis: 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn round_trips_chats_and_messages() {
+        let repo = MemoryChatRepository::default();
+        repo.save_chat(&entity("a")).await.unwrap();
+        assert_eq!(repo.get_chat("a").await.unwrap().unwrap().id, "a");
+        assert!(repo.get_chat("missing").await.unwrap().is_none());
+
+        let message = MessageEntity {
+            id: "m1".to_string(),
+            chat_id: "a".to_string(),
+            role: "user".to_string(),
+            content: "hi".to_string(),
+            created_at_millis: 2,
+        };
+        repo.append_message(&message).await.unwrap();
+        let messages = repo.list_messages("a").await.unwrap();
+        assert_eq!(messages.len(), 1);
+        assert!(repo.list_messages("other").await.unwrap().is_empty());
+    }
+}

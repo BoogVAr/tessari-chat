@@ -9,3 +9,4 @@ AGENTS.md
 # Rust
 target/
 **/*.rs.bk
+.bgv

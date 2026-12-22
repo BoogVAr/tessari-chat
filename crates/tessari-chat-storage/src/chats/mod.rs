@@ -1,0 +1,21 @@
+//! Chat persistence domain.
+
+mod entity;
+#[cfg(test)]
+mod memory;
+mod repository;
+mod service;
+mod tessarikv;
+
+pub(crate) use entity::{ChatEntity, MessageEntity};
+#[cfg(test)]
+pub(crate) use memory::MemoryChatRepository;
+pub(crate) use repository::ChatRepository;
+pub use service::ChatService;
+pub(crate) use tessarikv::TessariKvChatRepository;
+
+/// Options for the chats/messages keyspaces (small metadata payloads,
+/// point-lookup friendly).
+pub(crate) fn keyspace_options() -> ::tessarikv::KeyspaceOptions {
+    ::tessarikv::KeyspaceOptions::point_lookup()
+}

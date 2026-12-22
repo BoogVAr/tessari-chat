@@ -2,12 +2,18 @@
 
 use thiserror::Error;
 
-/// Errors of this crate.
+/// Errors of the core crate.
 #[derive(Debug, Error)]
 pub enum Error {
-    /// Placeholder variant until the first concrete error category lands.
-    #[error("not implemented")]
-    NotImplemented,
+    /// A caller-provided value violated a domain rule.
+    #[error("validation failed: {0}")]
+    Validation(&'static str),
+    /// The requested chat does not exist.
+    #[error("chat not found")]
+    ChatNotFound,
+    /// The engine failed to produce a response.
+    #[error("engine error: {0}")]
+    Engine(String),
 }
 
 /// Convenient result alias.

@@ -1,0 +1,120 @@
+//! Chat message model.
+
+use std::time::SystemTime;
+
+use tessari_chat_types::{ChatId, MessageId};
+
+/// Role of a message author.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// Message written by the user.
+    User,
+    /// Message produced by the model.
+    Assistant,
+    /// System instruction shaping the conversation.
+    System,
+}
+
+impl Role {
+    /// Stable string representation (storage + wire format).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Role::User => "user",
+            Role::Assistant => "assistant",
+            Role::System => "system",
+        }
+    }
+
+    /// Parses the stable string representation.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "user" => Some(Role::User),
+            "assistant" => Some(Role::Assistant),
+            "system" => Some(Role::System),
+            _ => None,
+        }
+    }
+}
+
+/// A single message in a conversation.
+#[derive(Debug, Clone)]
+pub struct ChatMessage {
+    id: MessageId,
+    chat_id: ChatId,
+    role: Role,
+    content: String,
+    created_at: SystemTime,
+}
+
+impl ChatMessage {
+    /// Constructs a message (validation: non-empty content).
+    pub fn new(
+        id: MessageId,
+        chat_id: ChatId,
+        role: Role,
+        content: impl Into<String>,
+        created_at: SystemTime,
+    ) -> crate::Result<Self> {
+        let content = content.into();
+        if content.trim().is_empty() {
+            return Err(crate::Error::Validation("message content is empty"));
+        }
+        Ok(Self {
+            id,
+            chat_id,
+            role,
+            content,
+            created_at,
+        })
+    }
+
+    /// Message id.
+    pub fn id(&self) -> MessageId {
+        self.id
+    }
+
+    /// Owning chat id.
+    pub fn chat_id(&self) -> ChatId {
+        self.chat_id
+    }
+
+    /// Author role.
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    /// Message body.
+    pub fn content(&self) -> &str {
+        &self.content
+    }
+
+    /// Creation timestamp.
+    pub fn created_at(&self) -> SystemTime {
+        self.created_at
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_empty_content() {
+        let result = ChatMessage::new(
+            MessageId::new(),
+            ChatId::new(),
+            Role::User,
+            "   ",
+            SystemTime::now(),
+        );
+        assert!(matches!(result, Err(crate::Error::Validation(_))));
+    }
+
+    #[test]
+    fn role_round_trips_through_stable_string() {
+        for role in [Role::User, Role::Assistant, Role::System] {
+            assert_eq!(Role::parse(role.as_str()), Some(role));
+        }
+        assert_eq!(Role::parse("nope"), None);
+    }
+}

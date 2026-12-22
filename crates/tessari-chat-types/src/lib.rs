@@ -1,5 +1,5 @@
-//! tessari-chat types crate.
+//! tessari-chat shared types: typed identifiers and value objects.
 
-mod error;
+mod ids;
 
-pub use error::{Error, Result};
+pub use ids::{ChatId, EngineId, MessageId};

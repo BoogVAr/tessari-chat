@@ -2,12 +2,24 @@
 
 use thiserror::Error;
 
-/// Errors of this crate.
+/// Errors of the storage crate.
 #[derive(Debug, Error)]
 pub enum Error {
-    /// Placeholder variant until the first concrete error category lands.
-    #[error("not implemented")]
-    NotImplemented,
+    /// The requested chat does not exist.
+    #[error("chat not found")]
+    ChatNotFound,
+    /// A stored value could not be decoded.
+    #[error("decode failed: {0}")]
+    Decode(String),
+    /// The storage engine reported a failure.
+    #[error("engine error: {0}")]
+    Engine(String),
+}
+
+impl From<tessarikv::Error> for Error {
+    fn from(error: tessarikv::Error) -> Self {
+        Self::Engine(format!("{} ({:?})", error.code(), error.category()))
+    }
 }
 
 /// Convenient result alias.

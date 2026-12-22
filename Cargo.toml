@@ -12,6 +12,12 @@ version = "0.0.1"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tracing = "0.1"
+async-trait = "0.1"
+futures = "0.3"
+uuid = { version = "1", features = ["v4"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tessarikv = "=0.2.0"
 tessari-chat-constants = { path = "crates/tessari-chat-constants" }
 tessari-chat-types = { path = "crates/tessari-chat-types" }
 tessari-chat-core = { path = "crates/tessari-chat-core" }
