@@ -8,6 +8,9 @@ pub enum Error {
     /// The requested chat does not exist.
     #[error("chat not found")]
     ChatNotFound,
+    /// The requested project does not exist.
+    #[error("project not found")]
+    ProjectNotFound,
     /// A stored value could not be decoded.
     #[error("decode failed: {0}")]
     Decode(String),

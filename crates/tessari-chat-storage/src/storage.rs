@@ -3,7 +3,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use tessari_chat_constants::{CHATS_KEYSPACE, MESSAGES_KEYSPACE, SETTINGS_KEYSPACE};
+use tessari_chat_constants::{
+    CHATS_KEYSPACE, MESSAGES_KEYSPACE, PROJECTS_KEYSPACE, SETTINGS_KEYSPACE,
+};
 use tessarikv::{Db, DbOptions};
 
 use crate::chats::{keyspace_options, ChatRepository, ChatService, TessariKvChatRepository};
@@ -43,6 +45,7 @@ impl Storage {
             .create_missing_keyspaces(true)
             .keyspace(CHATS_KEYSPACE, keyspace_options())
             .keyspace(MESSAGES_KEYSPACE, keyspace_options())
+            .keyspace(PROJECTS_KEYSPACE, keyspace_options())
             .keyspace(SETTINGS_KEYSPACE, keyspace_options())
             .build()
             .map_err(|error| crate::Error::Engine(error.to_string()))
@@ -82,7 +85,7 @@ mod tests {
     #[tokio::test]
     async fn in_memory_storage_opens() {
         let storage = Storage::in_memory().await.unwrap();
-        let chat = storage.chats().create_chat(None).await.unwrap();
+        let chat = storage.chats().create_chat(None, None).await.unwrap();
         assert!(!chat.title().is_empty());
     }
 }

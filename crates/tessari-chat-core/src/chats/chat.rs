@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use tessari_chat_types::ChatId;
+use tessari_chat_types::{ChatId, ProjectId};
 
 use super::ChatMessage;
 
@@ -17,6 +17,7 @@ pub struct Chat {
     created_at: SystemTime,
     updated_at: SystemTime,
     messages: Vec<ChatMessage>,
+    project_id: Option<ProjectId>,
 }
 
 impl Chat {
@@ -28,6 +29,7 @@ impl Chat {
             created_at: now,
             updated_at: now,
             messages: Vec::new(),
+            project_id: None,
         }
     }
 
@@ -38,6 +40,7 @@ impl Chat {
         created_at: SystemTime,
         updated_at: SystemTime,
         messages: Vec<ChatMessage>,
+        project_id: Option<ProjectId>,
     ) -> Self {
         Self {
             id,
@@ -45,6 +48,7 @@ impl Chat {
             created_at,
             updated_at,
             messages,
+            project_id,
         }
     }
 
@@ -111,6 +115,16 @@ impl Chat {
     /// Messages in insertion order.
     pub fn messages(&self) -> &[ChatMessage] {
         &self.messages
+    }
+
+    /// The project this conversation belongs to, if any.
+    pub fn project_id(&self) -> Option<ProjectId> {
+        self.project_id
+    }
+
+    /// Moves the conversation into (or out of) a project.
+    pub fn set_project_id(&mut self, project_id: Option<ProjectId>) {
+        self.project_id = project_id;
     }
 }
 

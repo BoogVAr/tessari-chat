@@ -1,13 +1,43 @@
 //! Application state: typed model, messages and transitions (renderer-free logic).
 
-use tessari_chat_core::chats::Chat;
-use tessari_chat_types::ChatId;
+use std::collections::HashSet;
+
+use tessari_chat_core::chats::{Chat, ChatProject};
+use tessari_chat_types::{ChatId, ProjectId};
+
+/// What is being inline-renamed in the sidebar, if anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenameSubject {
+    /// A conversation title.
+    Chat(ChatId),
+    /// A project name.
+    Project(ProjectId),
+}
+
+/// A deletion waiting for the user's confirmation in the modal dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeleteSubject {
+    /// A conversation (deletes all of its messages with it).
+    Chat(ChatId),
+    /// A project (its chats become ungrouped).
+    Project(ProjectId),
+}
 
 /// Ephemeral UI + view state over the durable domain (chats live in storage).
 #[derive(Default)]
 pub struct AppState {
     /// Loaded conversations, most recent first.
     pub chats: Vec<Chat>,
+    /// Loaded projects, most recently updated first.
+    pub projects: Vec<ChatProject>,
+    /// Whether the project list has been loaded at least once.
+    pub projects_loaded: bool,
+    /// Projects whose chat groups are collapsed in the sidebar.
+    pub collapsed_projects: HashSet<ProjectId>,
+    /// Sidebar item currently being inline-renamed.
+    pub renaming: Option<RenameSubject>,
+    /// Deletion awaiting confirmation, shown as a modal dialog.
+    pub confirm_delete: Option<DeleteSubject>,
     /// Currently open conversation.
     pub current: Option<ChatId>,
     /// Composer draft (ephemeral).
@@ -89,6 +119,22 @@ pub enum Message {
     ChatUpserted(Chat),
     /// A conversation was deleted (already removed from storage).
     ChatDeleted(ChatId),
+    /// Project list loaded from storage.
+    ProjectsLoaded(Vec<ChatProject>),
+    /// A project was persisted (created or renamed).
+    ProjectUpserted(ChatProject),
+    /// A project was deleted; its chats are ungrouped in storage already.
+    ProjectDeleted(ProjectId),
+    /// Toggles a project's group between collapsed and expanded.
+    ToggleProject(ProjectId),
+    /// Starts inline-renaming a sidebar item.
+    StartRename(RenameSubject),
+    /// Cancels an in-progress inline rename.
+    CancelRename,
+    /// Asks the user to confirm a deletion (opens the modal dialog).
+    ConfirmDelete(DeleteSubject),
+    /// Cancels the pending deletion.
+    CancelDelete,
     /// Active engine label loaded.
     EngineLabel(String),
     /// Sidebar navigation changed.
@@ -163,18 +209,56 @@ impl AppState {
             }
             Message::ContextWindow(window) => self.context_window = window,
             Message::ChatUpserted(chat) => {
-                self.chats.retain(|existing| existing.id() != chat.id());
+                let id = chat.id();
+                self.chats.retain(|existing| existing.id() != id);
                 self.chats.insert(0, chat);
                 self.current = Some(self.chats[0].id());
                 self.last_error = None;
                 self.pending_user = None;
+                if self.renaming == Some(RenameSubject::Chat(id)) {
+                    self.renaming = None;
+                }
             }
             Message::ChatDeleted(id) => {
                 self.chats.retain(|existing| existing.id() != id);
                 if self.current == Some(id) {
                     self.current = None;
                 }
+                if self.renaming == Some(RenameSubject::Chat(id)) {
+                    self.renaming = None;
+                }
             }
+            Message::ProjectsLoaded(projects) => {
+                self.projects = projects;
+                self.projects_loaded = true;
+            }
+            Message::ProjectUpserted(project) => {
+                self.projects
+                    .retain(|existing| existing.id() != project.id());
+                self.projects.insert(0, project);
+                self.renaming = None;
+            }
+            Message::ProjectDeleted(id) => {
+                self.projects.retain(|existing| existing.id() != id);
+                self.collapsed_projects.remove(&id);
+                for chat in &mut self.chats {
+                    if chat.project_id() == Some(id) {
+                        chat.set_project_id(None);
+                    }
+                }
+                if self.renaming == Some(RenameSubject::Project(id)) {
+                    self.renaming = None;
+                }
+            }
+            Message::ToggleProject(id) => {
+                if !self.collapsed_projects.insert(id) {
+                    self.collapsed_projects.remove(&id);
+                }
+            }
+            Message::StartRename(subject) => self.renaming = Some(subject),
+            Message::CancelRename => self.renaming = None,
+            Message::ConfirmDelete(subject) => self.confirm_delete = Some(subject),
+            Message::CancelDelete => self.confirm_delete = None,
             Message::ReplyStarted => {
                 self.streaming = Some(StreamingReply {
                     text: String::new(),
@@ -220,6 +304,21 @@ impl AppState {
         self.chats
             .iter()
             .filter(move |chat| filter.is_empty() || chat.title().to_lowercase().contains(&filter))
+    }
+
+    /// Ungrouped conversations matching the current filter (sidebar root list).
+    pub fn visible_ungrouped_chats(&self) -> impl Iterator<Item = &Chat> {
+        self.visible_chats()
+            .filter(|chat| chat.project_id().is_none())
+    }
+
+    /// Conversations of one project matching the current filter.
+    pub fn visible_chats_in<'a>(
+        &'a self,
+        project_id: ProjectId,
+    ) -> impl Iterator<Item = &'a Chat> + 'a {
+        self.visible_chats()
+            .filter(move |chat| chat.project_id() == Some(project_id))
     }
 
     /// The open conversation, if any.
@@ -324,5 +423,62 @@ mod tests {
     fn role_enum_still_derives_debug() {
         // Guard: roles flow into the composer send path unchanged.
         assert_eq!(format!("{:?}", Role::User), "User");
+    }
+
+    fn project(name: &str) -> ChatProject {
+        ChatProject::new(ProjectId::new(), name, std::time::SystemTime::now())
+    }
+
+    #[test]
+    fn project_lifecycle_updates_state() {
+        let mut state = AppState::default();
+        let project = project("Work");
+        let id = project.id();
+        state.update(Message::ProjectsLoaded(vec![project]));
+        assert_eq!(state.projects.len(), 1);
+
+        // Deleting a project ungroups its chats in the view state too.
+        let mut grouped = chat("grouped");
+        grouped.set_project_id(Some(id));
+        state.update(Message::ChatsLoaded(vec![grouped]));
+        state.update(Message::ConfirmDelete(DeleteSubject::Project(id)));
+        assert_eq!(state.confirm_delete, Some(DeleteSubject::Project(id)));
+        state.update(Message::CancelDelete);
+        assert_eq!(state.confirm_delete, None);
+        state.update(Message::ProjectDeleted(id));
+        assert!(state.projects.is_empty());
+        assert!(state.collapsed_projects.is_empty());
+        assert_eq!(state.chats[0].project_id(), None);
+    }
+
+    #[test]
+    fn project_groups_collapse_and_expand() {
+        let mut state = AppState::default();
+        let id = ProjectId::new();
+        state.update(Message::ToggleProject(id));
+        assert!(state.collapsed_projects.contains(&id));
+        state.update(Message::ToggleProject(id));
+        assert!(!state.collapsed_projects.contains(&id));
+    }
+
+    #[test]
+    fn rename_subject_tracks_sidebar_item() {
+        let mut state = AppState::default();
+        let original = chat("one");
+        let chat_id = original.id();
+        state.update(Message::ChatsLoaded(vec![original]));
+        state.update(Message::StartRename(RenameSubject::Chat(chat_id)));
+        assert_eq!(state.renaming, Some(RenameSubject::Chat(chat_id)));
+        // The upserted row with the SAME id (rename persisted) closes the editor.
+        let renamed = Chat::from_parts(
+            chat_id,
+            "renamed".to_string(),
+            std::time::SystemTime::now(),
+            std::time::SystemTime::now(),
+            Vec::new(),
+            None,
+        );
+        state.update(Message::ChatUpserted(renamed));
+        assert_eq!(state.renaming, None);
     }
 }

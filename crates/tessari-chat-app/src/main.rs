@@ -118,7 +118,7 @@ fn main() -> Result<()> {
             gpui::WindowOptions {
                 window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
                 titlebar: Some(gpui::TitlebarOptions {
-                    title: Some(gpui::SharedString::from("tessari-chat")),
+                    title: Some(gpui::SharedString::from(tessari_chat_constants::APP_NAME)),
                     ..Default::default()
                 }),
                 ..Default::default()

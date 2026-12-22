@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 
-use super::{ChatEntity, MessageEntity};
+use super::{ChatEntity, MessageEntity, ProjectEntity};
 use crate::Result;
 
 /// Persistence operations for chats and messages.
@@ -25,4 +25,17 @@ pub(crate) trait ChatRepository: Send + Sync {
 
     /// Lists message rows of a chat in storage (insertion) order.
     async fn list_messages(&self, chat_id: &str) -> Result<Vec<MessageEntity>>;
+
+    /// Inserts or replaces a project row.
+    async fn save_project(&self, project: &ProjectEntity) -> Result<()>;
+
+    /// Loads a project row.
+    async fn get_project(&self, id: &str) -> Result<Option<ProjectEntity>>;
+
+    /// Lists all project rows (unordered; the service sorts).
+    async fn list_projects(&self) -> Result<Vec<ProjectEntity>>;
+
+    /// Deletes a project row and unlinks its chats in one atomic batch
+    /// (chats become ungrouped, never deleted with the project).
+    async fn delete_project(&self, project_id: &str) -> Result<()>;
 }

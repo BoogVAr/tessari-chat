@@ -1,7 +1,7 @@
 //! tessari-chat constants: every magic value with its unit and reason.
 
 /// Application display name.
-pub const APP_NAME: &str = "tessari-chat";
+pub const APP_NAME: &str = "Tessari Chat";
 
 /// macOS bundle identifier (App Store Connect: ai.tessari.macos.chat).
 pub const BUNDLE_ID: &str = "ai.tessari.macos.chat";
@@ -25,6 +25,7 @@ pub const DATA_ROOT_ENV: &str = "TESSARI_CHAT_DATA_ROOT";
 /// TessariKV keyspace names, resolved once at open.
 pub const CHATS_KEYSPACE: &str = "chats";
 pub const MESSAGES_KEYSPACE: &str = "messages";
+pub const PROJECTS_KEYSPACE: &str = "projects";
 pub const SETTINGS_KEYSPACE: &str = "settings";
 
 /// Page size for storage scans (entries per scan call).

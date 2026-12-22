@@ -1,5 +1,6 @@
 //! Window views: sidebar rail, conversation surface, models, composer-first empty state.
 
+mod chat_tree;
 mod models;
 mod monitor;
 mod root;

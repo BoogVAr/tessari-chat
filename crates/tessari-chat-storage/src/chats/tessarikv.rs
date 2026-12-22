@@ -1,19 +1,23 @@
 //! TessariKV repository backend (durable, survives restarts).
 
-use tessari_chat_constants::{CHATS_KEYSPACE, MESSAGES_KEYSPACE, SCAN_PAGE_LIMIT};
+use tessari_chat_constants::{
+    CHATS_KEYSPACE, MESSAGES_KEYSPACE, PROJECTS_KEYSPACE, SCAN_PAGE_LIMIT,
+};
 use tessarikv::{Db, ReadOptions, ScanPage, WriteBatch, WriteOptions};
 
-use super::{ChatEntity, ChatRepository, MessageEntity};
+use super::{ChatEntity, ChatRepository, MessageEntity, ProjectEntity};
 use crate::Result;
 
 const CHAT_KEY_PREFIX: &[u8] = b"chat/";
 const MESSAGE_KEY_PREFIX: &[u8] = b"msg/";
+const PROJECT_KEY_PREFIX: &[u8] = b"proj/";
 
 /// Repository over a TessariKV database.
 pub(crate) struct TessariKvChatRepository {
     db: std::sync::Arc<Db>,
     chats: tessarikv::KeyspaceId,
     messages: tessarikv::KeyspaceId,
+    projects: tessarikv::KeyspaceId,
 }
 
 impl TessariKvChatRepository {
@@ -25,15 +29,25 @@ impl TessariKvChatRepository {
         let messages = db.keyspace(MESSAGES_KEYSPACE).ok_or_else(|| {
             crate::Error::Engine(format!("{MESSAGES_KEYSPACE} keyspace missing at open"))
         })?;
+        let projects = db.keyspace(PROJECTS_KEYSPACE).ok_or_else(|| {
+            crate::Error::Engine(format!("{PROJECTS_KEYSPACE} keyspace missing at open"))
+        })?;
         Ok(Self {
             db,
             chats,
             messages,
+            projects,
         })
     }
 
     fn chat_key(id: &str) -> Vec<u8> {
         let mut key = CHAT_KEY_PREFIX.to_vec();
+        key.extend_from_slice(id.as_bytes());
+        key
+    }
+
+    fn project_key(id: &str) -> Vec<u8> {
+        let mut key = PROJECT_KEY_PREFIX.to_vec();
         key.extend_from_slice(id.as_bytes());
         key
     }
@@ -182,6 +196,64 @@ impl ChatRepository for TessariKvChatRepository {
         rows.iter()
             .map(|(_, value)| decode::<MessageEntity>(value))
             .collect()
+    }
+
+    async fn save_project(&self, project: &ProjectEntity) -> Result<()> {
+        self.put(
+            self.projects,
+            Self::project_key(&project.id),
+            encode(project)?,
+        )
+        .await
+    }
+
+    async fn get_project(&self, id: &str) -> Result<Option<ProjectEntity>> {
+        match self
+            .db
+            .get(
+                self.projects,
+                &Self::project_key(id),
+                &ReadOptions::default(),
+            )
+            .await?
+        {
+            Some(bytes) => Ok(Some(decode(&bytes)?)),
+            None => Ok(None),
+        }
+    }
+
+    async fn list_projects(&self) -> Result<Vec<ProjectEntity>> {
+        let rows = self
+            .scan_prefix(self.projects, PROJECT_KEY_PREFIX.to_vec())
+            .await?;
+        rows.iter()
+            .map(|(_, value)| decode::<ProjectEntity>(value))
+            .collect()
+    }
+
+    async fn delete_project(&self, project_id: &str) -> Result<()> {
+        // One atomic batch: the project row plus every chat row that points at
+        // it (rewritten without the project), so a crash mid-delete never
+        // leaves a chat bound to a project that no longer exists.
+        let rows = self
+            .scan_prefix(self.chats, CHAT_KEY_PREFIX.to_vec())
+            .await?;
+        let mut batch = WriteBatch::new();
+        for (_, value) in &rows {
+            let mut chat = decode::<ChatEntity>(value)?;
+            if chat.project_id.as_deref() == Some(project_id) {
+                chat.project_id = None;
+                batch
+                    .put(self.chats, &Self::chat_key(&chat.id), &encode(&chat)?)
+                    .map_err(|error| crate::Error::Engine(error.to_string()))?;
+            }
+        }
+        batch
+            .delete(self.projects, &Self::project_key(project_id))
+            .map_err(|error| crate::Error::Engine(error.to_string()))?;
+        // Default WriteOptions carry Durability::Sync: an acknowledged write survives a crash.
+        self.db.write(&batch, &WriteOptions::default()).await?;
+        Ok(())
     }
 }
 

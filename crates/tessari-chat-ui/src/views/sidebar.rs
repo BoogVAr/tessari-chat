@@ -2,7 +2,7 @@
 
 use gpui::{
     div, px, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
-    SharedString, StatefulInteractiveElement, Styled,
+    StatefulInteractiveElement, Styled,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{h_flex, v_flex};
@@ -18,7 +18,6 @@ pub(super) fn sidebar(
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let t = theme.colors;
-    let current = this.state.current_chat().cloned();
     v_flex()
         .w(px(260.0))
         .h_full()
@@ -45,7 +44,7 @@ pub(super) fn sidebar(
                                 .text_lg()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_primary)
-                                .child("tessari"),
+                                .child(tessari_chat_constants::APP_NAME),
                         ),
                 )
                 .child(
@@ -90,55 +89,7 @@ pub(super) fn sidebar(
                 .w_full()
                 .on_click(cx.listener(|this, event, window, cx| this.new_chat(event, window, cx))),
         )
-        .child(div().text_xs().text_color(t.text_secondary).child("CHATS"))
-        .child(
-            v_flex().gap(px(theme.space_1)).children(
-                this.state
-                    .visible_chats()
-                    .map(|chat| {
-                        let selected = current.as_ref().is_some_and(|c| c.id() == chat.id());
-                        let id = chat.id();
-                        let delete_id = chat.id();
-                        h_flex()
-                            .id(SharedString::from(format!("chat-{}", chat.id())))
-                            .role(Role::Button)
-                            .rounded(px(theme.radius_interactive))
-                            .px_3()
-                            .py_2()
-                            .cursor_pointer()
-                            .bg(if selected {
-                                t.surface_hover
-                            } else {
-                                gpui::transparent_black()
-                            })
-                            .items_center()
-                            .gap(px(theme.space_2))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_color(t.text_primary)
-                                    .text_sm()
-                                    .child(chat.title().to_string()),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("chat-del-{}", chat.id())))
-                                    .role(Role::Button)
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .text_color(t.text_secondary)
-                                    .child("✕")
-                                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                                        super::RootView::delete_chat(this, delete_id, cx);
-                                    })),
-                            )
-                            .on_click(cx.listener(move |this, _event, _window, cx| {
-                                this.dispatch(Message::SelectChat(id), cx);
-                            }))
-                    })
-                    .collect::<Vec<_>>(),
-            ),
-        )
+        .child(super::chat_tree::chat_tree(this, theme, cx))
         .child(loaded_model_block(this, theme))
 }
 

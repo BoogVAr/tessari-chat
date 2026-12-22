@@ -2,4 +2,4 @@
 
 mod ids;
 
-pub use ids::{ChatId, EngineId, MessageId};
+pub use ids::{ChatId, EngineId, MessageId, ProjectId};

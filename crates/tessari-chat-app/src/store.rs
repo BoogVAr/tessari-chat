@@ -82,9 +82,63 @@ impl ChatStore for StorageStore {
             .map_err(|error| error.to_string())
     }
 
-    async fn create_chat(&self) -> std::result::Result<Chat, String> {
+    async fn create_chat(
+        &self,
+        project_id: Option<tessari_chat_types::ProjectId>,
+    ) -> std::result::Result<Chat, String> {
         self.chats
-            .create_chat(None)
+            .create_chat(None, project_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn rename_chat(
+        &self,
+        chat_id: ChatId,
+        title: String,
+    ) -> std::result::Result<Chat, String> {
+        self.chats
+            .rename_chat(chat_id, title)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn load_projects(
+        &self,
+    ) -> std::result::Result<Vec<tessari_chat_core::chats::ChatProject>, String> {
+        self.chats
+            .list_projects()
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn create_project(
+        &self,
+        name: String,
+    ) -> std::result::Result<tessari_chat_core::chats::ChatProject, String> {
+        self.chats
+            .create_project(Some(name))
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn rename_project(
+        &self,
+        project_id: tessari_chat_types::ProjectId,
+        name: String,
+    ) -> std::result::Result<tessari_chat_core::chats::ChatProject, String> {
+        self.chats
+            .rename_project(project_id, name)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn delete_project(
+        &self,
+        project_id: tessari_chat_types::ProjectId,
+    ) -> std::result::Result<(), String> {
+        self.chats
+            .delete_project(project_id)
             .await
             .map_err(|error| error.to_string())
     }

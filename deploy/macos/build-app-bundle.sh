@@ -34,7 +34,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>tessari-chat</string>
   <key>CFBundleIdentifier</key><string>ai.tessari.macos.chat</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleName</key><string>tessari-chat</string>
+  <key>CFBundleName</key><string>Tessari Chat</string>
+  <key>CFBundleDisplayName</key><string>Tessari Chat</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$VERSION</string>

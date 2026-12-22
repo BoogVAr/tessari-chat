@@ -4,11 +4,14 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tessari_chat_core::chats::{Chat, ChatMessage, Role};
-use tessari_chat_types::{ChatId, MessageId};
+use tessari_chat_core::chats::{Chat, ChatMessage, ChatProject, Role};
+use tessari_chat_types::{ChatId, MessageId, ProjectId};
 
-use super::{ChatEntity, ChatRepository, MessageEntity};
+use super::{ChatEntity, ChatRepository, MessageEntity, ProjectEntity};
 use crate::Result;
+
+/// Default name for a freshly created project.
+pub const UNTITLED_PROJECT: &str = "New project";
 
 /// Chat domain operations.
 #[derive(Clone)]
@@ -22,14 +25,19 @@ impl ChatService {
         Self { repository }
     }
 
-    /// Creates a new conversation.
-    pub async fn create_chat(&self, title: Option<String>) -> Result<Chat> {
+    /// Creates a new conversation, optionally inside a project.
+    pub async fn create_chat(
+        &self,
+        title: Option<String>,
+        project_id: Option<ProjectId>,
+    ) -> Result<Chat> {
         let now = now_millis()?;
         let entity = ChatEntity {
             id: ChatId::new().to_string(),
             title: title.unwrap_or_else(|| tessari_chat_core::chats::UNTITLED_CHAT.to_string()),
             created_at_millis: now,
             updated_at_millis: now,
+            project_id: project_id.map(|id| id.to_string()),
         };
         self.repository.save_chat(&entity).await?;
         Self::entity_to_chat(entity, Vec::new())
@@ -61,6 +69,7 @@ impl ChatService {
             title: chat.title().to_string(),
             created_at_millis: system_to_millis(chat.created_at())?,
             updated_at_millis: entity.created_at_millis,
+            project_id: chat.project_id().map(|id| id.to_string()),
         };
         self.repository.save_chat(&updated).await?;
         Ok(message)
@@ -94,9 +103,81 @@ impl ChatService {
         self.repository.delete_chat(&chat_id.to_string()).await
     }
 
+    /// Renames a conversation.
+    pub async fn rename_chat(&self, chat_id: ChatId, title: String) -> Result<Chat> {
+        let mut chat = self.load_chat(chat_id).await?;
+        chat.set_title(title)
+            .map_err(|error| crate::Error::Decode(error.to_string()))?;
+        let updated = ChatEntity {
+            id: chat.id().to_string(),
+            title: chat.title().to_string(),
+            created_at_millis: system_to_millis(chat.created_at())?,
+            updated_at_millis: now_millis()?,
+            project_id: chat.project_id().map(|id| id.to_string()),
+        };
+        self.repository.save_chat(&updated).await?;
+        Self::entity_to_chat(updated, chat.messages().to_vec())
+    }
+
     /// Lists messages of a conversation in order.
     pub async fn messages(&self, chat_id: ChatId) -> Result<Vec<ChatMessage>> {
         self.messages_for(&chat_id.to_string()).await
+    }
+
+    /// Creates a new project.
+    pub async fn create_project(&self, name: Option<String>) -> Result<ChatProject> {
+        let now = now_millis()?;
+        let entity = ProjectEntity {
+            id: ProjectId::new().to_string(),
+            name: name.unwrap_or_else(|| UNTITLED_PROJECT.to_string()),
+            created_at_millis: now,
+            updated_at_millis: now,
+        };
+        self.repository.save_project(&entity).await?;
+        Self::entity_to_project(entity)
+    }
+
+    /// Renames a project.
+    pub async fn rename_project(&self, project_id: ProjectId, name: String) -> Result<ChatProject> {
+        let id = project_id.to_string();
+        let entity = self
+            .repository
+            .get_project(&id)
+            .await?
+            .ok_or(crate::Error::ProjectNotFound)?;
+        let mut project = Self::entity_to_project(entity)?;
+        project
+            .set_name(name)
+            .map_err(|error| crate::Error::Decode(error.to_string()))?;
+        let updated = ProjectEntity {
+            id: project.id().to_string(),
+            name: project.name().to_string(),
+            created_at_millis: system_to_millis(project.created_at())?,
+            updated_at_millis: now_millis()?,
+        };
+        self.repository.save_project(&updated).await?;
+        Self::entity_to_project(updated)
+    }
+
+    /// Deletes a project; its chats become ungrouped (never deleted with it).
+    /// Deleting a missing project is an idempotent no-op.
+    pub async fn delete_project(&self, project_id: ProjectId) -> Result<()> {
+        self.repository
+            .delete_project(&project_id.to_string())
+            .await
+    }
+
+    /// Lists projects, most recently updated first.
+    pub async fn list_projects(&self) -> Result<Vec<ChatProject>> {
+        let mut rows = self.repository.list_projects().await?;
+        rows.sort_by_key(|row| {
+            (
+                std::cmp::Reverse(row.updated_at_millis),
+                std::cmp::Reverse(row.created_at_millis),
+                std::cmp::Reverse(row.id.clone()),
+            )
+        });
+        rows.into_iter().map(Self::entity_to_project).collect()
     }
 
     async fn load_chat(&self, chat_id: ChatId) -> Result<Chat> {
@@ -123,6 +204,20 @@ impl ChatService {
             millis_to_system(entity.created_at_millis)?,
             millis_to_system(entity.updated_at_millis)?,
             messages,
+            entity
+                .project_id
+                .as_deref()
+                .map(parse_project_id)
+                .transpose()?,
+        ))
+    }
+
+    fn entity_to_project(entity: ProjectEntity) -> Result<ChatProject> {
+        Ok(ChatProject::from_parts(
+            parse_project_id(&entity.id)?,
+            entity.name,
+            millis_to_system(entity.created_at_millis)?,
+            millis_to_system(entity.updated_at_millis)?,
         ))
     }
 
@@ -146,6 +241,12 @@ impl ChatService {
 fn parse_chat_id(value: &str) -> Result<ChatId> {
     uuid::Uuid::parse_str(value)
         .map(ChatId::from_uuid)
+        .map_err(|error| crate::Error::Decode(error.to_string()))
+}
+
+fn parse_project_id(value: &str) -> Result<ProjectId> {
+    uuid::Uuid::parse_str(value)
+        .map(ProjectId::from_uuid)
         .map_err(|error| crate::Error::Decode(error.to_string()))
 }
 
@@ -180,7 +281,7 @@ mod tests {
     #[tokio::test]
     async fn creates_appends_and_derives_title() {
         let service = service();
-        let chat = service.create_chat(None).await.unwrap();
+        let chat = service.create_chat(None, None).await.unwrap();
         service
             .append_message(chat.id(), Role::User, "Hello tessari")
             .await
@@ -193,8 +294,14 @@ mod tests {
     #[tokio::test]
     async fn lists_chats_most_recent_first() {
         let service = service();
-        let first = service.create_chat(Some("one".to_string())).await.unwrap();
-        let second = service.create_chat(Some("two".to_string())).await.unwrap();
+        let first = service
+            .create_chat(Some("one".to_string()), None)
+            .await
+            .unwrap();
+        let second = service
+            .create_chat(Some("two".to_string()), None)
+            .await
+            .unwrap();
         service
             .append_message(first.id(), Role::User, "bump")
             .await
@@ -225,7 +332,7 @@ mod tests {
     #[tokio::test]
     async fn delete_removes_chat_and_its_messages() {
         let service = service();
-        let chat = service.create_chat(None).await.unwrap();
+        let chat = service.create_chat(None, None).await.unwrap();
         service
             .append_message(chat.id(), Role::User, "to be deleted")
             .await
@@ -243,5 +350,68 @@ mod tests {
             .all(|listed| listed.id() != chat.id()));
         // Deleting again is an idempotent no-op, not an error.
         assert!(service.delete_chat(chat.id()).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn creates_renames_and_groups_chats_into_projects() {
+        let service = service();
+        let project = service
+            .create_project(Some("Work".to_string()))
+            .await
+            .unwrap();
+        assert_eq!(project.name(), "Work");
+
+        let chat = service.create_chat(None, Some(project.id())).await.unwrap();
+        assert_eq!(chat.project_id(), Some(project.id()));
+        let loaded = service.get_chat(chat.id()).await.unwrap();
+        assert_eq!(loaded.project_id(), Some(project.id()));
+
+        let renamed_chat = service
+            .rename_chat(chat.id(), "Plans".to_string())
+            .await
+            .unwrap();
+        assert_eq!(renamed_chat.title(), "Plans");
+        assert_eq!(renamed_chat.project_id(), Some(project.id()));
+        // Renaming must not drop the project membership.
+        assert_eq!(
+            service.get_chat(chat.id()).await.unwrap().project_id(),
+            Some(project.id())
+        );
+
+        let renamed_project = service
+            .rename_project(project.id(), "Research".to_string())
+            .await
+            .unwrap();
+        assert_eq!(renamed_project.name(), "Research");
+
+        assert!(matches!(
+            service
+                .rename_project(ProjectId::new(), "Nope".to_string())
+                .await,
+            Err(crate::Error::ProjectNotFound)
+        ));
+    }
+
+    #[tokio::test]
+    async fn deleting_project_unlinks_its_chats_but_keeps_them() {
+        let service = service();
+        let project = service.create_project(None).await.unwrap();
+        let inside = service.create_chat(None, Some(project.id())).await.unwrap();
+        let outside = service.create_chat(None, None).await.unwrap();
+
+        service.delete_project(project.id()).await.unwrap();
+
+        assert!(service
+            .list_projects()
+            .await
+            .unwrap()
+            .iter()
+            .all(|listed| listed.id() != project.id()));
+        let inside = service.get_chat(inside.id()).await.unwrap();
+        assert_eq!(inside.project_id(), None);
+        let outside = service.get_chat(outside.id()).await.unwrap();
+        assert_eq!(outside.project_id(), None);
+        // Deleting again is an idempotent no-op, not an error.
+        assert!(service.delete_project(project.id()).await.is_ok());
     }
 }

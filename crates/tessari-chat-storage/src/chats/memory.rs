@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 
-use super::{ChatEntity, ChatRepository, MessageEntity};
+use super::{ChatEntity, ChatRepository, MessageEntity, ProjectEntity};
 use crate::Result;
 
 #[derive(Default)]
@@ -18,6 +18,7 @@ struct State {
     chats: HashMap<String, ChatEntity>,
     /// Chat id -> ordered message rows.
     messages: HashMap<String, Vec<MessageEntity>>,
+    projects: HashMap<String, ProjectEntity>,
 }
 
 #[async_trait]
@@ -80,6 +81,47 @@ impl ChatRepository for MemoryChatRepository {
             .cloned()
             .unwrap_or_default())
     }
+
+    async fn save_project(&self, project: &ProjectEntity) -> Result<()> {
+        self.state
+            .lock()
+            .expect("memory repository poisoned")
+            .projects
+            .insert(project.id.clone(), project.clone());
+        Ok(())
+    }
+
+    async fn get_project(&self, id: &str) -> Result<Option<ProjectEntity>> {
+        Ok(self
+            .state
+            .lock()
+            .expect("memory repository poisoned")
+            .projects
+            .get(id)
+            .cloned())
+    }
+
+    async fn list_projects(&self) -> Result<Vec<ProjectEntity>> {
+        Ok(self
+            .state
+            .lock()
+            .expect("memory repository poisoned")
+            .projects
+            .values()
+            .cloned()
+            .collect())
+    }
+
+    async fn delete_project(&self, project_id: &str) -> Result<()> {
+        let mut state = self.state.lock().expect("memory repository poisoned");
+        state.projects.remove(project_id);
+        for chat in state.chats.values_mut() {
+            if chat.project_id.as_deref() == Some(project_id) {
+                chat.project_id = None;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -92,6 +134,7 @@ mod tests {
             title: "t".to_string(),
             created_at_millis: 1,
             updated_at_millis: 1,
+            project_id: None,
         }
     }
 

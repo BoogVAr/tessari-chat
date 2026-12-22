@@ -9,10 +9,10 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
-use tessari_chat_core::chats::Chat;
-use tessari_chat_types::ChatId;
+use tessari_chat_core::chats::{Chat, ChatProject};
+use tessari_chat_types::{ChatId, ProjectId};
 
-use crate::app::{AppState, Message};
+use crate::app::{AppState, DeleteSubject, Message, RenameSubject};
 
 use super::models::{models_panel, LoadPreset, ModelListItem};
 use super::monitor::monitor_panel;
@@ -25,8 +25,27 @@ use crate::theme::Theme;
 pub trait ChatStore: Send + Sync {
     /// Loads conversations, most recent first.
     async fn load_chats(&self) -> std::result::Result<Vec<Chat>, String>;
-    /// Persists a new conversation and returns it.
-    async fn create_chat(&self) -> std::result::Result<Chat, String>;
+    /// Persists a new conversation (optionally inside a project) and returns it.
+    async fn create_chat(&self, project_id: Option<ProjectId>)
+        -> std::result::Result<Chat, String>;
+    /// Renames a conversation and returns the updated row.
+    async fn rename_chat(
+        &self,
+        chat_id: ChatId,
+        title: String,
+    ) -> std::result::Result<Chat, String>;
+    /// Loads projects, most recently updated first.
+    async fn load_projects(&self) -> std::result::Result<Vec<ChatProject>, String>;
+    /// Persists a new project and returns it.
+    async fn create_project(&self, name: String) -> std::result::Result<ChatProject, String>;
+    /// Renames a project and returns the updated row.
+    async fn rename_project(
+        &self,
+        project_id: ProjectId,
+        name: String,
+    ) -> std::result::Result<ChatProject, String>;
+    /// Deletes a project (its chats become ungrouped).
+    async fn delete_project(&self, project_id: ProjectId) -> std::result::Result<(), String>;
     /// Persists a user message in the conversation.
     async fn append_user_message(
         &self,
@@ -87,6 +106,8 @@ pub struct RootView {
     pub(crate) state: AppState,
     pub(crate) store: Arc<dyn ChatStore>,
     composer: Entity<InputState>,
+    /// Shared input for inline-renaming sidebar items.
+    pub(crate) rename_input: Entity<InputState>,
     pub(crate) preset: LoadPreset,
     /// Selected context window size in thousands of tokens (models view).
     pub(crate) context_k: u32,
@@ -102,15 +123,18 @@ impl RootView {
             this.dispatch(Message::DraftChanged(text), cx);
         })
         .detach();
+        let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Name…"));
         let view = Self {
             state: AppState::default(),
             store: store.clone(),
             composer,
+            rename_input,
             preset: LoadPreset::Balanced,
             context_k: 8,
         };
         view.reload_chats(cx);
         view.reload_models(cx);
+        view.reload_projects(cx);
         let store = view.store.clone();
         cx.spawn(async move |this, cx| {
             let label = store.engine_label().await;
@@ -160,18 +184,42 @@ impl RootView {
         .detach();
     }
 
+    fn reload_projects(&self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let result = store.load_projects().await;
+            let message = match result {
+                Ok(projects) => Message::ProjectsLoaded(projects),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
     pub(crate) fn new_chat(
         &mut self,
         _: &gpui::ClickEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.new_chat_in(None, window, cx);
+    }
+
+    /// Opens a new conversation, optionally inside a project, and shows it.
+    pub(crate) fn new_chat_in(
+        &mut self,
+        project_id: Option<ProjectId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.dispatch(Message::NewChat, cx);
+        self.dispatch(Message::Nav(crate::app::NavSection::Chats), cx);
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));
         let store = self.store.clone();
         cx.spawn(async move |this, cx| {
-            let message = match store.create_chat().await {
+            let message = match store.create_chat(project_id).await {
                 Ok(chat) => Message::ChatUpserted(chat),
                 Err(error) => Message::Error(error),
             };
@@ -191,6 +239,94 @@ impl RootView {
             let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
         })
         .detach();
+    }
+
+    /// Deletes a project from storage; its chats become ungrouped.
+    pub(crate) fn delete_project(&mut self, project_id: ProjectId, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.delete_project(project_id).await {
+                Ok(()) => Message::ProjectDeleted(project_id),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    /// Starts inline-renaming a sidebar item with the shared rename input.
+    pub(crate) fn begin_rename(
+        &mut self,
+        subject: RenameSubject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = match subject {
+            RenameSubject::Chat(id) => self
+                .state
+                .chats
+                .iter()
+                .find(|chat| chat.id() == id)
+                .map(|chat| chat.title().to_string()),
+            RenameSubject::Project(id) => self
+                .state
+                .projects
+                .iter()
+                .find(|project| project.id() == id)
+                .map(|project| project.name().to_string()),
+        };
+        let Some(current) = current else { return };
+        self.rename_input.update(cx, |input, cx| {
+            input.set_value(current, window, cx);
+            input.focus(window, cx);
+        });
+        self.dispatch(Message::StartRename(subject), cx);
+    }
+
+    /// Applies the rename input to the sidebar item being renamed.
+    pub(crate) fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(subject) = self.state.renaming else {
+            return;
+        };
+        let name = self.rename_input.read(cx).value().trim().to_string();
+        self.rename_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        if name.is_empty() {
+            self.dispatch(Message::CancelRename, cx);
+            return;
+        }
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match subject {
+                RenameSubject::Chat(id) => match store.rename_chat(id, name).await {
+                    Ok(chat) => Message::ChatUpserted(chat),
+                    Err(error) => Message::Error(error),
+                },
+                RenameSubject::Project(id) => match store.rename_project(id, name).await {
+                    Ok(project) => Message::ProjectUpserted(project),
+                    Err(error) => Message::Error(error),
+                },
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    /// Cancels an in-progress inline rename.
+    pub(crate) fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+        self.dispatch(Message::CancelRename, cx);
+    }
+
+    /// Executes the deletion the modal dialog confirmed.
+    pub(crate) fn confirm_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(subject) = self.state.confirm_delete else {
+            return;
+        };
+        self.dispatch(Message::CancelDelete, cx);
+        match subject {
+            DeleteSubject::Chat(id) => self.delete_chat(id, cx),
+            DeleteSubject::Project(id) => self.delete_project(id, cx),
+        }
     }
 
     /// Sends the draft and streams the assistant reply.
@@ -217,7 +353,7 @@ impl RootView {
         cx.spawn(async move |this, cx| {
             let chat_id = match chat_id {
                 Some(id) => id,
-                None => match store.create_chat().await {
+                None => match store.create_chat(None).await {
                     Ok(chat) => chat.id(),
                     Err(error) => {
                         let _ = this.update(&mut *cx, |this, cx| {
@@ -279,8 +415,10 @@ fn composer_bar(
         .items_center()
         .gap(px(theme.space_2))
         .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-            // Cmd+Enter sends from the keyboard; plain Enter stays a newline.
-            if event.keystroke.key.as_str() == "enter" && event.keystroke.modifiers.platform {
+            // Cmd+Enter (or Ctrl+Enter) sends from the keyboard; plain Enter stays a newline.
+            let send = event.keystroke.key.as_str() == "enter"
+                && (event.keystroke.modifiers.platform || event.keystroke.modifiers.control);
+            if send {
                 this.send_draft(window, cx);
             }
         }))
@@ -449,56 +587,138 @@ impl Render for RootView {
                 )
         });
 
+        let confirm_dialog = self.state.confirm_delete.map(|subject| {
+            let (what, detail) = match subject {
+                crate::app::DeleteSubject::Chat(id) => {
+                    let title = self
+                        .state
+                        .chats
+                        .iter()
+                        .find(|chat| chat.id() == id)
+                        .map(|chat| chat.title().to_string())
+                        .unwrap_or_else(|| "this chat".to_string());
+                    (
+                        format!("Delete “{title}”?"),
+                        "All of its messages will be removed.".to_string(),
+                    )
+                }
+                crate::app::DeleteSubject::Project(id) => {
+                    let name = self
+                        .state
+                        .projects
+                        .iter()
+                        .find(|project| project.id() == id)
+                        .map(|project| project.name().to_string())
+                        .unwrap_or_else(|| "this project".to_string());
+                    (
+                        format!("Delete project “{name}”?"),
+                        "Its chats will be moved out of the group.".to_string(),
+                    )
+                }
+            };
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(t.surface_base.opacity(0.6))
+                .child(
+                    v_flex()
+                        .w(px(360.0))
+                        .rounded(px(theme.radius_card))
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.surface_raised)
+                        .p_4()
+                        .gap(px(theme.space_3))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child(what),
+                        )
+                        .child(div().text_sm().text_color(t.text_secondary).child(detail))
+                        .child(
+                            h_flex()
+                                .justify_end()
+                                .gap(px(theme.space_2))
+                                .child(
+                                    Button::new("cancel-delete")
+                                        .ghost()
+                                        .label("Cancel")
+                                        .on_click(cx.listener(|this, _event, _window, cx| {
+                                            this.dispatch(Message::CancelDelete, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("confirm-delete")
+                                        .primary()
+                                        .label("Delete")
+                                        .on_click(cx.listener(|this, _event, _window, cx| {
+                                            this.confirm_delete(cx);
+                                        })),
+                                ),
+                        ),
+                )
+                .into_any_element()
+        });
+
         div()
             .size_full()
             .bg(t.surface_base)
             .text_color(t.text_primary)
             .child(
-                h_flex().size_full().child(sidebar).child(
-                    v_flex()
-                        .flex_1()
-                        .h_full()
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .p_3()
-                                .items_center()
-                                .justify_between()
-                                .border_b_1()
-                                .border_color(t.border)
-                                .child(match &current {
-                                    Some(chat) => div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.text_primary)
-                                        .child(chat.title().to_string()),
-                                    None => div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.text_primary)
-                                        .child("New conversation"),
-                                })
-                                .child(
-                                    h_flex()
-                                        .gap(px(theme.space_2))
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(t.text_secondary)
-                                                .child(engine_label.clone()),
-                                        )
-                                        .child(top_bar_stats(&self.state, &theme))
-                                        .child(
-                                            Button::new("choose-model")
-                                                .outline()
-                                                .label("Choose a model"),
-                                        ),
-                                ),
-                        )
-                        .children(error_banner)
-                        .child(conversation),
-                ),
+                h_flex()
+                    .size_full()
+                    .child(sidebar)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .h_full()
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .p_3()
+                                    .items_center()
+                                    .justify_between()
+                                    .border_b_1()
+                                    .border_color(t.border)
+                                    .child(match &current {
+                                        Some(chat) => div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.text_primary)
+                                            .child(chat.title().to_string()),
+                                        None => div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.text_primary)
+                                            .child("New conversation"),
+                                    })
+                                    .child(
+                                        h_flex()
+                                            .gap(px(theme.space_2))
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(t.text_secondary)
+                                                    .child(engine_label.clone()),
+                                            )
+                                            .child(top_bar_stats(&self.state, &theme))
+                                            .child(
+                                                Button::new("choose-model")
+                                                    .outline()
+                                                    .label("Choose a model"),
+                                            ),
+                                    ),
+                            )
+                            .children(error_banner)
+                            .child(conversation),
+                    )
+                    .children(confirm_dialog),
             )
     }
 }

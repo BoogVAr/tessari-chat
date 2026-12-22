@@ -13,6 +13,22 @@ pub(crate) struct ChatEntity {
     pub created_at_millis: i64,
     /// Last update time (unix millis).
     pub updated_at_millis: i64,
+    /// Owning project id (uuid string), when grouped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+}
+
+/// Stored project row (a named group of chats).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ProjectEntity {
+    /// Project id (uuid string).
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Creation time (unix millis).
+    pub created_at_millis: i64,
+    /// Last update time (unix millis).
+    pub updated_at_millis: i64,
 }
 
 /// Stored message row.

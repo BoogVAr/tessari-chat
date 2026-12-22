@@ -7,7 +7,7 @@ mod repository;
 mod service;
 mod tessarikv;
 
-pub(crate) use entity::{ChatEntity, MessageEntity};
+pub(crate) use entity::{ChatEntity, MessageEntity, ProjectEntity};
 #[cfg(test)]
 pub(crate) use memory::MemoryChatRepository;
 pub(crate) use repository::ChatRepository;
