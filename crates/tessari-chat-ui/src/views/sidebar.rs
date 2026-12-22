@@ -56,68 +56,32 @@ pub(super) fn sidebar(
                 ),
         )
         .child(
-            h_flex()
+            v_flex()
                 .gap(px(theme.space_1))
-                .child(
-                    div()
-                        .id("nav-chats")
-                        .role(Role::Button)
-                        .rounded(px(theme.radius_interactive))
-                        .px_3()
-                        .py_1p5()
-                        .cursor_pointer()
-                        .text_sm()
-                        .bg(if this.state.nav == crate::app::NavSection::Chats {
-                            t.surface_hover
-                        } else {
-                            gpui::transparent_black()
-                        })
-                        .text_color(t.text_primary)
-                        .child("Chats")
-                        .on_click(cx.listener(|this, _event, _window, cx| {
-                            this.dispatch(Message::Nav(crate::app::NavSection::Chats), cx);
-                        })),
-                )
-                .child(
-                    div()
-                        .id("nav-models")
-                        .role(Role::Button)
-                        .rounded(px(theme.radius_interactive))
-                        .px_3()
-                        .py_1p5()
-                        .cursor_pointer()
-                        .text_sm()
-                        .bg(if this.state.nav == crate::app::NavSection::Models {
-                            t.surface_hover
-                        } else {
-                            gpui::transparent_black()
-                        })
-                        .text_color(t.text_primary)
-                        .child("Models")
-                        .on_click(cx.listener(|this, _event, _window, cx| {
-                            this.dispatch(Message::Nav(crate::app::NavSection::Models), cx);
-                        })),
-                )
-                .child(
-                    div()
-                        .id("nav-monitor")
-                        .role(Role::Button)
-                        .rounded(px(theme.radius_interactive))
-                        .px_3()
-                        .py_1p5()
-                        .cursor_pointer()
-                        .text_sm()
-                        .bg(if this.state.nav == crate::app::NavSection::Monitor {
-                            t.surface_hover
-                        } else {
-                            gpui::transparent_black()
-                        })
-                        .text_color(t.text_primary)
-                        .child("Monitor")
-                        .on_click(cx.listener(|this, _event, _window, cx| {
-                            this.dispatch(Message::Nav(crate::app::NavSection::Monitor), cx);
-                        })),
-                ),
+                .child(nav_entry(
+                    this,
+                    "nav-chats",
+                    "Chats",
+                    crate::app::NavSection::Chats,
+                    theme,
+                    cx,
+                ))
+                .child(nav_entry(
+                    this,
+                    "nav-models",
+                    "Models",
+                    crate::app::NavSection::Models,
+                    theme,
+                    cx,
+                ))
+                .child(nav_entry(
+                    this,
+                    "nav-monitor",
+                    "Monitor",
+                    crate::app::NavSection::Monitor,
+                    theme,
+                    cx,
+                )),
         )
         .child(
             Button::new("new-chat")
@@ -134,7 +98,8 @@ pub(super) fn sidebar(
                     .map(|chat| {
                         let selected = current.as_ref().is_some_and(|c| c.id() == chat.id());
                         let id = chat.id();
-                        div()
+                        let delete_id = chat.id();
+                        h_flex()
                             .id(SharedString::from(format!("chat-{}", chat.id())))
                             .role(Role::Button)
                             .rounded(px(theme.radius_interactive))
@@ -146,9 +111,27 @@ pub(super) fn sidebar(
                             } else {
                                 gpui::transparent_black()
                             })
-                            .text_color(t.text_primary)
-                            .text_sm()
-                            .child(chat.title().to_string())
+                            .items_center()
+                            .gap(px(theme.space_2))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_color(t.text_primary)
+                                    .text_sm()
+                                    .child(chat.title().to_string()),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("chat-del-{}", chat.id())))
+                                    .role(Role::Button)
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(t.text_secondary)
+                                    .child("✕")
+                                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                                        super::RootView::delete_chat(this, delete_id, cx);
+                                    })),
+                            )
                             .on_click(cx.listener(move |this, _event, _window, cx| {
                                 this.dispatch(Message::SelectChat(id), cx);
                             }))
@@ -157,6 +140,37 @@ pub(super) fn sidebar(
             ),
         )
         .child(loaded_model_block(this, theme))
+}
+
+/// One sidebar menu entry (Chats / Models / Monitor) — a row, not a tab.
+fn nav_entry(
+    this: &RootView,
+    id: &'static str,
+    label: &'static str,
+    section: crate::app::NavSection,
+    theme: &Theme,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let t = theme.colors;
+    let selected = this.state.nav == section;
+    div()
+        .id(id)
+        .role(Role::Button)
+        .rounded(px(theme.radius_interactive))
+        .px_3()
+        .py_2()
+        .cursor_pointer()
+        .text_sm()
+        .bg(if selected {
+            t.surface_hover
+        } else {
+            gpui::transparent_black()
+        })
+        .text_color(t.text_primary)
+        .child(label)
+        .on_click(cx.listener(move |this, _event, _window, cx| {
+            this.dispatch(Message::Nav(section), cx);
+        }))
 }
 
 /// Bottom-left card: the active model and its key parameters.

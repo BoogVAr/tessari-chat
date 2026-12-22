@@ -20,6 +20,9 @@ pub(crate) trait ChatRepository: Send + Sync {
     /// Appends a message row.
     async fn append_message(&self, message: &MessageEntity) -> Result<()>;
 
+    /// Deletes a chat row together with all of its message rows.
+    async fn delete_chat(&self, chat_id: &str) -> Result<()>;
+
     /// Lists message rows of a chat in storage (insertion) order.
     async fn list_messages(&self, chat_id: &str) -> Result<Vec<MessageEntity>>;
 }

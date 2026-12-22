@@ -63,6 +63,13 @@ impl ChatRepository for MemoryChatRepository {
         Ok(())
     }
 
+    async fn delete_chat(&self, chat_id: &str) -> Result<()> {
+        let mut state = self.state.lock().expect("memory repository poisoned");
+        state.chats.remove(chat_id);
+        state.messages.remove(chat_id);
+        Ok(())
+    }
+
     async fn list_messages(&self, chat_id: &str) -> Result<Vec<MessageEntity>> {
         Ok(self
             .state

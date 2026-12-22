@@ -201,6 +201,13 @@ impl ChatStore for StorageStore {
         .await
     }
 
+    async fn delete_chat(&self, chat_id: ChatId) -> std::result::Result<(), String> {
+        self.chats
+            .delete_chat(chat_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     fn stream_reply(
         &self,
         chat_id: ChatId,

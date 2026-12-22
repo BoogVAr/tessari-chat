@@ -156,6 +156,25 @@ impl ChatRepository for TessariKvChatRepository {
             .await
     }
 
+    async fn delete_chat(&self, chat_id: &str) -> Result<()> {
+        // One atomic batch: the chat row plus every message row under its
+        // prefix, so a crash mid-delete never leaves half a conversation.
+        let mut batch = WriteBatch::new();
+        batch
+            .delete(self.chats, &Self::chat_key(chat_id))
+            .map_err(|error| crate::Error::Engine(error.to_string()))?;
+        let prefix = Self::message_prefix(chat_id)?;
+        let mut end = prefix.clone();
+        // Message keys are msg/<16-byte chat uuid>/<8-byte millis>/<16-byte id>;
+        // keys sharing the uuid sit inside [prefix, prefix + 0xff * 16].
+        end.extend_from_slice(&[0xff_u8; 16]);
+        batch
+            .delete_range(self.messages, &prefix, &end)
+            .map_err(|error| crate::Error::Engine(error.to_string()))?;
+        self.db.write(&batch, &WriteOptions::default()).await?;
+        Ok(())
+    }
+
     async fn list_messages(&self, chat_id: &str) -> Result<Vec<MessageEntity>> {
         let rows = self
             .scan_prefix(self.messages, Self::message_prefix(chat_id)?)

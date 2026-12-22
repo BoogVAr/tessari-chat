@@ -54,6 +54,9 @@ pub trait ChatStore: Send + Sync {
     /// Stops the active engine and releases its resources.
     async fn unload_model(&self) -> std::result::Result<(), String>;
 
+    /// Deletes a conversation and all of its messages.
+    async fn delete_chat(&self, chat_id: ChatId) -> std::result::Result<(), String>;
+
     /// Streams an assistant reply: persists user + assistant messages,
     /// yielding engine events (token deltas and usage) as they arrive.
     fn stream_reply(
@@ -177,6 +180,19 @@ impl RootView {
         .detach();
     }
 
+    /// Deletes a conversation from storage and the sidebar.
+    pub(crate) fn delete_chat(&mut self, chat_id: ChatId, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.delete_chat(chat_id).await {
+                Ok(()) => Message::ChatDeleted(chat_id),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
     /// Sends the draft and streams the assistant reply.
     fn send(&mut self, _: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.send_draft(window, cx);
@@ -196,6 +212,8 @@ impl RootView {
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.dispatch(Message::DraftChanged(String::new()), cx);
+        // Show the user's message immediately; storage confirms it later.
+        self.dispatch(Message::PendingUser(Some(draft.clone())), cx);
         cx.spawn(async move |this, cx| {
             let chat_id = match chat_id {
                 Some(id) => id,
@@ -308,6 +326,35 @@ impl Render for RootView {
                         .flex_1()
                         .gap(px(theme.space_3))
                         .overflow_hidden()
+                        .children(chat.messages().iter().map(|message| {
+                            let (background, color) = match message.role() {
+                                tessari_chat_core::chats::Role::User => {
+                                    (t.accent, t.text_on_accent)
+                                }
+                                _ => (t.surface_raised, t.text_primary),
+                            };
+                            div()
+                                .rounded(px(theme.radius_card))
+                                .px_4()
+                                .py_3()
+                                .max_w(px(640.0))
+                                .bg(background)
+                                .text_color(color)
+                                .text_sm()
+                                .child(message.content().to_string())
+                        }))
+                        .children(self.state.pending_user.as_ref().map(|content| {
+                            div()
+                                .rounded(px(theme.radius_card))
+                                .px_4()
+                                .py_3()
+                                .max_w(px(640.0))
+                                .bg(t.accent)
+                                .text_color(t.text_on_accent)
+                                .text_sm()
+                                .child(content.clone())
+                                .into_any_element()
+                        }))
                         .children(self.state.streaming.as_ref().map(|reply| {
                             let now = now_millis();
                             let elapsed = now.saturating_sub(reply.started_millis);
@@ -341,23 +388,6 @@ impl Render for RootView {
                                 );
                             }
                             column.into_any_element()
-                        }))
-                        .children(chat.messages().iter().map(|message| {
-                            let (background, color) = match message.role() {
-                                tessari_chat_core::chats::Role::User => {
-                                    (t.accent, t.text_on_accent)
-                                }
-                                _ => (t.surface_raised, t.text_primary),
-                            };
-                            div()
-                                .rounded(px(theme.radius_card))
-                                .px_4()
-                                .py_3()
-                                .max_w(px(640.0))
-                                .bg(background)
-                                .text_color(color)
-                                .text_sm()
-                                .child(message.content().to_string())
                         }))
                         .child(composer_bar(self, &theme, cx)),
                 )

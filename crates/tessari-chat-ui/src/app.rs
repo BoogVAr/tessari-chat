@@ -20,6 +20,8 @@ pub struct AppState {
     pub last_error: Option<String>,
     /// In-progress assistant reply (ephemeral streaming buffer).
     pub streaming: Option<StreamingReply>,
+    /// User message shown immediately after sending, before storage confirms it.
+    pub pending_user: Option<String>,
     /// Active engine model label.
     pub engine_label: Option<String>,
     /// Sidebar navigation.
@@ -79,10 +81,14 @@ pub enum Message {
     NewChat,
     /// Composer draft changed.
     DraftChanged(String),
+    /// User message shown immediately after sending (cleared when stored).
+    PendingUser(Option<String>),
     /// Filter changed.
     FilterChanged(String),
     /// A chat was persisted (created or appended).
     ChatUpserted(Chat),
+    /// A conversation was deleted (already removed from storage).
+    ChatDeleted(ChatId),
     /// Active engine label loaded.
     EngineLabel(String),
     /// Sidebar navigation changed.
@@ -130,6 +136,7 @@ impl AppState {
             Message::SelectChat(id) => self.current = Some(id),
             Message::NewChat => self.current = None,
             Message::DraftChanged(draft) => self.draft = draft,
+            Message::PendingUser(message) => self.pending_user = message,
             Message::FilterChanged(filter) => self.chat_filter = filter,
             Message::EngineLabel(label) => self.engine_label = Some(label),
             Message::Nav(nav) => self.nav = nav,
@@ -160,6 +167,13 @@ impl AppState {
                 self.chats.insert(0, chat);
                 self.current = Some(self.chats[0].id());
                 self.last_error = None;
+                self.pending_user = None;
+            }
+            Message::ChatDeleted(id) => {
+                self.chats.retain(|existing| existing.id() != id);
+                if self.current == Some(id) {
+                    self.current = None;
+                }
             }
             Message::ReplyStarted => {
                 self.streaming = Some(StreamingReply {
@@ -189,9 +203,11 @@ impl AppState {
                 // The worker persisted the full reply through the store;
                 // the ephemeral buffer simply closes.
                 self.streaming = None;
+                self.pending_user = None;
             }
             Message::Error(message) => {
                 self.streaming = None;
+                self.pending_user = None;
                 self.last_error = Some(message);
             }
             Message::DismissError => self.last_error = None,

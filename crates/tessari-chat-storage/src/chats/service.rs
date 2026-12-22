@@ -89,6 +89,11 @@ impl ChatService {
         self.load_chat(chat_id).await
     }
 
+    /// Deletes a conversation and all of its messages.
+    pub async fn delete_chat(&self, chat_id: ChatId) -> Result<()> {
+        self.repository.delete_chat(&chat_id.to_string()).await
+    }
+
     /// Lists messages of a conversation in order.
     pub async fn messages(&self, chat_id: ChatId) -> Result<Vec<ChatMessage>> {
         self.messages_for(&chat_id.to_string()).await
@@ -215,5 +220,28 @@ mod tests {
             service.get_chat(ChatId::new()).await,
             Err(crate::Error::ChatNotFound)
         ));
+    }
+
+    #[tokio::test]
+    async fn delete_removes_chat_and_its_messages() {
+        let service = service();
+        let chat = service.create_chat(None).await.unwrap();
+        service
+            .append_message(chat.id(), Role::User, "to be deleted")
+            .await
+            .unwrap();
+        service.delete_chat(chat.id()).await.unwrap();
+        assert!(matches!(
+            service.get_chat(chat.id()).await,
+            Err(crate::Error::ChatNotFound)
+        ));
+        assert!(service
+            .list_chats()
+            .await
+            .unwrap()
+            .iter()
+            .all(|listed| listed.id() != chat.id()));
+        // Deleting again is an idempotent no-op, not an error.
+        assert!(service.delete_chat(chat.id()).await.is_ok());
     }
 }

@@ -123,6 +123,7 @@ fn stat_card(
 }
 
 pub(super) fn monitor_panel(this: &RootView, theme: &Theme) -> impl IntoElement {
+    let t = theme.colors;
     let sample = snapshot();
     let generating = this.state.streaming.is_some();
     let label = this
@@ -160,19 +161,39 @@ pub(super) fn monitor_panel(this: &RootView, theme: &Theme) -> impl IntoElement 
         )
         .child(
             h_flex()
+                .items_center()
                 .gap(px(theme.space_3))
-                .child(stat_card(
-                    "Model state",
-                    label.clone(),
-                    if generating {
-                        "Generating a reply".to_string()
-                    } else {
-                        "Idle".to_string()
-                    },
-                    None,
-                    false,
-                    theme,
-                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.text_secondary)
+                        .child("Model state"),
+                )
+                .child(
+                    div()
+                        .text_xl()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child(label.clone()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(if generating {
+                            t.accent
+                        } else {
+                            t.text_secondary
+                        })
+                        .child(if generating {
+                            "Generating a reply"
+                        } else {
+                            "Idle"
+                        }),
+                ),
+        )
+        .child(
+            h_flex()
+                .gap(px(theme.space_3))
                 .child(stat_card(
                     "Speed",
                     tok_s
