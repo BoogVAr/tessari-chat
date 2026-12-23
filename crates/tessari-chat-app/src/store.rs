@@ -1826,6 +1826,47 @@ impl ChatStore for StorageStore {
         bridge(async move { Ok(ollama_status_inner().await) }).await
     }
 
+    /// Strata presence: (CLI installed, binary path, version line, installed
+    /// model count). Probed when the Engines page opens.
+    async fn strata_status(&self) -> std::result::Result<(bool, String, String, usize), String> {
+        bridge(async move {
+            let Some(binary) = tessari_chat_infrastructure::engines::resolve_strata() else {
+                return Ok((false, String::new(), String::new(), 0));
+            };
+            let path = binary.display().to_string();
+            let version = tokio::process::Command::new(&binary)
+                .arg("--version")
+                .output()
+                .await
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| {
+                    let line = String::from_utf8_lossy(&output.stdout);
+                    // "strata 0.2.40 (build 0.1.92; python 3.12.15 at
+                    // /Applications/...)" — keep the leading "strata X.Y.Z"
+                    // and drop the long parenthetical.
+                    let short = line.split(" (build").next().unwrap_or_default();
+                    short.trim().chars().take(60).collect()
+                })
+                .unwrap_or_default();
+            let models = tokio::process::Command::new(&binary)
+                .args(["models", "list"])
+                .output()
+                .await
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| {
+                    tessari_chat_infrastructure::engines::strata_models::parse_models_list(
+                        &String::from_utf8_lossy(&output.stdout),
+                    )
+                    .len()
+                })
+                .unwrap_or(0);
+            Ok((true, path, version, models))
+        })
+        .await
+    }
+
     async fn start_ollama(&self) -> std::result::Result<(bool, Vec<String>), String> {
         let event_log = self.event_log.clone();
         let log_file = self.log_file.clone();

@@ -135,6 +135,9 @@ pub struct AppState {
     /// Ollama presence as last probed: (CLI installed, server answering,
     /// served models). Loaded when the Engines page opens.
     pub ollama_status: Option<(bool, bool, Vec<String>)>,
+    /// Strata presence as last probed: (CLI installed, binary path, version,
+    /// installed model count). Loaded when the Engines page opens.
+    pub strata_status: Option<(bool, String, String, usize)>,
     /// Recent app events for the Monitor log (oldest first).
     pub event_log: Vec<String>,
     /// Tool-result groups expanded in the chat (keyed by the first message
@@ -595,6 +598,8 @@ pub enum Message {
     ToggleToolGroup(tessari_chat_types::MessageId),
     /// Ollama presence probed (installed, running, models).
     OllamaStatusLoaded((bool, bool, Vec<String>)),
+    /// Strata presence probed (installed, binary path, version, models).
+    StrataStatusLoaded((bool, String, String, usize)),
     /// Recent app events for the Monitor log.
     EventLogLoaded(Vec<String>),
     /// An engine action started or finished (buttons follow this).
@@ -957,6 +962,7 @@ impl AppState {
             }
             Message::EngineBusy(busy) => self.engine_busy = busy,
             Message::OllamaStatusLoaded(status) => self.ollama_status = Some(status),
+            Message::StrataStatusLoaded(status) => self.strata_status = Some(status),
             Message::ToggleToolGroup(anchor) => {
                 if !self.expanded_tool_groups.insert(anchor) {
                     self.expanded_tool_groups.remove(&anchor);

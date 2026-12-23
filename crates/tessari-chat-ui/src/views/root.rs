@@ -126,6 +126,8 @@ pub trait ChatStore: Send + Sync {
     async fn install_mlx(&self) -> std::result::Result<Vec<crate::app::EngineItem>, String>;
     /// Ollama presence: (CLI installed, server answering, served models).
     async fn ollama_status(&self) -> std::result::Result<(bool, bool, Vec<String>), String>;
+    /// Strata presence: (CLI installed, binary path, version, model count).
+    async fn strata_status(&self) -> std::result::Result<(bool, String, String, usize), String>;
     /// Starts `ollama serve` when installed but stopped.
     async fn start_ollama(&self) -> std::result::Result<(bool, Vec<String>), String>;
     /// Connects the active engine to the local Ollama (first model).
@@ -430,7 +432,10 @@ impl RootView {
         match &message {
             // Opening the Engines or Monitor page refreshes the probe that
             // backs its Ollama row / log view.
-            Message::Nav(crate::app::NavSection::Engines) => self.refresh_ollama_status(cx),
+            Message::Nav(crate::app::NavSection::Engines) => {
+                self.refresh_ollama_status(cx);
+                self.refresh_strata_status(cx);
+            }
             Message::Nav(crate::app::NavSection::Monitor) => self.refresh_event_log(cx),
             // The settings row moved: apply it, then persist it.
             Message::AppSettingsChanged(settings) => {
@@ -591,6 +596,19 @@ impl RootView {
         cx.spawn(async move |this, cx| {
             let message = match store.ollama_status().await {
                 Ok(status) => Message::OllamaStatusLoaded(status),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    /// Probes the Strata CLI for the Engines page row.
+    pub(crate) fn refresh_strata_status(&self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.strata_status().await {
+                Ok(status) => Message::StrataStatusLoaded(status),
                 Err(error) => Message::Error(error),
             };
             let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));

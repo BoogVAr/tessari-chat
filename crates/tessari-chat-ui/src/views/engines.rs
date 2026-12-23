@@ -368,6 +368,52 @@ fn provider_rows(
         );
     }
     rows.push(ollama_row.into_any_element());
+    // Strata row: system CLI detection (binary path, version, installed
+    // models). Probed when the page opens (Nav(Engines) → refresh_strata_status).
+    let (strata_installed, strata_path, strata_version, strata_models) = this
+        .state
+        .strata_status
+        .clone()
+        .unwrap_or((false, String::new(), String::new(), 0));
+    let strata_status_text = if !strata_installed {
+        "Not installed".to_string()
+    } else if strata_version.is_empty() {
+        format!("Installed · {strata_models} models")
+    } else {
+        format!("{strata_version} · {strata_models} models")
+    };
+    rows.push(
+        h_flex()
+            .w_full()
+            .items_center()
+            .gap(px(theme.space_3))
+            .rounded(px(theme.radius_card))
+            .border_1()
+            .border_color(t.border)
+            .px_4()
+            .py_3()
+            .bg(t.surface_raised)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text_primary)
+                            .child(format!("Strata — {strata_status_text}")),
+                    )
+                    .child(div().text_xs().text_color(t.text_secondary).child(
+                        if strata_installed {
+                            strata_path
+                        } else {
+                            "Strata control CLI (strata launch, fast Metal inference)".to_string()
+                        },
+                    )),
+            )
+            .into_any_element(),
+    );
     rows
 }
 
