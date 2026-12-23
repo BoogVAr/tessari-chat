@@ -123,6 +123,8 @@ fn project_group(
             } else {
                 div()
                     .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(t.text_primary)
@@ -230,6 +232,8 @@ fn chat_row(
         } else {
             div()
                 .flex_1()
+                .min_w_0()
+                .overflow_hidden()
                 .text_color(t.text_primary)
                 .text_sm()
                 .child(chat.title().to_string())
