@@ -38,6 +38,8 @@ pub struct DiscoveredModel {
     pub source: ModelSource,
     /// File size in bytes.
     pub size_bytes: u64,
+    /// Publisher from the GGUF header (`general.author`/`organization`).
+    pub publisher: Option<String>,
 }
 
 /// Scans known layouts for model files (GGUF, Safetensors).
@@ -105,11 +107,13 @@ fn collect_models(dir: &Path, source: ModelSource, out: &mut Vec<DiscoveredModel
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.display().to_string());
             let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            let publisher = crate::gguf_meta::read_publisher(&path);
             out.push(DiscoveredModel {
                 name,
                 path,
                 source,
                 size_bytes,
+                publisher,
             });
         }
     }

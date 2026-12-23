@@ -3,6 +3,7 @@
 mod error;
 
 pub mod engines;
+pub mod gguf_meta;
 pub mod hf;
 pub mod models_discovery;
 pub mod skills;

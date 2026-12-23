@@ -917,6 +917,7 @@ impl ChatStore for StorageStore {
                 path: model.path.to_string_lossy().into_owned(),
                 size_mb: model.size_bytes / 1_048_576,
                 source: model.source.as_str(),
+                publisher: model.publisher,
             })
             .collect())
     }

@@ -25,6 +25,8 @@ pub struct ModelListItem {
     pub size_mb: u64,
     /// Which program's layout it came from.
     pub source: &'static str,
+    /// Publisher from the GGUF header, when known.
+    pub publisher: Option<String>,
 }
 
 /// Our own models directory counts as "downloaded", everything else is
@@ -303,6 +305,13 @@ pub(super) fn active_model_panel(
         .trim()
         .parse::<u32>()
         .is_ok();
+    // Publisher of the loaded model, from the GGUF header via discovery.
+    let loaded_publisher = this
+        .state
+        .models
+        .iter()
+        .find(|model| this.state.engine_label.as_deref() == Some(model.name.as_str()))
+        .and_then(|model| model.publisher.clone());
 
     let mut panel = v_flex()
         .id("active-model-scroll")
@@ -345,7 +354,14 @@ pub(super) fn active_model_panel(
                                         .unwrap_or_else(|| "No model loaded".to_string()),
                                 ),
                         )
-                        .child(div().text_xs().text_color(t.text_secondary).child(status)),
+                        .child(div().text_xs().text_color(t.text_secondary).child(
+                            match &loaded_publisher {
+                                Some(publisher) => {
+                                    format!("{publisher} · {status}")
+                                }
+                                None => status.to_string(),
+                            },
+                        )),
                 )
                 .child(if loaded {
                     Button::new("stop-model")
@@ -918,6 +934,7 @@ fn library_row(
         .role(Role::Button)
         .cursor_pointer()
         .flex_1()
+        .min_w(px(0.0))
         .gap(px(2.0))
         .child(
             div()
@@ -926,12 +943,13 @@ fn library_row(
                 .text_color(t.text_primary)
                 .child(model.name.clone()),
         )
-        .child(
-            div()
-                .text_xs()
-                .text_color(t.text_secondary)
-                .child(format!("{} · {:.1} GB", model.source, size_gb)),
-        );
+        .child({
+            let mut subtitle = format!("{} · {:.1} GB", model.source, size_gb);
+            if let Some(publisher) = &model.publisher {
+                subtitle = format!("{publisher} · {subtitle}");
+            }
+            div().text_xs().text_color(t.text_secondary).child(subtitle)
+        });
     if expanded {
         info = info.child(
             div()
