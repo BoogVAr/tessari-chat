@@ -137,6 +137,9 @@ pub struct AppState {
     pub ollama_status: Option<(bool, bool, Vec<String>)>,
     /// Recent app events for the Monitor log (oldest first).
     pub event_log: Vec<String>,
+    /// Tool-result groups expanded in the chat (keyed by the first message
+    /// of the run); collapsed is the default.
+    pub expanded_tool_groups: HashSet<tessari_chat_types::MessageId>,
     /// Sidebar search filter (ephemeral).
     pub chat_filter: String,
     /// Whether the chat list has been loaded at least once.
@@ -588,6 +591,8 @@ pub enum Message {
     },
     /// Newest manifest-provider versions (provider id -> tag).
     ProviderTagsLoaded(Vec<(String, String)>),
+    /// Toggles a tool-result group card between collapsed and expanded.
+    ToggleToolGroup(tessari_chat_types::MessageId),
     /// Ollama presence probed (installed, running, models).
     OllamaStatusLoaded((bool, bool, Vec<String>)),
     /// Recent app events for the Monitor log.
@@ -952,6 +957,11 @@ impl AppState {
             }
             Message::EngineBusy(busy) => self.engine_busy = busy,
             Message::OllamaStatusLoaded(status) => self.ollama_status = Some(status),
+            Message::ToggleToolGroup(anchor) => {
+                if !self.expanded_tool_groups.insert(anchor) {
+                    self.expanded_tool_groups.remove(&anchor);
+                }
+            }
             Message::EventLogLoaded(events) => self.event_log = events,
             Message::SelectSkillsTab(tab) => self.skills_tab = tab,
             Message::ReplyStarted => {

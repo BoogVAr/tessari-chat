@@ -640,6 +640,247 @@ impl RootView {
         .detach();
     }
 
+    /// Renders one non-tool message: user bubble (right), assistant text or
+    /// a quiet system note, plus the action row and the usage stats.
+    fn message_row(
+        &self,
+        message: &tessari_chat_core::chats::ChatMessage,
+        index: usize,
+        chat: &tessari_chat_core::chats::Chat,
+        theme: &crate::theme::Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = theme.colors;
+        let is_user = message.role() == tessari_chat_core::chats::Role::User;
+        let message_id = message.id();
+        let collapsed = self.state.collapsed_messages.contains(&message_id);
+        let preview: String = message
+            .content()
+            .chars()
+            .take(90)
+            .collect::<String>()
+            .trim_end()
+            .to_string();
+        // User messages sit on the right as framed
+        // bubbles; agent messages are plain text on the
+        // left (they run close together with tool cards).
+        let mut bubble = div()
+            .id(gpui::SharedString::from(format!("msg-{}", message.id())))
+            .role(gpui::Role::Button)
+            .cursor_pointer()
+            .px_4()
+            .py_3()
+            .max_w(px(640.0))
+            .text_sm();
+        if is_user {
+            bubble = bubble
+                .rounded(px(theme.radius_card))
+                .bg(t.accent)
+                .text_color(t.text_on_accent)
+                .ml_auto();
+        } else {
+            bubble = bubble.text_color(t.text_primary);
+        }
+        let bubble = bubble
+            .child(if collapsed {
+                gpui::StyledText::new(format!("{preview}…")).into_any_element()
+            } else {
+                gpui::InteractiveText::new(
+                    gpui::SharedString::from(format!("msg-text-{message_id}")),
+                    gpui::StyledText::new(message.content().to_string()),
+                )
+                .into_any_element()
+            })
+            .children(
+                (!collapsed)
+                    .then(|| {
+                        message
+                            .attachments()
+                            .iter()
+                            .map(|path| attachment_element(path, theme))
+                            .collect::<Vec<_>>()
+                    })
+                    .into_iter()
+                    .flatten(),
+            )
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.dispatch(Message::ToggleMessageCollapsed(message_id), cx);
+            }));
+        let mut column = v_flex().gap(px(2.0)).child(bubble);
+        if !collapsed {
+            let is_assistant = message.role() == tessari_chat_core::chats::Role::Assistant;
+            let copy_id = gpui::SharedString::from(format!("copy-{message_id}"));
+            let retry_id = gpui::SharedString::from(format!("retry-{message_id}"));
+            let mut actions = h_flex()
+                .w_full()
+                .gap(px(theme.space_3))
+                .items_center()
+                .text_sm()
+                .text_color(t.text_secondary)
+                .child(
+                    div()
+                        .id(copy_id)
+                        .role(gpui::Role::Button)
+                        .cursor_pointer()
+                        .child("\u{29c9}")
+                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                            this.copy_message(message_id, cx);
+                        })),
+                );
+            if !is_assistant {
+                // The user bubble hugs the right edge —
+                // its actions must sit under it, not on
+                // the far left of the window.
+                actions = actions.justify_end();
+            }
+            if is_assistant {
+                actions = actions.child(
+                    div()
+                        .id(retry_id)
+                        .role(gpui::Role::Button)
+                        .cursor_pointer()
+                        .child("\u{27f3}")
+                        .on_click(cx.listener(move |this, _event, window, cx| {
+                            this.retry_message(message_id, window, cx);
+                        })),
+                );
+            }
+            column = column.child(actions);
+            if is_assistant {
+                if let (Some(prompt), Some(completion)) =
+                    (message.prompt_tokens(), message.completion_tokens())
+                {
+                    // Elapsed: from the nearest preceding user
+                    // message to this one (generation time).
+                    let elapsed_millis = chat.messages()[..index]
+                        .iter()
+                        .rev()
+                        .find(|earlier| earlier.role() == tessari_chat_core::chats::Role::User)
+                        .and_then(|earlier| {
+                            message
+                                .created_at()
+                                .duration_since(earlier.created_at())
+                                .ok()
+                        })
+                        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX));
+                    let total = prompt.saturating_add(completion);
+                    let stats = match elapsed_millis {
+                        Some(elapsed) if elapsed > 0 => format!(
+                            "{} · {:.1} tok/s · {}",
+                            format_count(total),
+                            completion as f64 / (elapsed as f64 / 1000.0),
+                            format_elapsed(elapsed)
+                        ),
+                        _ => format!("{} tok", format_count(total)),
+                    };
+                    column =
+                        column.child(div().text_xs().text_color(t.text_secondary).child(stats));
+                }
+            }
+        }
+        column.into_any_element()
+    }
+
+    /// One compact card for a run of consecutive tool results: collapsed by
+    /// default (tool names + status), a click expands every call's output.
+    fn tool_group_row(
+        &self,
+        anchor: tessari_chat_types::MessageId,
+        calls: Vec<(String, bool, String)>,
+        theme: &crate::theme::Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = theme.colors;
+        let expanded = self.state.expanded_tool_groups.contains(&anchor);
+        let failed = calls.iter().filter(|(_, failed, _)| *failed).count();
+        let marker: &str = if expanded { "\u{25be}" } else { "\u{25b8}" };
+        let mut names = calls
+            .iter()
+            .map(|(name, _, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        if names.chars().count() > 90 {
+            names = names.chars().take(90).collect::<String>() + "…";
+        }
+        let title = if calls.len() == 1 {
+            names
+        } else {
+            format!("{} calls · {}", calls.len(), names)
+        };
+        let mut card = v_flex()
+            .id(gpui::SharedString::from(format!("tool-group-{anchor}")))
+            .role(gpui::Role::Button)
+            .cursor_pointer()
+            .rounded(px(theme.radius_card))
+            .max_w(px(640.0))
+            .bg(t.surface_raised)
+            .px_3()
+            .py_2()
+            .gap(px(theme.space_1))
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        h_flex()
+                            .gap(px(theme.space_2))
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_color(if failed > 0 { t.error } else { t.success })
+                                    .child("\u{2692}"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.text_primary)
+                                    .child(format!("{marker} {title}")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(if failed > 0 {
+                                t.error
+                            } else {
+                                t.text_secondary
+                            })
+                            .child(if failed > 0 {
+                                format!("{failed} failed")
+                            } else {
+                                "done".to_string()
+                            }),
+                    ),
+            );
+        if expanded {
+            for (name, failed, output) in &calls {
+                card = card
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if *failed { t.error } else { t.text_primary })
+                            .child(name.clone()),
+                    )
+                    .child(
+                        div()
+                            .rounded(px(theme.radius_interactive))
+                            .border_1()
+                            .border_color(t.border)
+                            .px_2p5()
+                            .py_2()
+                            .text_xs()
+                            .text_color(t.text_secondary)
+                            .child(output.clone()),
+                    );
+            }
+        }
+        card.on_click(cx.listener(move |this, _event, _window, cx| {
+            this.dispatch(Message::ToggleToolGroup(anchor), cx);
+        }))
+        .into_any_element()
+    }
     /// Makes the engine the default GGUF runner (Engines page radio).
     pub(crate) fn set_gguf_engine(&mut self, id: String, cx: &mut Context<Self>) {
         let mut settings = self.state.app_settings.clone();
@@ -2244,247 +2485,47 @@ impl RootView {
                         .gap(px(theme.space_3))
                         .overflow_y_scroll()
                         .track_scroll(&self.messages_scroll)
-                        .children(chat.messages().iter().enumerate().map(|(index, message)| {
-                            let is_user = message.role() == tessari_chat_core::chats::Role::User;
-                            let message_id = message.id();
-                            let collapsed = self.state.collapsed_messages.contains(&message_id);
-                            let preview: String = message
-                                .content()
-                                .chars()
-                                .take(90)
-                                .collect::<String>()
-                                .trim_end()
-                                .to_string();
-                            // Tool results arrive as "[tool name] output"
-                            // system messages; render them as quiet cards.
-                            if message.role() == tessari_chat_core::chats::Role::System {
-                                if let Some((tool_name, tool_output)) =
-                                    parse_tool_result(message.content())
-                                {
-                                    let failed = tool_output.starts_with("error:");
-                                    let marker = if collapsed { "\u{25b8}" } else { "\u{25be}" };
-                                    let mut card = v_flex()
-                                        .id(gpui::SharedString::from(format!(
-                                            "msg-{}",
-                                            message.id()
-                                        )))
-                                        .role(gpui::Role::Button)
-                                        .cursor_pointer()
-                                        .rounded(px(theme.radius_card))
-                                        .max_w(px(640.0))
-                                        .bg(t.surface_raised)
-                                        .px_3()
-                                        .py_2()
-                                        .gap(px(theme.space_1))
-                                        .child(
-                                            h_flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .child(
-                                                    h_flex()
-                                                        .gap(px(theme.space_2))
-                                                        .items_center()
-                                                        .child(
-                                                            div()
-                                                                .text_color(if failed {
-                                                                    t.error
-                                                                } else {
-                                                                    t.success
-                                                                })
-                                                                .child("\u{2692}"),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_xs()
-                                                                .font_weight(FontWeight::SEMIBOLD)
-                                                                .text_color(t.text_primary)
-                                                                .child(tool_name.to_string()),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_xs()
-                                                                .text_color(t.text_secondary)
-                                                                .child(
-                                                                    marker.to_string() + " output",
-                                                                ),
-                                                        ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(if failed {
-                                                            t.error
-                                                        } else {
-                                                            t.text_secondary
-                                                        })
-                                                        .child(if failed {
-                                                            "error"
-                                                        } else {
-                                                            "done"
-                                                        }),
-                                                ),
-                                        );
-                                    if !collapsed {
-                                        let shown: String =
-                                            tool_output.chars().take(2_000).collect();
-                                        card = card.child(
-                                            div()
-                                                .rounded(px(theme.radius_interactive))
-                                                .border_1()
-                                                .border_color(t.border)
-                                                .px_2p5()
-                                                .py_2()
-                                                .text_xs()
-                                                .text_color(t.text_secondary)
-                                                .child(shown),
-                                        );
+                        .children({
+                            let messages = chat.messages();
+                            let mut rows: Vec<gpui::AnyElement> = Vec::new();
+                            let mut index = 0;
+                            while index < messages.len() {
+                                let message = &messages[index];
+                                let is_tool = message.role()
+                                    == tessari_chat_core::chats::Role::System
+                                    && parse_tool_result(message.content()).is_some();
+                                if is_tool {
+                                    // Consecutive tool results collapse into
+                                    // ONE compact card (expanded on click).
+                                    let anchor = message.id();
+                                    let mut calls: Vec<(String, bool, String)> = Vec::new();
+                                    while index < messages.len() {
+                                        let current = &messages[index];
+                                        if current.role()
+                                            != tessari_chat_core::chats::Role::System
+                                        {
+                                            break;
+                                        }
+                                        match parse_tool_result(current.content()) {
+                                            Some((name, output)) => {
+                                                calls.push((
+                                                    name.to_string(),
+                                                    output.starts_with("error:"),
+                                                    output.chars().take(2_000).collect(),
+                                                ));
+                                                index += 1;
+                                            }
+                                            None => break,
+                                        }
                                     }
-                                    return card
-                                        .on_click(cx.listener(move |this, _event, _window, cx| {
-                                            this.dispatch(
-                                                Message::ToggleMessageCollapsed(message_id),
-                                                cx,
-                                            );
-                                        }))
-                                        .into_any_element();
-                                }
-                            }
-                            // User messages sit on the right as framed
-                            // bubbles; agent messages are plain text on the
-                            // left (they run close together with tool cards).
-                            let mut bubble = div()
-                                .id(gpui::SharedString::from(format!("msg-{}", message.id())))
-                                .role(gpui::Role::Button)
-                                .cursor_pointer()
-                                .px_4()
-                                .py_3()
-                                .max_w(px(640.0))
-                                .text_sm();
-                            if is_user {
-                                bubble = bubble
-                                    .rounded(px(theme.radius_card))
-                                    .bg(t.accent)
-                                    .text_color(t.text_on_accent)
-                                    .ml_auto();
-                            } else {
-                                bubble = bubble.text_color(t.text_primary);
-                            }
-                            let bubble = bubble
-                                .child(if collapsed {
-                                    gpui::StyledText::new(format!("{preview}…")).into_any_element()
+                                    rows.push(self.tool_group_row(anchor, calls, &theme, cx));
                                 } else {
-                                    gpui::InteractiveText::new(
-                                        gpui::SharedString::from(format!("msg-text-{message_id}")),
-                                        gpui::StyledText::new(message.content().to_string()),
-                                    )
-                                    .into_any_element()
-                                })
-                                .children(
-                                    (!collapsed)
-                                        .then(|| {
-                                            message
-                                                .attachments()
-                                                .iter()
-                                                .map(|path| attachment_element(path, &theme))
-                                                .collect::<Vec<_>>()
-                                        })
-                                        .into_iter()
-                                        .flatten(),
-                                )
-                                .on_click(cx.listener(move |this, _event, _window, cx| {
-                                    this.dispatch(Message::ToggleMessageCollapsed(message_id), cx);
-                                }));
-                            let mut column = v_flex().gap(px(2.0)).child(bubble);
-                            if !collapsed {
-                                let is_assistant =
-                                    message.role() == tessari_chat_core::chats::Role::Assistant;
-                                let copy_id =
-                                    gpui::SharedString::from(format!("copy-{message_id}"));
-                                let retry_id =
-                                    gpui::SharedString::from(format!("retry-{message_id}"));
-                                let mut actions = h_flex()
-                                    .w_full()
-                                    .gap(px(theme.space_3))
-                                    .items_center()
-                                    .text_sm()
-                                    .text_color(t.text_secondary)
-                                    .child(
-                                        div()
-                                            .id(copy_id)
-                                            .role(gpui::Role::Button)
-                                            .cursor_pointer()
-                                            .child("\u{29c9}")
-                                            .on_click(cx.listener(
-                                                move |this, _event, _window, cx| {
-                                                    this.copy_message(message_id, cx);
-                                                },
-                                            )),
-                                    );
-                                if !is_assistant {
-                                    // The user bubble hugs the right edge —
-                                    // its actions must sit under it, not on
-                                    // the far left of the window.
-                                    actions = actions.justify_end();
-                                }
-                                if is_assistant {
-                                    actions = actions.child(
-                                        div()
-                                            .id(retry_id)
-                                            .role(gpui::Role::Button)
-                                            .cursor_pointer()
-                                            .child("\u{27f3}")
-                                            .on_click(cx.listener(
-                                                move |this, _event, window, cx| {
-                                                    this.retry_message(message_id, window, cx);
-                                                },
-                                            )),
-                                    );
-                                }
-                                column = column.child(actions);
-                                if is_assistant {
-                                    if let (Some(prompt), Some(completion)) =
-                                        (message.prompt_tokens(), message.completion_tokens())
-                                    {
-                                        // Elapsed: from the nearest preceding user
-                                        // message to this one (generation time).
-                                        let elapsed_millis = chat.messages()[..index]
-                                            .iter()
-                                            .rev()
-                                            .find(|earlier| {
-                                                earlier.role()
-                                                    == tessari_chat_core::chats::Role::User
-                                            })
-                                            .and_then(|earlier| {
-                                                message
-                                                    .created_at()
-                                                    .duration_since(earlier.created_at())
-                                                    .ok()
-                                            })
-                                            .map(|duration| {
-                                                i64::try_from(duration.as_millis())
-                                                    .unwrap_or(i64::MAX)
-                                            });
-                                        let total = prompt.saturating_add(completion);
-                                        let stats = match elapsed_millis {
-                                            Some(elapsed) if elapsed > 0 => format!(
-                                                "{} · {:.1} tok/s · {}",
-                                                format_count(total),
-                                                completion as f64 / (elapsed as f64 / 1000.0),
-                                                format_elapsed(elapsed)
-                                            ),
-                                            _ => format!("{} tok", format_count(total)),
-                                        };
-                                        column = column.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(t.text_secondary)
-                                                .child(stats),
-                                        );
-                                    }
+                                    rows.push(self.message_row(message, index, &chat, &theme, cx));
+                                    index += 1;
                                 }
                             }
-                            column.into_any_element()
-                        }))
+                            rows
+                        })
                         .children(self.state.pending_user.as_ref().map(|content| {
                             div()
                                 .rounded(px(theme.radius_card))
