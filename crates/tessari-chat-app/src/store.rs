@@ -74,9 +74,7 @@ fn parse_supported_efforts(error: &str) -> Option<Vec<String>> {
     let marker = error.find("supported levels:")?;
     // The list ends at the first JSON/string boundary after it.
     let tail = &error[marker + "supported levels:".len()..];
-    let end = tail
-        .find(|ch: char| ch == '"' || ch == '}' || ch == '\n' || ch == '\r')
-        .unwrap_or(tail.len());
+    let end = tail.find(['"', '}', '\n', '\r']).unwrap_or(tail.len());
     let levels = tail[..end]
         .split(',')
         .map(str::trim)
