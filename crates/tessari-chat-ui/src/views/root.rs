@@ -188,6 +188,8 @@ pub trait ChatStore: Send + Sync {
 
     /// Deletes a conversation and all of its messages.
     async fn delete_chat(&self, chat_id: ChatId) -> std::result::Result<(), String>;
+    /// `/compact`: compacts the chat history on demand; true when it happened.
+    async fn compact_chat(&self, chat_id: ChatId) -> std::result::Result<bool, String>;
 
     /// Streams an assistant reply: persists user + assistant messages,
     /// yielding engine events (token deltas and usage) as they arrive.
@@ -232,6 +234,14 @@ pub enum StreamEvent {
     /// The model's chat template rejected a reasoning effort and named the
     /// levels it supports; the UI offers exactly these from now on.
     SupportedEfforts(Vec<String>),
+    /// The context window is filling up (W-X5 policy from Settings): the
+    /// last prompt used `used_pct` percent; `action` says what to do.
+    ContextFill {
+        /// Percent of the window the last prompt used.
+        used_pct: u8,
+        /// The configured action.
+        action: crate::app_settings::ContextFillAction,
+    },
     /// The model published the live task checklist.
     TodoList(Vec<crate::app::TaskItem>),
     /// Conversation state after persistence.
@@ -546,6 +556,116 @@ impl RootView {
         let mut settings = self.state.app_settings.clone();
         settings.gguf_engine = id;
         self.dispatch(Message::AppSettingsChanged(settings), cx);
+    }
+
+    /// W-X5 notice: the last prompt crossed the configured context threshold.
+    /// ExpandWindow additionally offers the one-click reload with a doubled
+    /// window; CompactHistory reports that the history was compacted.
+    pub(crate) fn context_notice_bar(
+        &self,
+        theme: &crate::theme::Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = theme.colors;
+        let notice = self.state.context_notice;
+        h_flex().w_full().children(notice.map(|(used_pct, action)| {
+            let text = match action {
+                crate::app_settings::ContextFillAction::ExpandWindow => {
+                    format!("Context is {used_pct}% full — reload with a doubled window?")
+                }
+                crate::app_settings::ContextFillAction::CompactHistory if used_pct == 0 => {
+                    "History compacted into a summary (/compact)".to_string()
+                }
+                crate::app_settings::ContextFillAction::CompactHistory => format!(
+                    "Context is {used_pct}% full — older messages were compacted into a summary"
+                ),
+                crate::app_settings::ContextFillAction::NotifyOnly => {
+                    format!("Context is {used_pct}% full")
+                }
+            };
+            let row = h_flex()
+                .w_full()
+                .items_center()
+                .gap(px(theme.space_3))
+                .rounded(px(theme.radius_interactive))
+                .border_1()
+                .border_color(t.accent)
+                .px_3()
+                .py_2()
+                .bg(t.surface_raised)
+                .child(
+                    div()
+                        .flex_1()
+                        .text_xs()
+                        .text_color(t.text_primary)
+                        .child(text),
+                );
+            let row = if action == crate::app_settings::ContextFillAction::ExpandWindow {
+                row.child(
+                    Button::new("context-expand")
+                        .primary()
+                        .child("Expand window")
+                        .on_click(cx.listener(|this, _event, _window, cx| {
+                            this.expand_context_window(cx);
+                        })),
+                )
+            } else {
+                row
+            };
+            row.into_any_element()
+        }))
+    }
+
+    /// W-X5 ExpandWindow: reloads the loaded model with the saved launch
+    /// settings, doubling the context window.
+    pub(crate) fn expand_context_window(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.state.loaded_model_path.clone() else {
+            return;
+        };
+        self.dispatch(Message::ModelLoadStarted(path.clone()), cx);
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.load_model_settings(path.clone()).await {
+                Ok(Some(settings)) => {
+                    let context_k = settings.context_k.saturating_mul(2).max(8);
+                    let accelerators = Accelerators {
+                        gpu_layers: settings.gpu_layers,
+                        threads: settings.threads,
+                        mlock: settings.mlock,
+                        drafter: settings.draft_model_path.clone().map(|model| {
+                            tessari_chat_core::engines::DrafterSpec {
+                                model,
+                                draft_tokens: settings.draft_max_tokens,
+                            }
+                        }),
+                        kv_cache: settings.kv_cache,
+                        flash_attn: settings.flash_attn,
+                        ssd_spill: settings.ssd_spill,
+                        moe_cache_mib: settings.moe_cache_mib,
+                        experts_in_ram: settings.experts_in_ram,
+                        dflash2: settings.dflash2,
+                    };
+                    let preset = settings.preset;
+                    let mut saved = settings;
+                    saved.context_k = context_k;
+                    let _ = store.save_model_settings(path.clone(), saved).await;
+                    match store
+                        .load_model(path, preset, u64::from(context_k) * 1024, accelerators)
+                        .await
+                    {
+                        Ok(label) => Message::ModelLoadFinished(label),
+                        Err(error) => Message::Error(error),
+                    }
+                }
+                _ => Message::Error("no saved launch settings for the loaded model".to_string()),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+            let window = store.context_window().await;
+            let _ = this.update(&mut *cx, |this, cx| {
+                this.dispatch(Message::ContextWindow(window), cx)
+            });
+        })
+        .detach();
     }
 
     /// Installs (or updates to) a build; the registry reloads on completion.
@@ -1102,6 +1222,39 @@ impl RootView {
             .state
             .current
             .or_else(|| self.state.chats.first().map(|chat| chat.id()));
+        // Slash-commands (the registry lives in commands.rs; designed
+        // further later — today /compact runs the W-X5 compaction on demand).
+        match crate::commands::parse(&draft) {
+            Ok(Some(crate::commands::ComposerCommand::Compact)) => {
+                self.composer
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.dispatch(Message::DraftChanged(String::new()), cx);
+                let store = self.store.clone();
+                cx.spawn(async move |this, cx| {
+                    let message = match chat_id {
+                        Some(id) => match store.compact_chat(id).await {
+                            Ok(true) => Message::ContextFill {
+                                used_pct: 0,
+                                action: crate::app_settings::ContextFillAction::CompactHistory,
+                            },
+                            Ok(false) => {
+                                Message::Error("nothing to compact in this chat yet".to_string())
+                            }
+                            Err(error) => Message::Error(error),
+                        },
+                        None => Message::Error("no chat to compact".to_string()),
+                    };
+                    let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+                })
+                .detach();
+                return;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.dispatch(Message::Error(error), cx);
+                return;
+            }
+        }
         let store = self.store.clone();
         let mode = self.state.mode;
         let effort = self.state.effort;
@@ -1158,6 +1311,9 @@ impl RootView {
                         Ok(StreamEvent::ToolCall { name }) => Message::ReplyTool { name },
                         Ok(StreamEvent::SupportedEfforts(levels)) => {
                             Message::SupportedEfforts(levels)
+                        }
+                        Ok(StreamEvent::ContextFill { used_pct, action }) => {
+                            Message::ContextFill { used_pct, action }
                         }
                         Err(error) => Message::Error(error),
                     };
@@ -2536,6 +2692,7 @@ impl RootView {
                             .into_any_element()
                     })
                 }).into_iter().flatten())
+                .child(self.context_notice_bar(&theme, cx))
                 .child(composer_bar(self, &theme, cx))
                 .into_any_element(),
             None => v_flex()

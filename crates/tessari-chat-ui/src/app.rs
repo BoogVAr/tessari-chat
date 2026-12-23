@@ -160,6 +160,9 @@ pub struct AppState {
     pub models_loaded: bool,
     /// Path of the model being loaded, if any.
     pub loading_model: Option<String>,
+    /// Path of the loaded model (set on ModelLoadStarted) — the W-X5
+    /// ExpandWindow reload doubles its saved context.
+    pub loaded_model_path: Option<String>,
     /// Library rows whose details are expanded.
     pub expanded_models: HashSet<String>,
     /// Whether the active-model select menu is open.
@@ -170,6 +173,9 @@ pub struct AppState {
     pub context_menu_open: bool,
     /// Whether the custom context input is the active choice.
     pub context_custom_mode: bool,
+    /// W-X5 notice: the last prompt used this percent of the window and the
+    /// configured action fired (or is offered).
+    pub context_notice: Option<(u8, crate::app_settings::ContextFillAction)>,
     /// Context window of the active engine, when known (top bar capacity).
     pub context_window: Option<u64>,
     /// Last usage report (prompt, completion) for the top bar context figure.
@@ -601,6 +607,13 @@ pub enum Message {
     ModelUnloaded,
     /// Context window of the active engine became known.
     ContextWindow(Option<u64>),
+    /// The context window is filling up (W-X5); the notice shows the action.
+    ContextFill {
+        /// Percent of the window the last prompt used.
+        used_pct: u8,
+        /// The configured action.
+        action: crate::app_settings::ContextFillAction,
+    },
     /// Assistant reply started streaming.
     ReplyStarted,
     /// Next chunk of the assistant reply.
@@ -725,6 +738,8 @@ impl AppState {
                 self.models_loaded = true;
             }
             Message::ModelLoadStarted(path) => {
+                self.loaded_model_path = Some(path.clone());
+                self.context_notice = None;
                 self.loading_model = Some(
                     std::path::Path::new(&path)
                         .file_stem()
@@ -742,8 +757,13 @@ impl AppState {
                 self.engine_label = None;
                 self.context_window = None;
                 self.streaming = None;
+                self.loaded_model_path = None;
+                self.context_notice = None;
             }
             Message::ContextWindow(window) => self.context_window = window,
+            Message::ContextFill { used_pct, action } => {
+                self.context_notice = Some((used_pct, action));
+            }
             Message::ChatUpserted(chat) => {
                 let id = chat.id();
                 self.chats.retain(|existing| existing.id() != id);
@@ -881,6 +901,7 @@ impl AppState {
             Message::EngineBusy(busy) => self.engine_busy = busy,
             Message::SelectSkillsTab(tab) => self.skills_tab = tab,
             Message::ReplyStarted => {
+                self.context_notice = None;
                 self.streaming = Some(StreamingReply {
                     text: String::new(),
                     reasoning: String::new(),

@@ -67,6 +67,87 @@ fn route_load(path: &std::path::Path) -> Result<LoadRoute, String> {
     ))
 }
 
+/// CompactHistory (W-X5): asks the model to summarize the older part of the
+/// history, then records a `Compaction` so the following rounds only see the
+/// kept tail plus an ephemeral summary note. Nothing is deleted from
+/// storage; a chat that was already compacted is left alone.
+async fn compact_history_for_chat(
+    chats: &tessari_chat_storage::chats::ChatService,
+    engine: &Arc<dyn Engine>,
+    engine_id: EngineId,
+    chat_id: ChatId,
+    model: String,
+    keep_recent: usize,
+    compactions: &Arc<std::sync::Mutex<std::collections::HashMap<ChatId, Compaction>>>, // bgv-allow(shared-map-lock): same map as the store field — single stream_reply worker, guard dropped before every `.await`
+) -> bool {
+    if compactions
+        .lock()
+        .ok()
+        .is_some_and(|map| map.contains_key(&chat_id))
+    {
+        return false;
+    }
+    let chat = match chats.get_chat(chat_id).await {
+        Ok(chat) => chat,
+        Err(_) => return false,
+    };
+    let messages = chat.messages();
+    if messages.len() <= keep_recent {
+        return false;
+    }
+    let keep_from = messages[messages.len() - keep_recent].created_at();
+    let transcript = messages[..messages.len() - keep_recent]
+        .iter()
+        .map(|message| format!("{:?}: {}", message.role(), message.content()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let transcript: String = transcript
+        .chars()
+        .rev()
+        .take(100_000)
+        .collect::<Vec<_>>()
+        .iter()
+        .rev()
+        .collect();
+    let mut history = Vec::new();
+    for (role, text) in [
+        (
+            tessari_chat_core::chats::Role::System,
+            "Summarize the conversation so far in a few sentences. Keep the facts, names, decisions and open tasks; write in the conversation's language.".to_string(),
+        ),
+        (tessari_chat_core::chats::Role::User, transcript),
+    ] {
+        if let Ok(message) = tessari_chat_core::chats::ChatMessage::new(
+            tessari_chat_types::MessageId::new(),
+            chat_id,
+            role,
+            text,
+            std::time::SystemTime::now(),
+        ) {
+            history.push(message);
+        }
+    }
+    let Ok(request) = ChatRequest::new(chat_id, engine_id, history, model) else {
+        return false;
+    };
+    let request = request.with_effort(None);
+    // The summary round must not leak tokens into the live reply stream.
+    let quiet = |_event: std::result::Result<StreamEvent, String>| {};
+    let summary_cancel = std::sync::atomic::AtomicBool::new(false);
+    let outcome = stream_round(engine, request, &quiet, &summary_cancel).await;
+    let mut compacted = false;
+    if let Ok((summary, _, _, _)) = outcome {
+        let summary = summary.trim().to_string();
+        if !summary.is_empty() {
+            let _ = compactions.lock().map(|mut map| {
+                map.insert(chat_id, Compaction { summary, keep_from });
+            });
+            compacted = true;
+        }
+    }
+    compacted
+}
+
 /// Parses the supported-levels list out of a reasoning_effort rejection, when
 /// the server names one (LM Studio/llama.cpp: `supported levels: low, medium,
 /// xhigh`). Returns None for any other error.
@@ -250,6 +331,21 @@ pub struct StorageStore {
     /// Tools the user chose "Always" for: they run without asking. Tiny
     /// single-writer set; std Mutex is enough (no `.await` inside).
     always_allow: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// Per-chat history compactions (W-X5 context policy): once the window
+    /// fills, CompactHistory keeps the last N messages engine-visible and
+    /// leads with an ephemeral summary of the older ones.
+    compactions: Arc<std::sync::Mutex<std::collections::HashMap<ChatId, Compaction>>>, // bgv-allow(shared-map-lock): single stream_reply worker, guard dropped before every `.await`, no iteration need — same discipline as `always_allow` above
+}
+
+/// One applied history compaction: messages older than `keep_from` are
+/// dropped from the engine-visible history and replaced by an ephemeral
+/// system note carrying `summary`.
+#[derive(Debug, Clone)]
+struct Compaction {
+    /// Model-written summary of the compacted part.
+    summary: String,
+    /// Messages at or after this timestamp stay visible.
+    keep_from: std::time::SystemTime,
 }
 
 impl StorageStore {
@@ -280,6 +376,7 @@ impl StorageStore {
             reply_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             tool_approval: Arc::new(tokio::sync::Mutex::new(None)),
             always_allow: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            compactions: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
 
@@ -289,6 +386,37 @@ impl StorageStore {
         if let Some((_, sender)) = pending {
             let _ = sender.send(allowed);
         }
+    }
+
+    /// `/compact` (composer command): compacts the chat's history on demand
+    /// — the W-X5 CompactHistory policy applied immediately, ignoring the
+    /// threshold. Returns whether a compaction actually happened.
+    pub async fn compact_chat(&self, chat_id: ChatId) -> Result<bool, String> {
+        let (engine, engine_id) = {
+            let active = self.active.read().await;
+            match &active.engine {
+                Some(engine) => (engine.clone(), active.id.clone()),
+                None => (self.engine.clone(), self.engine_id.clone()),
+            }
+        };
+        let model = self
+            .services
+            .chats
+            .get_chat(chat_id)
+            .await
+            .map(|chat| chat.title().to_string())
+            .unwrap_or_else(|_| "chat".to_string());
+        let settings = self.load_app_settings().await;
+        Ok(compact_history_for_chat(
+            &self.services.chats,
+            &engine,
+            engine_id,
+            chat_id,
+            model,
+            usize::from(settings.context.keep_recent_messages.max(1)),
+            &self.compactions,
+        )
+        .await)
     }
 
     /// Adds a tool to the always-allow set (the "Always" button).
@@ -1340,6 +1468,10 @@ impl ChatStore for StorageStore {
             .map_err(|error| error.to_string())
     }
 
+    async fn compact_chat(&self, chat_id: ChatId) -> std::result::Result<bool, String> {
+        StorageStore::compact_chat(self, chat_id).await
+    }
+
     fn stream_reply(
         &self,
         chat_id: ChatId,
@@ -1356,6 +1488,7 @@ impl ChatStore for StorageStore {
         let cancel = self.reply_cancel.clone();
         let tool_approval_slot = self.tool_approval.clone();
         let always_allowed = self.always_allow.clone();
+        let compactions = self.compactions.clone();
         // Registered skill folders are readable by the tools in addition to
         // the chat's working directory (the skills note gives their paths).
         let skill_roots: Vec<PathBuf> =
@@ -1411,6 +1544,7 @@ impl ChatStore for StorageStore {
                 .flatten()
                 .unwrap_or_default();
             let mut final_text = String::new();
+            let mut last_prompt_tokens: u64 = 0;
             for round in 0..6 {
                 let mut history = match chats.get_chat(chat_id).await {
                     Ok(chat) => chat.messages().to_vec(),
@@ -1419,6 +1553,29 @@ impl ChatStore for StorageStore {
                         return;
                     }
                 };
+                // An applied compaction (W-X5) hides everything older than
+                // the kept tail and leads with the summary, ephemeral like
+                // the skills note — the stored rows stay untouched.
+                let compaction = compactions
+                    .lock()
+                    .ok()
+                    .and_then(|map| map.get(&chat_id).cloned());
+                if let Some(compaction) = compaction {
+                    let keep_from = compaction.keep_from;
+                    history.retain(|message| message.created_at() >= keep_from);
+                    if let Ok(note) = tessari_chat_core::chats::ChatMessage::new(
+                        tessari_chat_types::MessageId::new(),
+                        chat_id,
+                        tessari_chat_core::chats::Role::System,
+                        format!(
+                            "Summary of the earlier conversation: {}",
+                            compaction.summary
+                        ),
+                        std::time::SystemTime::now(),
+                    ) {
+                        history.insert(0, note);
+                    }
+                }
                 if let Some(note) = &skills_note {
                     if let Ok(message) = tessari_chat_core::chats::ChatMessage::new(
                         tessari_chat_types::MessageId::new(),
@@ -1515,6 +1672,7 @@ impl ChatStore for StorageStore {
                     }
                 };
                 final_text.push_str(&text);
+                last_prompt_tokens = round_prompt_tokens;
                 if tool_calls.is_empty() {
                     if !text.trim().is_empty() {
                         match chats
@@ -1701,6 +1859,34 @@ impl ChatStore for StorageStore {
                 }
             }
             drop(final_text);
+            // W-X5 context policy: the last round's prompt size against the
+            // engine window decides whether the configured action fires.
+            if let Some(window) = engine.context_window() {
+                let used_pct = u8::try_from(last_prompt_tokens.saturating_mul(100) / window.max(1))
+                    .unwrap_or(100);
+                let policy = &app_settings.context;
+                let threshold = policy.compact_threshold_pct.min(90);
+                if used_pct >= 100u8.saturating_sub(threshold) {
+                    if policy.action
+                        == tessari_chat_ui::app_settings::ContextFillAction::CompactHistory
+                    {
+                        compact_history_for_chat(
+                            &chats,
+                            &engine,
+                            engine_id.clone(),
+                            chat_id,
+                            model.clone(),
+                            usize::from(policy.keep_recent_messages.max(1)),
+                            &compactions,
+                        )
+                        .await;
+                    }
+                    send(Ok(StreamEvent::ContextFill {
+                        used_pct,
+                        action: policy.action,
+                    }));
+                }
+            }
             match chats.get_chat(chat_id).await {
                 Ok(chat) => send(Ok(StreamEvent::Chat(chat))),
                 Err(error) => send(Err(error.to_string())),
