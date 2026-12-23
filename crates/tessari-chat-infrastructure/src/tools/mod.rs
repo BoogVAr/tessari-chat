@@ -1,0 +1,458 @@
+//! Chat tools: a file-tools registry scoped to the chat's working
+//! directory. The model sees the working dir ONLY through these tools —
+//! every path is resolved inside it.
+
+mod fs;
+mod search;
+
+use std::path::{Component, Path, PathBuf};
+
+use tessari_chat_core::engines::ToolSpec;
+
+/// Every tool offered to the model.
+pub fn tool_specs() -> Vec<ToolSpec> {
+    let object =
+        |properties: &str| format!("{{\"type\":\"object\",\"properties\":{{{properties}}}}}");
+    let path_prop =
+        "\"path\":{\"type\":\"string\",\"description\":\"Path relative to the working directory\"}";
+    let to_prop = "\"to\":{\"type\":\"string\",\"description\":\"Destination path\"}";
+    let content_prop = "\"content\":{\"type\":\"string\"}";
+    [
+        ToolSpec {
+            name: "list_files".to_string(),
+            description: "Lists files and folders in a directory (empty path = the working directory).".to_string(),
+            parameters_json: object(&format!("{path_prop},\"recursive\":{{\"type\":\"boolean\"}}")),
+        },
+        ToolSpec {
+            name: "read_file".to_string(),
+            description: "Reads a whole text file (up to 2 MB) and returns its content.".to_string(),
+            parameters_json: object(path_prop),
+        },
+        ToolSpec {
+            name: "read_lines".to_string(),
+            description: "Reads a line range (1-indexed, inclusive) from a text file.".to_string(),
+            parameters_json: object(&format!(
+                "{path_prop},\"start_line\":{{\"type\":\"integer\"}},\"end_line\":{{\"type\":\"integer\"}}"
+            )),
+        },
+        ToolSpec {
+            name: "head_file".to_string(),
+            description: "Returns the first n lines of a text file (default 20).".to_string(),
+            parameters_json: object(&format!("{path_prop},\"n\":{{\"type\":\"integer\"}}")),
+        },
+        ToolSpec {
+            name: "tail_file".to_string(),
+            description: "Returns the last n lines of a text file (default 20).".to_string(),
+            parameters_json: object(&format!("{path_prop},\"n\":{{\"type\":\"integer\"}}")),
+        },
+        ToolSpec {
+            name: "count_lines".to_string(),
+            description: "Counts the lines in a text file.".to_string(),
+            parameters_json: object(path_prop),
+        },
+        ToolSpec {
+            name: "file_info".to_string(),
+            description: "Shows type, size and modification time of a file or directory.".to_string(),
+            parameters_json: object(path_prop),
+        },
+        ToolSpec {
+            name: "file_exists".to_string(),
+            description: "Checks whether a path exists; answers file, directory or missing.".to_string(),
+            parameters_json: object(path_prop),
+        },
+        ToolSpec {
+            name: "write_file".to_string(),
+            description: "Writes text into a file (creating or overwriting it).".to_string(),
+            parameters_json: object(&format!("{path_prop},{content_prop}")),
+        },
+        ToolSpec {
+            name: "append_file".to_string(),
+            description: "Appends text to the end of a file (creating it if needed).".to_string(),
+            parameters_json: object(&format!("{path_prop},{content_prop}")),
+        },
+        ToolSpec {
+            name: "edit_file".to_string(),
+            description: "Replaces an exact text occurrence in a file; refuses when the text occurs more than once unless all=true.".to_string(),
+            parameters_json: object(&format!(
+                "{path_prop},\"old_text\":{{\"type\":\"string\"}},\"new_text\":{{\"type\":\"string\"}},\"all\":{{\"type\":\"boolean\"}}"
+            )),
+        },
+        ToolSpec {
+            name: "create_dir".to_string(),
+            description: "Creates a directory (including parents).".to_string(),
+            parameters_json: object(path_prop),
+        },
+        ToolSpec {
+            name: "delete_file".to_string(),
+            description: "Deletes a file or an empty directory.".to_string(),
+            parameters_json: object(path_prop),
+        },
+        ToolSpec {
+            name: "move_file".to_string(),
+            description: "Moves or renames a file or directory.".to_string(),
+            parameters_json: object(&format!("{path_prop},{to_prop}")),
+        },
+        ToolSpec {
+            name: "copy_file".to_string(),
+            description: "Copies a file to a new path.".to_string(),
+            parameters_json: object(&format!("{path_prop},{to_prop}")),
+        },
+        ToolSpec {
+            name: "find_files".to_string(),
+            description: "Finds files and folders whose name contains a text pattern (case-insensitive).".to_string(),
+            parameters_json: object(&format!(
+                "{path_prop},\"pattern\":{{\"type\":\"string\",\"description\":\"Name fragment to search for\"}}"
+            )),
+        },
+        ToolSpec {
+            name: "search_in_files".to_string(),
+            description: "Searches file contents for a text query (case-insensitive); returns path:line matches.".to_string(),
+            parameters_json: object(&format!(
+                "{path_prop},\"query\":{{\"type\":\"string\"}},\"extension\":{{\"type\":\"string\",\"description\":\"Optional extension filter, e.g. rs\"}},\"max_results\":{{\"type\":\"integer\"}}"
+            )),
+        },
+        ToolSpec {
+            name: "dir_tree".to_string(),
+            description: "Shows the directory structure as an indented tree (max depth 8).".to_string(),
+            parameters_json: object(&format!("{path_prop},\"max_depth\":{{\"type\":\"integer\"}}")),
+        },
+        ToolSpec {
+            name: "list_recent".to_string(),
+            description: "Lists the most recently modified files, newest first.".to_string(),
+            parameters_json: object(&format!("{path_prop},\"max\":{{\"type\":\"integer\"}}")),
+        },
+        ToolSpec {
+            name: "dir_size".to_string(),
+            description: "Measures total size of a directory: file count, folder count, bytes.".to_string(),
+            parameters_json: object(path_prop),
+        },
+        ToolSpec {
+            name: "diff_files".to_string(),
+            description: "Shows the line difference between two text files (- removed, + added).".to_string(),
+            parameters_json: object(&format!(
+                "\"path_a\":{{\"type\":\"string\"}},{to_prop}"
+            )),
+        },
+        ToolSpec {
+            name: "get_working_dir".to_string(),
+            description: "Returns the absolute path of the chat's working directory.".to_string(),
+            parameters_json: object(""),
+        },
+    ]
+    .to_vec()
+}
+
+/// Executes one tool call. `working_dir` bounds every path; without it the
+/// current directory bounds them.
+pub fn execute_tool(
+    name: &str,
+    arguments_json: &str,
+    working_dir: Option<&str>,
+) -> Result<String, String> {
+    let args: serde_json::Value =
+        serde_json::from_str(arguments_json).map_err(|error| format!("bad arguments: {error}"))?;
+    let root = resolve_root(working_dir)?;
+    let arg_str = |key: &str| -> String {
+        args.get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let arg_u64 = |key: &str, default: u64| -> u64 {
+        args.get(key)
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(default)
+    };
+    let arg_bool = |key: &str, default: bool| -> bool {
+        args.get(key)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(default)
+    };
+    let arg_usize = |key: &str, default: usize, cap: usize| -> usize {
+        let fallback = u64::try_from(default).unwrap_or(u64::MAX);
+        usize::try_from(arg_u64(key, fallback))
+            .unwrap_or(default)
+            .min(cap)
+    };
+    let arg_path = |key: &str| -> Result<PathBuf, String> { resolve_inside(&root, &arg_str(key)) };
+    match name {
+        "list_files" => fs::list_files(&arg_path("path")?, arg_bool("recursive", false)),
+        "read_file" => fs::read_file(&arg_path("path")?),
+        "read_lines" => fs::read_lines(
+            &arg_path("path")?,
+            arg_u64("start_line", 1).max(1),
+            arg_u64("end_line", u64::MAX),
+        ),
+        "head_file" => fs::head_file(&arg_path("path")?, arg_usize("n", 20, 500)),
+        "tail_file" => fs::tail_file(&arg_path("path")?, arg_usize("n", 20, 500)),
+        "count_lines" => fs::count_lines(&arg_path("path")?),
+        "file_info" => fs::file_info(&arg_path("path")?),
+        "file_exists" => Ok(fs::file_exists(&arg_path("path")?)),
+        "write_file" => fs::write_file(&arg_path("path")?, &arg_str("content")),
+        "append_file" => fs::append_file(&arg_path("path")?, &arg_str("content")),
+        "edit_file" => fs::edit_file(
+            &arg_path("path")?,
+            &arg_str("old_text"),
+            &arg_str("new_text"),
+            arg_bool("all", false),
+        ),
+        "create_dir" => fs::create_dir(&arg_path("path")?),
+        "delete_file" => fs::delete_file(&arg_path("path")?),
+        "move_file" => fs::move_file(&arg_path("path")?, &arg_path("to")?),
+        "copy_file" => fs::copy_file(&arg_path("path")?, &arg_path("to")?),
+        "find_files" => search::find_files(&root, &arg_path("path")?, &arg_str("pattern")),
+        "search_in_files" => search::search_in_files(
+            &root,
+            &arg_path("path")?,
+            &arg_str("query"),
+            args.get("extension").and_then(serde_json::Value::as_str),
+            arg_usize("max_results", 50, 200),
+        ),
+        "dir_tree" => fs::dir_tree(&arg_path("path")?, arg_usize("max_depth", 4, 8)),
+        "list_recent" => fs::list_recent(&arg_path("path")?, arg_usize("max", 20, 100)),
+        "dir_size" => fs::dir_size(&arg_path("path")?),
+        "diff_files" => search::diff_files(&arg_path("path_a")?, &arg_path("to")?),
+        "get_working_dir" => Ok(root.display().to_string()),
+        other => Err(format!("unknown tool: {other}")),
+    }
+}
+
+fn resolve_root(working_dir: Option<&str>) -> Result<PathBuf, String> {
+    let root = match working_dir {
+        Some(dir) => PathBuf::from(dir),
+        None => std::env::current_dir().map_err(|error| error.to_string())?,
+    };
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    root.canonicalize().map_err(|error| error.to_string())
+}
+
+/// Resolves `user_path` strictly inside `root` (blocks `..` escapes).
+fn resolve_inside(root: &Path, user_path: &str) -> Result<PathBuf, String> {
+    let joined = if user_path.is_empty() {
+        root.to_path_buf()
+    } else {
+        let candidate = Path::new(user_path);
+        if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            root.join(candidate)
+        }
+    };
+    let normalized = normalize(&joined);
+    let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
+    let canonical = normalized
+        .canonicalize()
+        .unwrap_or_else(|_| normalize(&joined));
+    if canonical != canonical_root && !canonical.starts_with(&canonical_root) {
+        return Err(format!("path escapes the working directory: {user_path}"));
+    }
+    Ok(normalized)
+}
+
+/// Lexically normalizes `.` and `..` without touching the filesystem.
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn root(name: &str) -> PathBuf {
+        // Unique dir per test: tests run in parallel within one process and
+        // a shared dir lets one test's cleanup delete another's fixture.
+        let dir = std::env::temp_dir().join(format!("chat-tools-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write(root: &Path, rel: &str, content: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().expect("nested path")).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    #[test]
+    fn write_read_and_list_round_trip() {
+        let root = root("roundtrip");
+        execute_tool(
+            "write_file",
+            r#"{"path":"notes/today.md","content":"hello"}"#,
+            Some(root.to_str().unwrap()),
+        )
+        .unwrap();
+        let content = execute_tool(
+            "read_file",
+            r#"{"path":"notes/today.md"}"#,
+            Some(root.to_str().unwrap()),
+        )
+        .unwrap();
+        assert_eq!(content, "hello");
+        let listing =
+            execute_tool("list_files", r#"{"path":""}"#, Some(root.to_str().unwrap())).unwrap();
+        assert!(listing.contains("notes/"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn path_escape_is_refused() {
+        let root = root("escape");
+        let result = execute_tool(
+            "read_file",
+            r#"{"path":"../../etc/passwd"}"#,
+            Some(root.to_str().unwrap()),
+        );
+        assert!(result.is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn move_and_delete() {
+        let root = root("movedelete");
+        let root_str = root.to_str().unwrap().to_string();
+        execute_tool(
+            "write_file",
+            r#"{"path":"a.txt","content":"x"}"#,
+            Some(&root_str),
+        )
+        .unwrap();
+        execute_tool(
+            "move_file",
+            r#"{"path":"a.txt","to":"b.txt"}"#,
+            Some(&root_str),
+        )
+        .unwrap();
+        assert!(root.join("b.txt").exists());
+        execute_tool("delete_file", r#"{"path":"b.txt"}"#, Some(&root_str)).unwrap();
+        assert!(!root.join("b.txt").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn copy_edit_and_search_work_together() {
+        let root = root("copyeditsearch");
+        let root_str = root.to_str().unwrap().to_string();
+        write(
+            &root,
+            "src/lib.rs",
+            "fn main() {\n    println!(\"hi\");\n}\n",
+        );
+        execute_tool(
+            "copy_file",
+            r#"{"path":"src/lib.rs","to":"src/copy.rs"}"#,
+            Some(&root_str),
+        )
+        .unwrap();
+        assert!(root.join("src/copy.rs").exists());
+        execute_tool(
+            "edit_file",
+            r#"{"path":"src/copy.rs","old_text":"println!(\"hi\")","new_text":"println!(\"bye\")"}"#,
+            Some(&root_str),
+        )
+        .unwrap();
+        // Second identical edit must refuse (now more than one... zero here).
+        let again = execute_tool(
+            "edit_file",
+            r#"{"path":"src/copy.rs","old_text":"println!(\"hi\")","new_text":"x"}"#,
+            Some(&root_str),
+        );
+        assert!(again.is_err());
+        let hits = execute_tool(
+            "search_in_files",
+            r#"{"path":"","query":"bye","extension":"rs"}"#,
+            Some(&root_str),
+        )
+        .unwrap();
+        assert!(hits.contains("copy.rs:2"), "hits: {hits}");
+        let diff = execute_tool(
+            "diff_files",
+            r#"{"path_a":"src/lib.rs","to":"src/copy.rs"}"#,
+            Some(&root_str),
+        )
+        .unwrap();
+        assert!(diff.contains("-     println!(\"hi\");"), "diff: {diff}");
+        assert!(diff.contains("+     println!(\"bye\");"), "diff: {diff}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn line_ranges_and_recent_listing() {
+        let root = root("linerecent");
+        let root_str = root.to_str().unwrap().to_string();
+        write(&root, "notes/one.txt", "a\nb\nc\nd\ne\n");
+        let slice = execute_tool(
+            "read_lines",
+            r#"{"path":"notes/one.txt","start_line":2,"end_line":3}"#,
+            Some(&root_str),
+        )
+        .unwrap();
+        assert_eq!(slice, "2: b\n3: c");
+        let head = execute_tool(
+            "head_file",
+            r#"{"path":"notes/one.txt","n":2}"#,
+            Some(&root_str),
+        )
+        .unwrap();
+        assert_eq!(head, "a\nb");
+        let tail = execute_tool(
+            "tail_file",
+            r#"{"path":"notes/one.txt","n":2}"#,
+            Some(&root_str),
+        )
+        .unwrap();
+        assert_eq!(tail, "d\ne");
+        let count = execute_tool(
+            "count_lines",
+            r#"{"path":"notes/one.txt"}"#,
+            Some(&root_str),
+        )
+        .unwrap();
+        assert_eq!(count, "5");
+        let recent =
+            execute_tool("list_recent", r#"{"path":"","max":5}"#, Some(&root_str)).unwrap();
+        assert!(recent.contains("one.txt"), "recent: {recent}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn structure_and_existence_tools() {
+        let root = root("structure");
+        let root_str = root.to_str().unwrap().to_string();
+        write(&root, "sub/file.txt", "x");
+        let exists =
+            execute_tool("file_exists", r#"{"path":"sub/file.txt"}"#, Some(&root_str)).unwrap();
+        assert_eq!(exists, "file");
+        let missing =
+            execute_tool("file_exists", r#"{"path":"nope.txt"}"#, Some(&root_str)).unwrap();
+        assert_eq!(missing, "missing");
+        let tree = execute_tool("dir_tree", r#"{"path":""}"#, Some(&root_str)).unwrap();
+        assert!(tree.contains("sub/"), "tree: {tree}");
+        assert!(tree.contains("file.txt"), "tree: {tree}");
+        let size = execute_tool("dir_size", r#"{"path":""}"#, Some(&root_str)).unwrap();
+        assert!(size.contains("files: 1"), "size: {size}");
+        let found = execute_tool(
+            "find_files",
+            r#"{"path":"","pattern":"file"}"#,
+            Some(&root_str),
+        )
+        .unwrap();
+        assert!(found.contains("file.txt"), "found: {found}");
+        let info =
+            execute_tool("file_info", r#"{"path":"sub/file.txt"}"#, Some(&root_str)).unwrap();
+        assert!(info.contains("type: file"), "info: {info}");
+        let pwd = execute_tool("get_working_dir", r#"{}"#, Some(&root_str)).unwrap();
+        assert_eq!(pwd, root.canonicalize().unwrap().display().to_string());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
