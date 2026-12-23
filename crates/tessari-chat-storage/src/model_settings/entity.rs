@@ -34,6 +34,8 @@ pub(crate) struct ModelSettingsEntity {
     /// GPU cache (MiB) for MoE experts kept in CPU RAM (`--moe-cache-mib`);
     /// 0 = disabled; W-X4 tiering.
     pub moe_cache_mib: u32,
+    /// Keep MoE expert tensors in the CPU buffer (--override-tensor); W-X4.
+    pub experts_in_ram: bool,
     /// Last update time (unix millis).
     pub updated_at_millis: i64,
 }
@@ -54,6 +56,7 @@ impl Default for ModelSettingsEntity {
             flash_attn: false,
             ssd_spill: true,
             moe_cache_mib: 0,
+            experts_in_ram: false,
             updated_at_millis: 0,
         }
     }

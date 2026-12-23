@@ -110,6 +110,10 @@ impl LlamaCppEngine {
             args.push("--moe-cache-mib".to_string());
             args.push(self.placement.moe_cache_mib.to_string());
         }
+        if self.placement.experts_in_ram {
+            args.push("--override-tensor".to_string());
+            args.push(r".*\.ffn_.*_exps\.=CPU".to_string());
+        }
         if let Some(drafter) = &self.drafter {
             args.push("--spec-draft-model".to_string());
             args.push(drafter.model.clone());
@@ -220,6 +224,7 @@ mod tests {
             cache_type_v: tessari_chat_core::engines::CacheType::Q4_0,
             flash_attention: true,
             moe_cache_mib: 1024,
+            experts_in_ram: true,
         };
         let args = engine.server_args();
         let flag = |name: &str| {
@@ -235,6 +240,7 @@ mod tests {
         assert_eq!(flag("--cache-type-k"), "q8_0");
         assert_eq!(flag("--cache-type-v"), "q4_0");
         assert_eq!(flag("--moe-cache-mib"), "1024");
+        assert_eq!(flag("--override-tensor"), r".*\.ffn_.*_exps\.=CPU");
         assert!(args.iter().any(|arg| arg == "--mlock"));
         assert!(args.iter().any(|arg| arg == "--no-mmap"));
         assert!(args.iter().any(|arg| arg == "--flash-attn"));

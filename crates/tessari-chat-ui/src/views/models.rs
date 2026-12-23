@@ -65,6 +65,8 @@ pub struct Accelerators {
     pub ssd_spill: bool,
     /// GPU cache in MiB for MoE experts kept in CPU RAM (`--moe-cache-mib`).
     pub moe_cache_mib: u32,
+    /// Keep MoE expert tensors in the CPU buffer (`--override-tensor`).
+    pub experts_in_ram: bool,
 }
 
 impl Default for Accelerators {
@@ -78,6 +80,7 @@ impl Default for Accelerators {
             flash_attn: false,
             ssd_spill: true,
             moe_cache_mib: 0,
+            experts_in_ram: false,
         }
     }
 }
@@ -99,6 +102,7 @@ impl Accelerators {
             flash_attn: this.flash_attn,
             ssd_spill: this.ssd_spill,
             moe_cache_mib: this.moe_cache_mib,
+            experts_in_ram: this.experts_in_ram,
         }
     }
 }
@@ -124,6 +128,7 @@ impl RootView {
                 this.flash_attn = settings.flash_attn;
                 this.ssd_spill = settings.ssd_spill;
                 this.moe_cache_mib = settings.moe_cache_mib;
+                this.experts_in_ram = settings.experts_in_ram;
                 cx.notify();
             });
         })
@@ -145,6 +150,7 @@ impl RootView {
             flash_attn: self.flash_attn,
             ssd_spill: self.ssd_spill,
             moe_cache_mib: self.moe_cache_mib,
+            experts_in_ram: self.experts_in_ram,
         };
         let store = self.store.clone();
         let save_path = path.clone();
@@ -654,7 +660,15 @@ pub(super) fn active_model_panel(
             move |this| this.moe_cache_mib = mib,
         ));
     }
-    panel = panel.child(moe_row);
+    panel = panel.child(moe_row.child(accelerator_chip(
+        this,
+        "experts-ram-chip",
+        "Experts→CPU",
+        this.experts_in_ram,
+        theme,
+        cx,
+        |this| this.experts_in_ram = !this.experts_in_ram,
+    )));
     if this.state.context_custom_mode {
         panel = panel.child(
             h_flex()

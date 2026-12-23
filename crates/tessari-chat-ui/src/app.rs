@@ -306,6 +306,8 @@ pub struct ModelLoadSettings {
     pub ssd_spill: bool,
     /// GPU cache (MiB) for MoE experts kept in CPU RAM; 0 = off (W-X4).
     pub moe_cache_mib: u32,
+    /// Keep MoE expert tensors in the CPU buffer (W-X4 tiering).
+    pub experts_in_ram: bool,
 }
 
 /// One installed inference engine from the registry.

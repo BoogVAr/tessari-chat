@@ -265,6 +265,8 @@ pub struct RootView {
     pub(crate) ssd_spill: bool,
     /// GPU cache in MiB for MoE experts kept in CPU RAM; 0 = off (W-X4).
     pub(crate) moe_cache_mib: u32,
+    /// Keep MoE expert tensors in the CPU buffer (W-X4 tiering).
+    pub(crate) experts_in_ram: bool,
     /// Custom context input; a valid value overrides the chips.
     pub(crate) context_custom: Entity<InputState>,
     /// Remote-engine endpoint input (Engines page).
@@ -320,6 +322,7 @@ impl RootView {
             flash_attn: false,
             ssd_spill: true,
             moe_cache_mib: 0,
+            experts_in_ram: false,
             context_custom,
             remote_url_input,
             remote_model_input,

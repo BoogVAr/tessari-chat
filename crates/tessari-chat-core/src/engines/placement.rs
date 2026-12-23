@@ -84,6 +84,9 @@ pub struct MemoryPlacement {
     /// GPU cache in MiB for MoE experts kept in CPU RAM (`--moe-cache-mib`);
     /// 0 disables the cache (llama.cpp default).
     pub moe_cache_mib: u32,
+    /// Keep MoE expert tensors in the CPU buffer (`--override-tensor
+    /// '.*\.ffn_.*_exps\.=CPU'`): trades expert compute speed for memory.
+    pub experts_in_ram: bool,
 }
 
 impl Default for MemoryPlacement {
@@ -98,6 +101,7 @@ impl Default for MemoryPlacement {
             cache_type_v: CacheType::F16,
             flash_attention: false,
             moe_cache_mib: 0,
+            experts_in_ram: false,
         }
     }
 }

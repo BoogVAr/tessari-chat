@@ -37,6 +37,8 @@ pub struct ModelSettingsRecord {
     pub ssd_spill: bool,
     /// GPU cache (MiB) for MoE experts kept in CPU RAM; 0 = disabled; W-X4.
     pub moe_cache_mib: u32,
+    /// Keep MoE expert tensors in the CPU buffer; W-X4 tiering.
+    pub experts_in_ram: bool,
 }
 
 /// Model-settings domain operations.
@@ -75,6 +77,7 @@ impl ModelSettingsService {
             flash_attn: record.flash_attn,
             ssd_spill: record.ssd_spill,
             moe_cache_mib: record.moe_cache_mib,
+            experts_in_ram: record.experts_in_ram,
             updated_at_millis: now_millis(),
         };
         self.repository.save(&entity).await
@@ -114,6 +117,7 @@ impl ModelSettingsService {
             flash_attn: entity.flash_attn,
             ssd_spill: entity.ssd_spill,
             moe_cache_mib: entity.moe_cache_mib,
+            experts_in_ram: entity.experts_in_ram,
         }
     }
 }
@@ -150,6 +154,7 @@ mod tests {
             flash_attn: true,
             ssd_spill: false,
             moe_cache_mib: 2048,
+            experts_in_ram: true,
         }
     }
 
