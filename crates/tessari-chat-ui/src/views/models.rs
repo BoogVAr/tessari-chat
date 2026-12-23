@@ -2,7 +2,7 @@
 //! Active model page (choose, launch, watch, stop).
 
 use gpui::{
-    div, px, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
+    div, px, AppContext, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
     SharedString, StatefulInteractiveElement, Styled,
 };
 use gpui_component::button::{Button, ButtonVariants};
@@ -391,7 +391,11 @@ pub(super) fn active_model_panel(
         h_flex()
             .gap(px(theme.space_2))
             .items_center()
-            .child(div().text_xs().text_color(t.text_secondary).child("Model"))
+            .child(caption(
+                "Model",
+                "Which model file to load. Picking a model restores its saved launch settings.",
+                theme,
+            ))
             .child(model_select_button(this, theme, cx)),
     );
     if this.state.model_menu_open {
@@ -401,12 +405,11 @@ pub(super) fn active_model_panel(
         h_flex()
             .gap(px(theme.space_2))
             .items_center()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(t.text_secondary)
-                    .child("Context"),
-            )
+            .child(caption(
+                "Context",
+                "How many tokens the model remembers at once — its working memory.",
+                theme,
+            ))
             .child(context_select_button(this, theme, cx)),
     );
     if this.state.context_menu_open {
@@ -418,12 +421,11 @@ pub(super) fn active_model_panel(
             h_flex()
                 .gap(px(theme.space_2))
                 .items_center()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(t.text_secondary)
-                        .child("Placement"),
-                )
+                .child(caption(
+                    "Placement",
+                    "Preset bundles of the knobs below: Balanced (default), Full performance (pinned in RAM, fastest), Leave room (fewer resources for other apps).",
+                    theme,
+                ))
                 .child(preset_button(
                     this,
                     "preset-balanced",
@@ -454,7 +456,11 @@ pub(super) fn active_model_panel(
             h_flex()
                 .gap(px(theme.space_2))
                 .items_center()
-                .child(div().text_xs().text_color(t.text_secondary).child("GPU"))
+                .child(caption(
+                    "GPU",
+                    "How many model layers run on the GPU. Auto = all layers; CPU = no GPU offload (slow).",
+                    theme,
+                ))
                 .child(accelerator_chip(
                     this,
                     "gpu-auto",
@@ -500,12 +506,11 @@ pub(super) fn active_model_panel(
                     cx,
                     |this| this.gpu_layers = GpuLayers::Count(50),
                 ))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(t.text_secondary)
-                        .child("Threads"),
-                )
+                .child(caption(
+                    "Threads",
+                    "CPU threads used for generation. Auto lets the engine pick.",
+                    theme,
+                ))
                 .child(accelerator_chip(
                     this,
                     "thr-auto",
@@ -556,7 +561,11 @@ pub(super) fn active_model_panel(
     let mut draft_controls = h_flex()
         .gap(px(theme.space_2))
         .items_center()
-        .child(div().text_xs().text_color(t.text_secondary).child("Draft"))
+        .child(caption(
+            "Draft",
+            "Speculative decoding: a small draft model guesses ahead so answers come faster. Chips = how many tokens it proposes per step (shown when a draft is picked).",
+            theme,
+        ))
         .child(draft_select_button(this, theme, cx));
     if this.draft_model_path.is_some() {
         draft_controls = draft_controls
@@ -608,7 +617,11 @@ pub(super) fn active_model_panel(
         h_flex()
             .gap(px(theme.space_2))
             .items_center()
-            .child(div().text_xs().text_color(t.text_secondary).child("KV"))
+            .child(caption(
+                "KV",
+                "Conversation memory (KV cache) format: Q8/Q4 store it smaller at a small quality cost. Flash = faster attention for long contexts. Full RAM = whole model resident in RAM, no SSD paging.",
+                theme,
+            ))
             .child(accelerator_chip(
                 this,
                 "kv-f16",
@@ -663,7 +676,14 @@ pub(super) fn active_model_panel(
         (2048, "moe-2g", "2G"),
         (4096, "moe-4g", "4G"),
     ];
-    let mut moe_row = h_flex().gap(px(theme.space_2)).items_center();
+    let mut moe_row = h_flex()
+        .gap(px(theme.space_2))
+        .items_center()
+        .child(caption(
+            "MoE",
+            "Mixture-of-Experts cache: how much GPU memory caches experts that live in CPU RAM. Experts→CPU keeps expert tensors in the CPU buffer entirely — slower answers, much less GPU memory.",
+            theme,
+        ));
     for (mib, id, label) in moe_chips {
         let selected = this.moe_cache_mib == mib;
         moe_row = moe_row.child(accelerator_chip(
@@ -1150,6 +1170,28 @@ fn preset_button(
 
 /// One accelerator chip (GPU layers / threads / mlock); `apply` mutates the
 /// view choice on click.
+/// Row caption with a "?" glyph whose tooltip explains the parameter.
+fn caption(text: &'static str, tip: &'static str, theme: &crate::theme::Theme) -> impl IntoElement {
+    let t = theme.colors;
+    h_flex()
+        .gap(px(2.0))
+        .items_center()
+        .flex_none()
+        .child(div().text_xs().text_color(t.text_secondary).child(text))
+        .child(
+            div()
+                .id(SharedString::from(format!("tip-{text}")))
+                .text_xs()
+                .text_color(t.text_secondary)
+                .cursor_pointer()
+                .child("?")
+                .tooltip(move |_, cx| {
+                    cx.new(|_| gpui_component::tooltip::Tooltip::new(tip))
+                        .into()
+                }),
+        )
+}
+
 fn accelerator_chip(
     _this: &RootView,
     id: &'static str,
