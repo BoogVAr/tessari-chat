@@ -161,9 +161,21 @@ pub fn execute_tool(
     arguments_json: &str,
     working_dir: Option<&str>,
 ) -> Result<String, String> {
+    execute_tool_with_roots(name, arguments_json, working_dir, &[])
+}
+
+/// Like `execute_tool`, but paths may also live inside `extra_roots`
+/// (e.g. registered skill folders), read-only in addition to the working
+/// directory.
+pub fn execute_tool_with_roots(
+    name: &str,
+    arguments_json: &str,
+    working_dir: Option<&str>,
+    extra_roots: &[PathBuf],
+) -> Result<String, String> {
     let args: serde_json::Value =
         serde_json::from_str(arguments_json).map_err(|error| format!("bad arguments: {error}"))?;
-    let root = resolve_root(working_dir)?;
+    let roots = resolve_roots(working_dir, extra_roots)?;
     let arg_str = |key: &str| -> String {
         args.get(key)
             .and_then(serde_json::Value::as_str)
@@ -186,7 +198,7 @@ pub fn execute_tool(
             .unwrap_or(default)
             .min(cap)
     };
-    let arg_path = |key: &str| -> Result<PathBuf, String> { resolve_inside(&root, &arg_str(key)) };
+    let arg_path = |key: &str| -> Result<PathBuf, String> { resolve_inside(&roots, &arg_str(key)) };
     match name {
         "list_files" => fs::list_files(&arg_path("path")?, arg_bool("recursive", false)),
         "read_file" => fs::read_file(&arg_path("path")?),
@@ -212,9 +224,9 @@ pub fn execute_tool(
         "delete_file" => fs::delete_file(&arg_path("path")?),
         "move_file" => fs::move_file(&arg_path("path")?, &arg_path("to")?),
         "copy_file" => fs::copy_file(&arg_path("path")?, &arg_path("to")?),
-        "find_files" => search::find_files(&root, &arg_path("path")?, &arg_str("pattern")),
+        "find_files" => search::find_files(&roots[0], &arg_path("path")?, &arg_str("pattern")),
         "search_in_files" => search::search_in_files(
-            &root,
+            &roots[0],
             &arg_path("path")?,
             &arg_str("query"),
             args.get("extension").and_then(serde_json::Value::as_str),
@@ -224,7 +236,7 @@ pub fn execute_tool(
         "list_recent" => fs::list_recent(&arg_path("path")?, arg_usize("max", 20, 100)),
         "dir_size" => fs::dir_size(&arg_path("path")?),
         "diff_files" => search::diff_files(&arg_path("path_a")?, &arg_path("to")?),
-        "get_working_dir" => Ok(root.display().to_string()),
+        "get_working_dir" => Ok(roots[0].display().to_string()),
         "run_command" => {
             let command = arg_str("command");
             if command.trim().is_empty() {
@@ -233,7 +245,7 @@ pub fn execute_tool(
             let output = std::process::Command::new("/bin/sh")
                 .arg("-c")
                 .arg(&command)
-                .current_dir(&root)
+                .current_dir(&roots[0])
                 .output()
                 .map_err(|error| error.to_string())?;
             let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -256,33 +268,48 @@ pub fn execute_tool(
     }
 }
 
-fn resolve_root(working_dir: Option<&str>) -> Result<PathBuf, String> {
-    let root = match working_dir {
+/// Canonical roots every path is resolved against: the working directory
+/// plus any extra read-only roots.
+fn resolve_roots(
+    working_dir: Option<&str>,
+    extra_roots: &[PathBuf],
+) -> Result<Vec<PathBuf>, String> {
+    let primary = match working_dir {
         Some(dir) => PathBuf::from(dir),
         None => std::env::current_dir().map_err(|error| error.to_string())?,
     };
-    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-    root.canonicalize().map_err(|error| error.to_string())
+    std::fs::create_dir_all(&primary).map_err(|error| error.to_string())?;
+    let mut roots = vec![primary.canonicalize().map_err(|error| error.to_string())?];
+    for extra in extra_roots {
+        if let Ok(canonical) = extra.canonicalize() {
+            roots.push(canonical);
+        }
+    }
+    Ok(roots)
 }
 
-/// Resolves `user_path` strictly inside `root` (blocks `..` escapes).
-fn resolve_inside(root: &Path, user_path: &str) -> Result<PathBuf, String> {
+/// Resolves `user_path` strictly inside one of `roots` (blocks `..` escapes
+/// out of every root).
+fn resolve_inside(roots: &[PathBuf], user_path: &str) -> Result<PathBuf, String> {
+    let base = &roots[0];
     let joined = if user_path.is_empty() {
-        root.to_path_buf()
+        base.to_path_buf()
     } else {
         let candidate = Path::new(user_path);
         if candidate.is_absolute() {
             candidate.to_path_buf()
         } else {
-            root.join(candidate)
+            base.join(candidate)
         }
     };
     let normalized = normalize(&joined);
-    let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
     let canonical = normalized
         .canonicalize()
         .unwrap_or_else(|_| normalize(&joined));
-    if canonical != canonical_root && !canonical.starts_with(&canonical_root) {
+    let inside_any = roots
+        .iter()
+        .any(|root| canonical == *root || canonical.starts_with(root));
+    if !inside_any {
         return Err(format!("path escapes the working directory: {user_path}"));
     }
     Ok(normalized)
@@ -518,6 +545,36 @@ mod tests {
         let pwd = execute_tool("get_working_dir", r#"{}"#, Some(&root_str)).unwrap();
         assert_eq!(pwd, root.canonicalize().unwrap().display().to_string());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn extra_roots_are_readable_but_not_escapable() {
+        let work = root("extraroots-work");
+        let extra = root("extraroots-extra");
+        std::fs::write(extra.join("SKILL.md"), "# skill\nbody\n").unwrap();
+        let work_str = work.to_str().unwrap().to_string();
+        // Absolute path into the extra root works (the skills note hands
+        // the model absolute SKILL.md paths).
+        let abs = format!("{{\"path\":\"{}\"}}", extra.join("SKILL.md").display());
+        let by_abs = execute_tool_with_roots(
+            "read_file",
+            &abs,
+            Some(&work_str),
+            std::slice::from_ref(&extra),
+        )
+        .unwrap();
+        assert!(by_abs.contains("body"), "by_abs: {by_abs}");
+        // Without the extra root the same read is refused.
+        assert!(execute_tool("read_file", r#"{"path":"SKILL.md"}"#, Some(&work_str)).is_err());
+        // Escaping every root is still refused.
+        assert!(execute_tool_with_roots(
+            "read_file",
+            r#"{"path":"../../etc/passwd"}"#,
+            Some(&work_str),
+            &[extra],
+        )
+        .is_err());
+        let _ = std::fs::remove_dir_all(&work);
     }
 
     #[test]

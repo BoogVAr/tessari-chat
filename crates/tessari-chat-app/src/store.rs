@@ -586,6 +586,10 @@ impl ChatStore for StorageStore {
         let cancel = self.reply_cancel.clone();
         let tool_approval_slot = self.tool_approval.clone();
         let always_allowed = self.always_allow.clone();
+        // Registered skill folders are readable by the tools in addition to
+        // the chat's working directory (the skills note gives their paths).
+        let skill_roots: Vec<PathBuf> =
+            self.skill_dirs.iter().map(|(_, dir)| dir.clone()).collect();
         // Events are forwarded as they arrive (live tokens), not collected:
         // the worker sends into the channel right after each engine event.
         let (sender, receiver) = futures::channel::mpsc::unbounded();
@@ -785,11 +789,13 @@ impl ChatStore for StorageStore {
                             let name_for_call = name.clone();
                             let arguments_for_call = arguments.clone();
                             let working_dir = working_dir.clone();
+                            let skill_roots = skill_roots.clone();
                             tokio::task::spawn_blocking(move || {
-                                tessari_chat_infrastructure::tools::execute_tool(
+                                tessari_chat_infrastructure::tools::execute_tool_with_roots(
                                     &name_for_call,
                                     &arguments_for_call,
                                     working_dir.as_deref(),
+                                    &skill_roots,
                                 )
                             })
                             .await
