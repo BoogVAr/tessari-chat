@@ -932,6 +932,12 @@ impl ChatStore for StorageStore {
                 size_mb: model.size_bytes / 1_048_576,
                 source: model.source.as_str(),
                 publisher: model.publisher,
+                engine: match route_load(&model.path) {
+                    Ok(LoadRoute::LlamaCpp) => "llama.cpp",
+                    Ok(LoadRoute::Mlx) => "MLX",
+                    Ok(LoadRoute::Strata) => "Strata",
+                    Err(_) => "unknown",
+                },
             })
             .collect())
     }

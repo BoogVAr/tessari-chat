@@ -27,6 +27,8 @@ pub struct ModelListItem {
     pub source: &'static str,
     /// Publisher from the GGUF header, when known.
     pub publisher: Option<String>,
+    /// Which engine serves this model (llama.cpp / MLX / Strata).
+    pub engine: &'static str,
 }
 
 /// Our own models directory counts as "downloaded", everything else is
@@ -836,7 +838,18 @@ fn model_menu(
                     gpui::transparent_black()
                 })
                 .text_color(t.text_primary)
-                .child(model.name.clone())
+                .child(
+                    h_flex()
+                        .gap(px(theme.space_2))
+                        .items_center()
+                        .child(model.name.clone())
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(t.text_secondary)
+                                .child(model.engine),
+                        ),
+                )
                 .on_click(cx.listener(move |this, _event, _window, cx| {
                     this.selected_model_path = Some(path.clone());
                     this.state.model_menu_open = false;
@@ -980,7 +993,7 @@ fn library_row(
                 .child(model.name.clone()),
         )
         .child({
-            let mut subtitle = format!("{} · {:.1} GB", model.source, size_gb);
+            let mut subtitle = format!("{} · {} · {:.1} GB", model.engine, model.source, size_gb);
             if let Some(publisher) = &model.publisher {
                 subtitle = format!("{publisher} · {subtitle}");
             }
