@@ -42,6 +42,9 @@ pub struct ActiveEngine {
 /// Storage + engine port implementation injected into the UI.
 pub struct StorageStore {
     chats: tessari_chat_storage::chats::ChatService,
+    skills: tessari_chat_storage::skills::SkillsService,
+    /// Folders scanned for system and installed skills (source, dir).
+    skill_dirs: Vec<(&'static str, PathBuf)>,
     engine: Arc<dyn Engine>,
     engine_id: EngineId,
     active: Arc<tokio::sync::RwLock<ActiveEngine>>,
@@ -56,6 +59,8 @@ impl StorageStore {
     /// Composes the store from opened storage and the configured engine.
     pub fn new(
         chats: tessari_chat_storage::chats::ChatService,
+        skills: tessari_chat_storage::skills::SkillsService,
+        skill_dirs: Vec<(&'static str, PathBuf)>,
         engine: Arc<dyn Engine>,
         engine_id: EngineId,
         label: String,
@@ -65,6 +70,8 @@ impl StorageStore {
         let slot_id = engine_id.clone();
         Self {
             chats,
+            skills,
+            skill_dirs,
             engine,
             engine_id,
             active: Arc::new(tokio::sync::RwLock::new(ActiveEngine {
@@ -75,6 +82,73 @@ impl StorageStore {
             discovery,
             reply_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    fn installed_skills_dir(&self) -> std::result::Result<PathBuf, String> {
+        self.skill_dirs
+            .iter()
+            .find(|(source, _)| *source == "installed")
+            .map(|(_, dir)| dir.clone())
+            .ok_or_else(|| "installed skills directory is not configured".to_string())
+    }
+}
+
+async fn refresh_skills_inner(
+    skills: tessari_chat_storage::skills::SkillsService,
+    skill_dirs: Vec<(&'static str, PathBuf)>,
+) -> std::result::Result<Vec<tessari_chat_ui::SkillItem>, String> {
+    for (source, dir) in &skill_dirs {
+        let found = tessari_chat_infrastructure::skills::scan_skills_dir(dir);
+        let scanned = found
+            .into_iter()
+            .map(|skill| tessari_chat_storage::skills::ScannedSkill {
+                name: skill.meta.name,
+                description: skill.meta.description,
+                path: skill.path,
+            })
+            .collect();
+        let source = tessari_chat_storage::skills::SkillSource::parse(source)
+            .ok_or_else(|| format!("unknown skill source {source}"))?;
+        skills
+            .sync_source(source, scanned)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    // Custom registrations: re-read metadata, drop folders whose SKILL.md vanished.
+    let rows = skills.list().await.map_err(|error| error.to_string())?;
+    let mut existing = Vec::new();
+    for row in &rows {
+        if row.source == tessari_chat_storage::skills::SkillSource::Custom {
+            let skill_md = std::path::Path::new(&row.path).join("SKILL.md");
+            if let Ok(text) = std::fs::read_to_string(&skill_md) {
+                let meta = tessari_chat_infrastructure::skills::parse_skill_md(&text);
+                if meta.name != row.name || meta.description != row.description {
+                    let _ = skills
+                        .register_custom(meta.name, meta.description, row.path.clone())
+                        .await;
+                }
+                existing.push(row.path.clone());
+            }
+        }
+    }
+    skills
+        .prune_missing_custom(&existing)
+        .await
+        .map_err(|error| error.to_string())?;
+    skills
+        .list()
+        .await
+        .map(|rows| rows.into_iter().map(to_skill_item).collect())
+        .map_err(|error| error.to_string())
+}
+
+fn to_skill_item(row: tessari_chat_storage::skills::SkillRecord) -> tessari_chat_ui::SkillItem {
+    tessari_chat_ui::SkillItem {
+        id: row.id,
+        name: row.name,
+        description: row.description,
+        source: row.source.as_str().to_string(),
+        path: row.path,
     }
 }
 
@@ -195,6 +269,58 @@ impl ChatStore for StorageStore {
     fn cancel_reply(&self) {
         self.reply_cancel
             .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    async fn load_skills(&self) -> std::result::Result<Vec<tessari_chat_ui::SkillItem>, String> {
+        let rows = self
+            .skills
+            .list()
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(rows.into_iter().map(to_skill_item).collect())
+    }
+
+    async fn refresh_skills(&self) -> std::result::Result<Vec<tessari_chat_ui::SkillItem>, String> {
+        let skills = self.skills.clone();
+        let dirs = self.skill_dirs.clone();
+        bridge(async move { refresh_skills_inner(skills, dirs).await }).await
+    }
+
+    async fn import_skill(
+        &self,
+        file: String,
+    ) -> std::result::Result<Vec<tessari_chat_ui::SkillItem>, String> {
+        let skills = self.skills.clone();
+        let dirs = self.skill_dirs.clone();
+        let installed = self.installed_skills_dir()?;
+        bridge(async move {
+            tessari_chat_infrastructure::skills::import_skill_file(
+                std::path::Path::new(&file),
+                &installed,
+            )?;
+            refresh_skills_inner(skills, dirs).await
+        })
+        .await
+    }
+
+    async fn register_custom_skill(
+        &self,
+        folder: String,
+    ) -> std::result::Result<Vec<tessari_chat_ui::SkillItem>, String> {
+        let skills = self.skills.clone();
+        let dirs = self.skill_dirs.clone();
+        bridge(async move {
+            let skill_md = std::path::Path::new(&folder).join("SKILL.md");
+            let text = std::fs::read_to_string(&skill_md)
+                .map_err(|error| format!("SKILL.md not readable in {folder}: {error}"))?;
+            let meta = tessari_chat_infrastructure::skills::parse_skill_md(&text);
+            skills
+                .register_custom(meta.name, meta.description, folder)
+                .await
+                .map_err(|error| error.to_string())?;
+            refresh_skills_inner(skills, dirs).await
+        })
+        .await
     }
 
     fn download_model(

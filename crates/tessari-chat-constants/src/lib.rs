@@ -22,11 +22,15 @@ pub const DEFAULT_MODELS_DIR: &str = "models";
 /// Environment variable overriding the data root (development override).
 pub const DATA_ROOT_ENV: &str = "TESSARI_CHAT_DATA_ROOT";
 
+/// Directory (under the data root) holding user-installed skills.
+pub const SKILLS_DIR: &str = "skills";
+
 /// TessariKV keyspace names, resolved once at open.
 pub const CHATS_KEYSPACE: &str = "chats";
 pub const MESSAGES_KEYSPACE: &str = "messages";
 pub const PROJECTS_KEYSPACE: &str = "projects";
 pub const SETTINGS_KEYSPACE: &str = "settings";
+pub const SKILLS_KEYSPACE: &str = "skills";
 
 /// Page size for storage scans (entries per scan call).
 pub const SCAN_PAGE_LIMIT: usize = 256;

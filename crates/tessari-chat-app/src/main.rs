@@ -126,8 +126,20 @@ fn main() -> Result<()> {
                 .unwrap_or_else(|error| panic!("no storage available: {error}"))
         });
     let (engine, engine_id, engine_label) = configured_engine();
+    let skills_dir = root.parent().map(|parent| parent.to_path_buf());
+    let skill_dirs: Vec<(&'static str, std::path::PathBuf)> = skills_dir
+        .map(|base| {
+            let system = base.join("system-skills");
+            let _ = std::fs::create_dir_all(&system);
+            let installed = base.join(tessari_chat_constants::SKILLS_DIR);
+            let _ = std::fs::create_dir_all(&installed);
+            vec![("system", system), ("installed", installed)]
+        })
+        .unwrap_or_default();
     let store = Arc::new(StorageStore::new(
         storage.chats(),
+        storage.skills(),
+        skill_dirs,
         engine.clone(),
         engine_id.clone(),
         engine_label,

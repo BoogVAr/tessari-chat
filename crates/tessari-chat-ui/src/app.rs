@@ -106,6 +106,12 @@ pub struct AppState {
     pub composer_menu: Option<ComposerMenu>,
     /// Messages folded to a one-line preview in the conversation view.
     pub collapsed_messages: HashSet<tessari_chat_types::MessageId>,
+    /// Skills registry (all sources), refreshed at load and on demand.
+    pub skills: Vec<SkillItem>,
+    /// Whether the registry has been loaded at least once.
+    pub skills_loaded: bool,
+    /// Active skills tab.
+    pub skills_tab: SkillsTab,
     /// Sidebar search filter (ephemeral).
     pub chat_filter: String,
     /// Whether the chat list has been loaded at least once.
@@ -225,6 +231,33 @@ impl ComposerMode {
     }
 }
 
+/// One skill from the registry (system / installed / custom).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillItem {
+    /// Registry key: `source:path`.
+    pub id: String,
+    /// Display name (from SKILL.md).
+    pub name: String,
+    /// One-line description.
+    pub description: String,
+    /// Which group owns the entry: system / installed / custom.
+    pub source: String,
+    /// Directory holding the skill's SKILL.md.
+    pub path: String,
+}
+
+/// Skills tab selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SkillsTab {
+    /// Skills copied into the user's skills folder.
+    #[default]
+    Installed,
+    /// Skills shipped with the application.
+    System,
+    /// Skills registered by folder path.
+    Custom,
+}
+
 /// Which composer selector menu is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposerMenu {
@@ -246,6 +279,8 @@ pub enum NavSection {
     Monitor,
     /// Online model catalog: search and download.
     ModelSearch,
+    /// Skills registry (system / installed / custom).
+    Skills,
 }
 
 /// A reply being streamed in, with live throughput.
@@ -359,6 +394,10 @@ pub enum Message {
     ToggleDownloadsWindow,
     /// Folds/unfolds one message in the conversation view.
     ToggleMessageCollapsed(tessari_chat_types::MessageId),
+    /// The skills registry arrived (load or refresh).
+    SkillsLoaded(Vec<SkillItem>),
+    /// Switches the skills tab.
+    SelectSkillsTab(SkillsTab),
     /// Active engine label loaded.
     EngineLabel(String),
     /// Sidebar navigation changed.
@@ -568,6 +607,11 @@ impl AppState {
                     self.collapsed_messages.remove(&id);
                 }
             }
+            Message::SkillsLoaded(skills) => {
+                self.skills = skills;
+                self.skills_loaded = true;
+            }
+            Message::SelectSkillsTab(tab) => self.skills_tab = tab,
             Message::ReplyStarted => {
                 self.streaming = Some(StreamingReply {
                     text: String::new(),

@@ -5,6 +5,7 @@ mod storage;
 
 pub mod chats;
 pub mod settings;
+pub mod skills;
 
 pub use error::{Error, Result};
 pub use storage::Storage;

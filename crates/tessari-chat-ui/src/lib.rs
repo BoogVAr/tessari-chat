@@ -8,6 +8,6 @@ mod app;
 
 pub use app::{
     ActiveDownload, AppState, CatalogFileInfo, DeleteSubject, Message, ModelSearchItem,
-    RenameSubject,
+    RenameSubject, SkillItem, SkillsTab,
 };
 pub use error::{Error, Result};

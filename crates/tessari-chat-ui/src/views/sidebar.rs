@@ -83,6 +83,14 @@ pub(super) fn sidebar(
                 ))
                 .child(nav_entry(
                     this,
+                    "nav-skills",
+                    "Skills",
+                    crate::app::NavSection::Skills,
+                    theme,
+                    cx,
+                ))
+                .child(nav_entry(
+                    this,
                     "nav-monitor",
                     "Monitor",
                     crate::app::NavSection::Monitor,

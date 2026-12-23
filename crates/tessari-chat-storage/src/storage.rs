@@ -4,12 +4,16 @@ use std::path::Path;
 use std::sync::Arc;
 
 use tessari_chat_constants::{
-    CHATS_KEYSPACE, MESSAGES_KEYSPACE, PROJECTS_KEYSPACE, SETTINGS_KEYSPACE,
+    CHATS_KEYSPACE, MESSAGES_KEYSPACE, PROJECTS_KEYSPACE, SETTINGS_KEYSPACE, SKILLS_KEYSPACE,
 };
 use tessarikv::{Db, DbOptions};
 
 use crate::chats::{keyspace_options, ChatRepository, ChatService, TessariKvChatRepository};
 use crate::settings::{SettingsRepository, SettingsService, TessariKvSettingsRepository};
+use crate::skills::{
+    keyspace_options as skills_keyspace_options, SkillRepository, SkillsService,
+    TessariKvSkillRepository,
+};
 use crate::Result;
 
 /// Aggregate exposing only domain services.
@@ -17,6 +21,7 @@ use crate::Result;
 pub struct Storage {
     chats: ChatService,
     settings: SettingsService,
+    skills: SkillsService,
 }
 
 impl Storage {
@@ -47,6 +52,7 @@ impl Storage {
             .keyspace(MESSAGES_KEYSPACE, keyspace_options())
             .keyspace(PROJECTS_KEYSPACE, keyspace_options())
             .keyspace(SETTINGS_KEYSPACE, keyspace_options())
+            .keyspace(SKILLS_KEYSPACE, skills_keyspace_options())
             .build()
             .map_err(|error| crate::Error::Engine(error.to_string()))
     }
@@ -56,14 +62,20 @@ impl Storage {
         let chats: Arc<dyn ChatRepository> =
             Arc::new(TessariKvChatRepository::new(db.clone()).await?);
         let settings: Arc<dyn SettingsRepository> =
-            Arc::new(TessariKvSettingsRepository::new(db).await?);
-        Ok(Self::new(chats, settings))
+            Arc::new(TessariKvSettingsRepository::new(db.clone()).await?);
+        let skills: Arc<dyn SkillRepository> = Arc::new(TessariKvSkillRepository::new(db).await?);
+        Ok(Self::new(chats, settings, skills))
     }
 
-    fn new(chats: Arc<dyn ChatRepository>, settings: Arc<dyn SettingsRepository>) -> Self {
+    fn new(
+        chats: Arc<dyn ChatRepository>,
+        settings: Arc<dyn SettingsRepository>,
+        skills: Arc<dyn SkillRepository>,
+    ) -> Self {
         Self {
             chats: ChatService::new(chats),
             settings: SettingsService::new(settings),
+            skills: SkillsService::new(skills),
         }
     }
 
@@ -75,6 +87,11 @@ impl Storage {
     /// Settings domain service (all application settings live in the database).
     pub fn settings(&self) -> SettingsService {
         self.settings.clone()
+    }
+
+    /// Skills registry service.
+    pub fn skills(&self) -> SkillsService {
+        self.skills.clone()
     }
 }
 

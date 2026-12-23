@@ -71,6 +71,21 @@ pub trait ChatStore: Send + Sync {
     /// Cancels the in-flight reply: the store drops the engine request and
     /// persists whatever text already arrived.
     fn cancel_reply(&self);
+
+    /// Lists the skills registry.
+    async fn load_skills(&self) -> std::result::Result<Vec<crate::app::SkillItem>, String>;
+    /// Re-scans the system and installed skill folders and returns the registry.
+    async fn refresh_skills(&self) -> std::result::Result<Vec<crate::app::SkillItem>, String>;
+    /// Imports a .zip / .skill / SKILL.md file into the installed folder.
+    async fn import_skill(
+        &self,
+        file: String,
+    ) -> std::result::Result<Vec<crate::app::SkillItem>, String>;
+    /// Registers a custom skill folder (SKILL.md inside).
+    async fn register_custom_skill(
+        &self,
+        folder: String,
+    ) -> std::result::Result<Vec<crate::app::SkillItem>, String>;
     /// Persists a user message (optionally with an attachment) in the conversation.
     async fn append_user_message(
         &self,
@@ -187,7 +202,7 @@ impl RootView {
         let context_custom = cx.new(|cx| InputState::new(window, cx).placeholder("Custom"));
         let catalog_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search models on Hugging Face…"));
-        let view = Self {
+        let mut view = Self {
             state: AppState::default(),
             store: store.clone(),
             composer,
@@ -203,6 +218,7 @@ impl RootView {
         view.reload_chats(cx);
         view.reload_models(cx);
         view.reload_projects(cx);
+        view.refresh_skills(cx);
         let store = view.store.clone();
         cx.spawn(async move |this, cx| {
             let label = store.engine_label().await;
@@ -420,6 +436,73 @@ impl RootView {
                 .await
             {
                 Ok(chat) => Message::ChatUpserted(chat),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    /// Re-scans the skill folders and reloads the registry.
+    pub(crate) fn refresh_skills(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.refresh_skills().await {
+                Ok(skills) => Message::SkillsLoaded(skills),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    /// Imports a .zip / .skill / SKILL.md file into the skills folder.
+    pub(crate) fn import_skill(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose a .zip, .skill or SKILL.md file".into()),
+        });
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let picked = match receiver.await {
+                Ok(Ok(Some(mut paths))) => paths.pop(),
+                _ => None,
+            };
+            let Some(path) = picked else { return };
+            let message = match store
+                .import_skill(path.to_string_lossy().into_owned())
+                .await
+            {
+                Ok(skills) => Message::SkillsLoaded(skills),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    /// Registers a custom skill folder (SKILL.md inside).
+    pub(crate) fn register_custom_skill(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose the folder that contains SKILL.md".into()),
+        });
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let picked = match receiver.await {
+                Ok(Ok(Some(mut paths))) => paths.pop(),
+                _ => None,
+            };
+            let Some(path) = picked else { return };
+            let message = match store
+                .register_custom_skill(path.to_string_lossy().into_owned())
+                .await
+            {
+                Ok(skills) => Message::SkillsLoaded(skills),
                 Err(error) => Message::Error(error),
             };
             let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
@@ -1049,6 +1132,9 @@ impl Render for RootView {
             crate::app::NavSection::Monitor => monitor_panel(self, &theme).into_any_element(),
             crate::app::NavSection::ModelSearch => {
                 super::search::search_panel(self, &theme, cx).into_any_element()
+            }
+            crate::app::NavSection::Skills => {
+                super::skills_view::skills_panel(self, &theme, cx).into_any_element()
             }
             crate::app::NavSection::Chats => conversation_view,
         };

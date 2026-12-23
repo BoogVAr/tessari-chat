@@ -6,6 +6,7 @@ mod monitor;
 mod root;
 mod search;
 mod sidebar;
+mod skills_view;
 mod stats;
 
 pub use models::{LoadPreset, ModelListItem};
