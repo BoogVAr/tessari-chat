@@ -11,6 +11,9 @@ pub enum Error {
     /// A managed process failed.
     #[error("process error: {0}")]
     Process(String),
+    /// A local file operation failed.
+    #[error("io error: {0}")]
+    Io(String),
 }
 
 /// Convenient result alias.

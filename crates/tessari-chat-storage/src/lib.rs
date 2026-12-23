@@ -4,6 +4,7 @@ mod error;
 mod storage;
 
 pub mod chats;
+pub mod engines;
 pub mod settings;
 pub mod skills;
 

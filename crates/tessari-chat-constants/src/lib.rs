@@ -25,15 +25,32 @@ pub const DATA_ROOT_ENV: &str = "TESSARI_CHAT_DATA_ROOT";
 /// Directory (under the data root) holding user-installed skills.
 pub const SKILLS_DIR: &str = "skills";
 
+/// Directory (under the data root) holding installed inference engines.
+pub const ENGINES_DIR: &str = "engines";
+
 /// TessariKV keyspace names, resolved once at open.
 pub const CHATS_KEYSPACE: &str = "chats";
 pub const MESSAGES_KEYSPACE: &str = "messages";
 pub const PROJECTS_KEYSPACE: &str = "projects";
 pub const SETTINGS_KEYSPACE: &str = "settings";
 pub const SKILLS_KEYSPACE: &str = "skills";
+pub const ENGINES_KEYSPACE: &str = "engines";
 
 /// Page size for storage scans (entries per scan call).
 pub const SCAN_PAGE_LIMIT: usize = 256;
+
+/// llama.cpp releases API (binary builds live on rolling `b<N>` tags).
+pub const LLAMACPP_RELEASES_API: &str =
+    "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10";
+
+/// llama.cpp release asset suffix for macOS Apple Silicon prebuilt builds.
+pub const LLAMACPP_MACOS_ASSET_SUFFIX: &str = "-bin-macos-arm64.tar.gz";
+
+/// Cache lifetime for the release-check answer (seconds).
+pub const RELEASE_CHECK_TTL_SECS: u64 = 300;
+
+/// Timeout for the post-install `--version` smoke run (seconds).
+pub const SMOKE_RUN_TIMEOUT_SECS: u64 = 30;
 
 #[cfg(test)]
 mod tests {
