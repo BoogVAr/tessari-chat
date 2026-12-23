@@ -39,6 +39,8 @@ pub struct ModelSettingsRecord {
     pub moe_cache_mib: u32,
     /// Keep MoE expert tensors in the CPU buffer; W-X4 tiering.
     pub experts_in_ram: bool,
+    /// Strata drafter encoding: `mtp` | `dflash2`.
+    pub drafting: String,
 }
 
 /// Model-settings domain operations.
@@ -78,6 +80,7 @@ impl ModelSettingsService {
             ssd_spill: record.ssd_spill,
             moe_cache_mib: record.moe_cache_mib,
             experts_in_ram: record.experts_in_ram,
+            drafting: record.drafting.clone(),
             updated_at_millis: now_millis(),
         };
         self.repository.save(&entity).await
@@ -118,6 +121,7 @@ impl ModelSettingsService {
             ssd_spill: entity.ssd_spill,
             moe_cache_mib: entity.moe_cache_mib,
             experts_in_ram: entity.experts_in_ram,
+            drafting: entity.drafting,
         }
     }
 }
@@ -155,6 +159,7 @@ mod tests {
             ssd_spill: false,
             moe_cache_mib: 2048,
             experts_in_ram: true,
+            drafting: "dflash2".to_string(),
         }
     }
 

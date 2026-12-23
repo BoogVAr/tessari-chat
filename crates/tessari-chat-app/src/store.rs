@@ -429,6 +429,11 @@ fn record_from_settings(
         ssd_spill: settings.ssd_spill,
         moe_cache_mib: settings.moe_cache_mib,
         experts_in_ram: settings.experts_in_ram,
+        drafting: if settings.dflash2 {
+            "dflash2".to_string()
+        } else {
+            "mtp".to_string()
+        },
     }
 }
 
@@ -472,6 +477,7 @@ fn settings_from_record(
         ssd_spill: record.ssd_spill,
         moe_cache_mib: record.moe_cache_mib,
         experts_in_ram: record.experts_in_ram,
+        dflash2: record.drafting == "dflash2",
     })
 }
 
@@ -1071,6 +1077,11 @@ impl ChatStore for StorageStore {
                     // with the chosen tokens-per-verify-window.
                     let options = tessari_chat_infrastructure::engines::StrataOptions {
                         kv: Some(accelerators.kv_cache.as_strata_kv().to_string()),
+                        drafting: if accelerators.dflash2 {
+                            tessari_chat_infrastructure::engines::StrataDrafting::Dflash2
+                        } else {
+                            tessari_chat_infrastructure::engines::StrataDrafting::Mtp
+                        },
                         draft_tokens: accelerators.drafter.map(|drafter| drafter.draft_tokens),
                     };
                     let engine = tessari_chat_infrastructure::engines::StrataEngine::new(

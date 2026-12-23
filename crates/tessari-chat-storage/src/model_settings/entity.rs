@@ -36,6 +36,8 @@ pub(crate) struct ModelSettingsEntity {
     pub moe_cache_mib: u32,
     /// Keep MoE expert tensors in the CPU buffer (--override-tensor); W-X4.
     pub experts_in_ram: bool,
+    /// Strata drafter encoding: `mtp` | `dflash2`.
+    pub drafting: String,
     /// Last update time (unix millis).
     pub updated_at_millis: i64,
 }
@@ -57,6 +59,7 @@ impl Default for ModelSettingsEntity {
             ssd_spill: true,
             moe_cache_mib: 0,
             experts_in_ram: false,
+            drafting: "mtp".to_string(),
             updated_at_millis: 0,
         }
     }

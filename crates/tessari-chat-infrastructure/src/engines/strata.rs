@@ -28,9 +28,21 @@ pub struct StrataOptions {
     /// Conversation memory format for `--kv` (Strata names: int8, q4_0, k8v4,
     /// fp16).
     pub kv: Option<String>,
-    /// MTP draft tokens per verify window for `--draft-tokens` (1..=7);
-    /// selects `--drafting mtp`.
+    /// Which drafter `--drafting` selects when drafting is on.
+    pub drafting: StrataDrafting,
+    /// Draft tokens per verify window for `--draft-tokens` (MTP 1..=7,
+    /// DFlash2 accepts the same small window); None disables drafting.
     pub draft_tokens: Option<u8>,
+}
+
+/// Strata drafter kinds (`strata launch --help`, verified 0.2.40).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StrataDrafting {
+    /// The model's MTP sidecar guesses several tokens per step.
+    #[default]
+    Mtp,
+    /// DFlash2 block-diffusion drafter (downloaded once per model).
+    Dflash2,
 }
 
 impl StrataOptions {
@@ -163,7 +175,13 @@ impl StrataEngine {
         }
         if let Some(tokens) = self.options.draft_tokens {
             args.push("--drafting".to_string());
-            args.push("mtp".to_string());
+            args.push(
+                match self.options.drafting {
+                    StrataDrafting::Mtp => "mtp",
+                    StrataDrafting::Dflash2 => "dflash2",
+                }
+                .to_string(),
+            );
             args.push("--draft-tokens".to_string());
             args.push(tokens.to_string());
         }
@@ -299,6 +317,7 @@ mod tests {
                 8192,
                 StrataOptions {
                     kv: Some("q4_0".to_string()),
+                    drafting: StrataDrafting::Mtp,
                     draft_tokens: Some(tokens),
                 },
             );
@@ -315,6 +334,7 @@ mod tests {
             8192,
             StrataOptions {
                 kv: Some(" ".to_string()),
+                drafting: StrataDrafting::Mtp,
                 draft_tokens: None,
             },
         );
@@ -334,6 +354,7 @@ mod tests {
             32768,
             StrataOptions {
                 kv: Some("q4_0".to_string()),
+                drafting: StrataDrafting::Dflash2,
                 draft_tokens: Some(4),
             },
         )
@@ -343,7 +364,7 @@ mod tests {
         assert!(joined.contains("--model-path /models/pack.strata"));
         assert!(joined.contains("--context 32768"));
         assert!(joined.contains("--kv q4_0"));
-        assert!(joined.contains("--drafting mtp --draft-tokens 4"));
+        assert!(joined.contains("--drafting dflash2 --draft-tokens 4"));
         assert!(joined.contains("--no-api-key"));
 
         let plain = StrataEngine::new(

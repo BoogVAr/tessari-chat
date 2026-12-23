@@ -69,6 +69,9 @@ pub struct Accelerators {
     pub moe_cache_mib: u32,
     /// Keep MoE expert tensors in the CPU buffer (`--override-tensor`).
     pub experts_in_ram: bool,
+    /// Strata drafter kind: DFlash2 block-diffusion instead of MTP
+    /// (Strata loads only; llama.cpp ignores it).
+    pub dflash2: bool,
 }
 
 impl Default for Accelerators {
@@ -83,6 +86,7 @@ impl Default for Accelerators {
             ssd_spill: true,
             moe_cache_mib: 0,
             experts_in_ram: false,
+            dflash2: false,
         }
     }
 }
@@ -105,6 +109,7 @@ impl Accelerators {
             ssd_spill: this.ssd_spill,
             moe_cache_mib: this.moe_cache_mib,
             experts_in_ram: this.experts_in_ram,
+            dflash2: this.dflash2,
         }
     }
 }
@@ -131,6 +136,7 @@ impl RootView {
                 this.ssd_spill = settings.ssd_spill;
                 this.moe_cache_mib = settings.moe_cache_mib;
                 this.experts_in_ram = settings.experts_in_ram;
+                this.dflash2 = settings.dflash2;
                 cx.notify();
             });
         })
@@ -153,6 +159,7 @@ impl RootView {
             ssd_spill: self.ssd_spill,
             moe_cache_mib: self.moe_cache_mib,
             experts_in_ram: self.experts_in_ram,
+            dflash2: self.dflash2,
         };
         let store = self.store.clone();
         let save_path = path.clone();
@@ -604,6 +611,15 @@ pub(super) fn active_model_panel(
                 theme,
                 cx,
                 |this| this.draft_max_tokens = 8,
+            ))
+            .child(accelerator_chip(
+                this,
+                "draft-dflash2",
+                "DFlash2",
+                this.dflash2,
+                theme,
+                cx,
+                |this| this.dflash2 = !this.dflash2,
             ));
     }
     let mut draft_row = div()

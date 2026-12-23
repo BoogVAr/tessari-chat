@@ -329,6 +329,8 @@ pub struct ModelLoadSettings {
     pub moe_cache_mib: u32,
     /// Keep MoE expert tensors in the CPU buffer (W-X4 tiering).
     pub experts_in_ram: bool,
+    /// Strata drafter: DFlash2 block-diffusion instead of MTP.
+    pub dflash2: bool,
 }
 
 /// One installed inference engine from the registry.
