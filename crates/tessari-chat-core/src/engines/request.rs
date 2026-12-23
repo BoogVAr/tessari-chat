@@ -16,11 +16,15 @@ pub struct ToolSpec {
 }
 
 /// Reasoning effort levels understood by OpenAI-compatible reasoning
-/// endpoints (and Strata's server, which maps `high` to `xhigh`).
+/// endpoints. Chat templates validate against their own subset and reject
+/// the rest (LM Studio: `supported levels: low, medium, xhigh`), so the
+/// client must learn the set per model rather than assume it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReasoningEffort {
     /// Fewer reasoning resources.
     Low,
+    /// Between Low and High (not every template offers it).
+    Medium,
     /// Full reasoning.
     High,
     /// Above High.
@@ -32,8 +36,20 @@ impl ReasoningEffort {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Low => "low",
+            Self::Medium => "medium",
             Self::High => "high",
             Self::XHigh => "xhigh",
+        }
+    }
+
+    /// Parses the wire value (learning from a server's supported-levels list).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "xhigh" => Some(Self::XHigh),
+            _ => None,
         }
     }
 }
@@ -126,7 +142,12 @@ mod tests {
         let request = request.with_effort(Some(ReasoningEffort::XHigh));
         assert_eq!(request.effort, Some(ReasoningEffort::XHigh));
         assert_eq!(ReasoningEffort::Low.as_str(), "low");
+        assert_eq!(ReasoningEffort::Medium.as_str(), "medium");
         assert_eq!(ReasoningEffort::High.as_str(), "high");
         assert_eq!(ReasoningEffort::XHigh.as_str(), "xhigh");
+        for value in ["low", "medium", "high", "xhigh"] {
+            assert_eq!(ReasoningEffort::parse(value).unwrap().as_str(), value);
+        }
+        assert_eq!(ReasoningEffort::parse("max"), None);
     }
 }

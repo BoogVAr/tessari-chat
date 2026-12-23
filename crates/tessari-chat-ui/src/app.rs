@@ -102,6 +102,9 @@ pub struct AppState {
     pub draft: String,
     /// Composer effort selector (strata tools row).
     pub effort: ComposerEffort,
+    /// Reasoning levels the loaded model's chat template supports, learned
+    /// from the server's rejection (None = not learned yet, offer all).
+    pub supported_efforts: Option<Vec<String>>,
     /// Composer mode selector (strata tools row).
     pub mode: ComposerMode,
     /// Which composer selector menu is open.
@@ -198,6 +201,8 @@ pub enum ComposerEffort {
     Off,
     /// Fewer reasoning resources.
     Low,
+    /// Between Low and High (offered only when the model supports it).
+    Medium,
     /// Maximum effort.
     #[default]
     High,
@@ -206,11 +211,12 @@ pub enum ComposerEffort {
 }
 
 impl ComposerEffort {
-    /// Cycles Off → Low → High → X-High → Off.
+    /// Cycles Off → Low → Medium → High → X-High → Off.
     pub fn next(self) -> Self {
         match self {
             Self::Off => Self::Low,
-            Self::Low => Self::High,
+            Self::Low => Self::Medium,
+            Self::Medium => Self::High,
             Self::High => Self::XHigh,
             Self::XHigh => Self::Off,
         }
@@ -221,8 +227,21 @@ impl ComposerEffort {
         match self {
             Self::Off => "Off",
             Self::Low => "Low",
+            Self::Medium => "Medium",
             Self::High => "High",
             Self::XHigh => "X-High",
+        }
+    }
+
+    /// Wire value used by engines and by the supported-levels lists servers
+    /// report in rejections.
+    pub fn wire_value(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::XHigh => "xhigh",
         }
     }
 }
@@ -435,6 +454,8 @@ pub enum Message {
     ToggleComposerMenu(ComposerMenu),
     /// Sets the composer effort.
     SetEffort(ComposerEffort),
+    /// The model's chat template named its supported reasoning levels.
+    SupportedEfforts(Vec<String>),
     /// Sets the composer mode.
     SetMode(ComposerMode),
     /// User message shown immediately after sending (cleared when stored).
@@ -622,6 +643,15 @@ impl AppState {
                 self.effort = effort;
                 self.composer_menu = None;
             }
+            Message::SupportedEfforts(levels) => {
+                // Learned from the engine's rejection: offer exactly these.
+                self.supported_efforts = Some(levels);
+                if let Some(levels) = &self.supported_efforts {
+                    if !levels.contains(&self.effort.wire_value().to_string()) {
+                        self.effort = ComposerEffort::Off;
+                    }
+                }
+            }
             Message::SetMode(mode) => {
                 self.mode = mode;
                 self.composer_menu = None;
@@ -649,6 +679,8 @@ impl AppState {
                         .map(|stem| stem.to_string_lossy().into_owned())
                         .unwrap_or(path),
                 );
+                // A different model may accept different reasoning levels.
+                self.supported_efforts = None;
             }
             Message::ModelLoadFinished(label) => {
                 self.loading_model = None;

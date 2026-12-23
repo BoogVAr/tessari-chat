@@ -211,6 +211,9 @@ pub enum StreamEvent {
         /// Arguments as a JSON object string.
         arguments: String,
     },
+    /// The model's chat template rejected a reasoning effort and named the
+    /// levels it supports; the UI offers exactly these from now on.
+    SupportedEfforts(Vec<String>),
     /// The model published the live task checklist.
     TodoList(Vec<crate::app::TaskItem>),
     /// Conversation state after persistence.
@@ -1019,6 +1022,9 @@ impl RootView {
                         },
                         Ok(StreamEvent::Chat(chat)) => Message::ChatUpserted(chat),
                         Ok(StreamEvent::ToolCall { name }) => Message::ReplyTool { name },
+                        Ok(StreamEvent::SupportedEfforts(levels)) => {
+                            Message::SupportedEfforts(levels)
+                        }
                         Err(error) => Message::Error(error),
                     };
                     let done = matches!(message, Message::ReplyFinished);
@@ -1514,12 +1520,25 @@ fn effort_menu(
     cx: &mut Context<RootView>,
 ) -> gpui::AnyElement {
     let t = theme.colors;
-    const EFFORTS: [(&str, crate::app::ComposerEffort); 4] = [
+    const EFFORTS: [(&str, crate::app::ComposerEffort); 5] = [
         ("Off", crate::app::ComposerEffort::Off),
         ("Low", crate::app::ComposerEffort::Low),
+        ("Medium", crate::app::ComposerEffort::Medium),
         ("High", crate::app::ComposerEffort::High),
         ("X-High", crate::app::ComposerEffort::XHigh),
     ];
+    // Once the engine taught us its supported levels, offer exactly those
+    // (plus Off, which never leaves the client).
+    let efforts: Vec<(&str, crate::app::ComposerEffort)> =
+        EFFORTS
+            .into_iter()
+            .filter(|(_, effort)| {
+                effort.wire_value() == "off"
+                    || this.state.supported_efforts.as_ref().is_none_or(|levels| {
+                        levels.iter().any(|level| level == effort.wire_value())
+                    })
+            })
+            .collect();
     const CONTEXT_PRESETS: [u32; 8] = [16, 32, 64, 128, 256, 384, 512, 1024];
     let model_label = this
         .state
@@ -1567,7 +1586,7 @@ fn effort_menu(
                 .text_color(t.text_secondary)
                 .child("REASONING EFFORT"),
         )
-        .children(EFFORTS.into_iter().map(|(label, effort)| {
+        .children(efforts.into_iter().map(|(label, effort)| {
             let selected = this.state.effort == effort;
             let check = selected.then(|| {
                 div()

@@ -67,6 +67,81 @@ fn route_load(path: &std::path::Path) -> Result<LoadRoute, String> {
     ))
 }
 
+/// Parses the supported-levels list out of a reasoning_effort rejection, when
+/// the server names one (LM Studio/llama.cpp: `supported levels: low, medium,
+/// xhigh`). Returns None for any other error.
+fn parse_supported_efforts(error: &str) -> Option<Vec<String>> {
+    let marker = error.find("supported levels:")?;
+    // The list ends at the first JSON/string boundary after it.
+    let tail = &error[marker + "supported levels:".len()..];
+    let end = tail
+        .find(|ch: char| ch == '"' || ch == '}' || ch == '\n' || ch == '\r')
+        .unwrap_or(tail.len());
+    let levels = tail[..end]
+        .split(',')
+        .map(str::trim)
+        .map(|level| level.trim_matches(|ch: char| ch == '\''))
+        .filter(|level| !level.is_empty())
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    if levels.is_empty() {
+        None
+    } else {
+        Some(levels)
+    }
+}
+
+/// Streams one agent round, forwarding events live. Returns the round's text,
+/// tool calls and accumulated usage, or the engine's error string.
+async fn stream_round(
+    engine: &Arc<dyn Engine>,
+    request: ChatRequest,
+    send: &(dyn Fn(std::result::Result<StreamEvent, String>) + Sync),
+    cancel: &std::sync::atomic::AtomicBool,
+) -> std::result::Result<(String, Vec<(String, String)>, u64, u64), String> {
+    let mut text = String::new();
+    let mut tool_calls: Vec<(String, String)> = Vec::new();
+    let mut prompt_tokens: u64 = 0;
+    let mut completion_tokens: u64 = 0;
+    let mut stream = engine.stream_chat(request);
+    while let Some(event) = stream.next().await {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            // Stop pressed: dropping the engine stream cancels the request;
+            // the partial text is persisted by the caller.
+            break;
+        }
+        match event {
+            Ok(EngineEvent::Token { delta }) => {
+                text.push_str(&delta);
+                send(Ok(StreamEvent::Token(delta)));
+            }
+            Ok(EngineEvent::Reasoning { delta }) => {
+                send(Ok(StreamEvent::Reasoning(delta)));
+            }
+            Ok(EngineEvent::ToolCall {
+                name, arguments, ..
+            }) => {
+                send(Ok(StreamEvent::ToolCall { name: name.clone() }));
+                tool_calls.push((name, arguments));
+            }
+            Ok(EngineEvent::Usage {
+                prompt_tokens: round_prompt,
+                completion_tokens: round_completion,
+            }) => {
+                prompt_tokens = prompt_tokens.saturating_add(round_prompt);
+                completion_tokens = completion_tokens.saturating_add(round_completion);
+                send(Ok(StreamEvent::Usage {
+                    prompt_tokens: round_prompt,
+                    completion_tokens: round_completion,
+                }));
+            }
+            Ok(EngineEvent::Done) => break,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok((text, tool_calls, prompt_tokens, completion_tokens))
+}
+
 /// Highest-tag llama-server installed in our engines registry
 /// (`<engines_root>/llama.cpp/<tag>/bin/llama-server`), if any.
 fn registry_llama_server(engines_root: &std::path::Path) -> Option<PathBuf> {
@@ -1118,80 +1193,73 @@ impl ChatStore for StorageStore {
                         history.push(message);
                     }
                 }
-                let request =
-                    match ChatRequest::new(chat_id, engine_id.clone(), history, model.clone())
+                let history_snapshot = history.clone();
+                let build_request =
+                    |effort: Option<tessari_chat_core::engines::ReasoningEffort>| {
+                        ChatRequest::new(
+                            chat_id,
+                            engine_id.clone(),
+                            history_snapshot.clone(),
+                            model.clone(),
+                        )
                         .map(|request| {
                             request.with_tools(tessari_chat_infrastructure::tools::tool_specs())
                         })
-                        .map(|request| {
-                            // Composer effort → reasoning parameter. Off keeps
-                            // the server default (no field sent).
-                            let effort = match effort {
-                                tessari_chat_ui::ComposerEffort::Off => None,
-                                tessari_chat_ui::ComposerEffort::Low => {
-                                    Some(tessari_chat_core::engines::ReasoningEffort::Low)
-                                }
-                                tessari_chat_ui::ComposerEffort::High => {
-                                    Some(tessari_chat_core::engines::ReasoningEffort::High)
-                                }
-                                tessari_chat_ui::ComposerEffort::XHigh => {
-                                    Some(tessari_chat_core::engines::ReasoningEffort::XHigh)
-                                }
-                            };
-                            request.with_effort(effort)
-                        })
+                        .map(|request| request.with_effort(effort))
                         .map_err(|error| error.to_string())
-                    {
-                        Ok(request) => request,
+                    };
+                let map_effort = |effort: tessari_chat_ui::ComposerEffort| {
+                    // Off keeps the server default (no field sent).
+                    match effort {
+                        tessari_chat_ui::ComposerEffort::Off => None,
+                        tessari_chat_ui::ComposerEffort::Low => {
+                            Some(tessari_chat_core::engines::ReasoningEffort::Low)
+                        }
+                        tessari_chat_ui::ComposerEffort::Medium => {
+                            Some(tessari_chat_core::engines::ReasoningEffort::Medium)
+                        }
+                        tessari_chat_ui::ComposerEffort::High => {
+                            Some(tessari_chat_core::engines::ReasoningEffort::High)
+                        }
+                        tessari_chat_ui::ComposerEffort::XHigh => {
+                            Some(tessari_chat_core::engines::ReasoningEffort::XHigh)
+                        }
+                    }
+                };
+                let mut request = match build_request(map_effort(effort)) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        send(Err(error));
+                        return;
+                    }
+                };
+                // One retry: when the model's chat template rejects the chosen
+                // reasoning effort, learn the supported set (surfaced to the
+                // UI) and re-run the round without the field.
+                let mut attempt_with_effort = true;
+                let (text, tool_calls, round_prompt_tokens, round_completion_tokens) = loop {
+                    match stream_round(&engine, request, &send, &cancel).await {
+                        Ok(outcome) => break outcome,
                         Err(error) => {
+                            if attempt_with_effort {
+                                if let Some(levels) = parse_supported_efforts(&error) {
+                                    attempt_with_effort = false;
+                                    send(Ok(StreamEvent::SupportedEfforts(levels)));
+                                    request = match build_request(None) {
+                                        Ok(request) => request,
+                                        Err(error) => {
+                                            send(Err(error));
+                                            return;
+                                        }
+                                    };
+                                    continue;
+                                }
+                            }
                             send(Err(error));
                             return;
                         }
-                    };
-                let mut text = String::new();
-                let mut tool_calls: Vec<(String, String)> = Vec::new();
-                let mut round_prompt_tokens: u64 = 0;
-                let mut round_completion_tokens: u64 = 0;
-                let mut stream = engine.stream_chat(request);
-                while let Some(event) = stream.next().await {
-                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                        // Stop pressed: dropping the engine stream cancels the
-                        // request; the partial text is persisted below.
-                        break;
                     }
-                    match event {
-                        Ok(EngineEvent::Token { delta }) => {
-                            text.push_str(&delta);
-                            send(Ok(StreamEvent::Token(delta)));
-                        }
-                        Ok(EngineEvent::Reasoning { delta }) => {
-                            send(Ok(StreamEvent::Reasoning(delta)));
-                        }
-                        Ok(EngineEvent::ToolCall {
-                            name, arguments, ..
-                        }) => {
-                            send(Ok(StreamEvent::ToolCall { name: name.clone() }));
-                            tool_calls.push((name, arguments));
-                        }
-                        Ok(EngineEvent::Usage {
-                            prompt_tokens,
-                            completion_tokens,
-                        }) => {
-                            round_prompt_tokens = round_prompt_tokens.saturating_add(prompt_tokens);
-                            round_completion_tokens =
-                                round_completion_tokens.saturating_add(completion_tokens);
-                            send(Ok(StreamEvent::Usage {
-                                prompt_tokens,
-                                completion_tokens,
-                            }));
-                        }
-                        Ok(EngineEvent::Done) => break,
-                        Err(error) => {
-                            send(Err(error.to_string()));
-                            return;
-                        }
-                    }
-                }
+                };
                 final_text.push_str(&text);
                 if tool_calls.is_empty() {
                     if !text.trim().is_empty() {
@@ -1437,7 +1505,24 @@ mod todo_tests {
 
 #[cfg(test)]
 mod load_routing_tests {
-    use super::{registry_llama_server, route_load, LoadRoute};
+    use super::{parse_supported_efforts, registry_llama_server, route_load, LoadRoute};
+
+    #[test]
+    fn parses_supported_effort_levels_from_rejection() {
+        // LM Studio/llama.cpp shape, seen in the wild 2026-12-23.
+        let error = r#"400 Bad Request: {"error":{"code":400,"message":"reasoning_effort \"high\" is not supported by the chat template, supported levels: low, medium, xhigh","type":"invalid_request_error"}}"#;
+        assert_eq!(
+            parse_supported_efforts(error),
+            Some(vec![
+                "low".to_string(),
+                "medium".to_string(),
+                "xhigh".to_string()
+            ])
+        );
+        // Any other error must not parse.
+        assert_eq!(parse_supported_efforts("500 boom"), None);
+        assert_eq!(parse_supported_efforts("supported levels:"), None);
+    }
 
     #[test]
     fn routes_gguf_to_llamacpp() {
