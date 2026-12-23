@@ -93,8 +93,9 @@ pub trait ChatStore: Send + Sync {
 
     /// Lists the installed-engines registry.
     async fn load_engines(&self) -> std::result::Result<Vec<crate::app::EngineItem>, String>;
-    /// Checks the llama.cpp releases API for the newest installable build.
-    async fn check_engine_updates(&self) -> std::result::Result<Option<String>, String>;
+    /// The newest installable llama.cpp builds (tag, size in MB), newest
+    /// first — the visible tags the user installs pinned versions from.
+    async fn list_engine_releases(&self) -> std::result::Result<Vec<(String, u64)>, String>;
     /// Installs (or updates to) the given build tag (empty = newest) and
     /// returns the refreshed registry.
     async fn install_engine(
@@ -408,13 +409,17 @@ impl RootView {
         .detach();
     }
 
-    /// Runs the engine update check and stores the newest build tag.
+    /// Runs the engine update check and stores the newest build tag plus
+    /// the visible tag list the user installs from (versions stay pinned).
     pub(crate) fn check_engine_updates(&mut self, cx: &mut Context<Self>) {
         self.dispatch(Message::EngineBusy(true), cx);
         let store = self.store.clone();
         cx.spawn(async move |this, cx| {
-            let message = match store.check_engine_updates().await {
-                Ok(tag) => Message::EngineLatestChecked(tag),
+            let message = match store.list_engine_releases().await {
+                Ok(releases) => Message::EngineLatestChecked {
+                    latest: releases.first().map(|(tag, _)| tag.clone()),
+                    releases,
+                },
                 Err(error) => Message::Error(error),
             };
             let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));

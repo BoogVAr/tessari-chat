@@ -669,11 +669,16 @@ impl ChatStore for StorageStore {
             .map(|rows| rows.into_iter().map(to_engine_item).collect())
     }
 
-    async fn check_engine_updates(&self) -> std::result::Result<Option<String>, String> {
+    async fn list_engine_releases(&self) -> std::result::Result<Vec<(String, u64)>, String> {
         bridge(async move {
-            tessari_chat_infrastructure::engines::latest_release()
+            tessari_chat_infrastructure::engines::list_releases(5)
                 .await
-                .map(|release| release.map(|release| release.tag))
+                .map(|releases| {
+                    releases
+                        .into_iter()
+                        .map(|release| (release.tag, release.asset_size / 1_048_576))
+                        .collect()
+                })
                 .map_err(|error| error.to_string())
         })
         .await

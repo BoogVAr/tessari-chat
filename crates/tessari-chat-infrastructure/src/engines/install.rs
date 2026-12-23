@@ -61,7 +61,7 @@ pub struct LlamaCppRelease {
 }
 
 /// One release as returned by the GitHub releases API (only the fields used).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct ReleaseInfo {
     /// Release tag.
     pub tag_name: String,
@@ -70,7 +70,7 @@ pub struct ReleaseInfo {
 }
 
 /// One release asset.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct ReleaseAsset {
     /// Asset file name.
     pub name: String,
@@ -111,27 +111,27 @@ pub fn pick_release(releases: &[ReleaseInfo]) -> Option<LlamaCppRelease> {
     None
 }
 
-struct CachedRelease {
+struct CachedReleases {
     checked_at: Instant,
-    release: Option<LlamaCppRelease>,
+    releases: Vec<ReleaseInfo>,
 }
 
-fn release_cache() -> &'static Mutex<Option<CachedRelease>> {
-    static CACHE: Mutex<Option<CachedRelease>> = Mutex::new(None);
+fn releases_cache() -> &'static Mutex<Option<CachedReleases>> {
+    static CACHE: Mutex<Option<CachedReleases>> = Mutex::new(None);
     &CACHE
 }
 
-/// Answers which llama.cpp build is the newest installable one, cached for
-/// [`RELEASE_CHECK_TTL_SECS`] so the UI's "Check for updates" does not hammer
-/// the (rate-limited, unauthenticated) releases API.
-pub async fn latest_release() -> Result<Option<LlamaCppRelease>> {
-    if let Some(cached) = release_cache()
+/// Fetches the releases list (cached for [`RELEASE_CHECK_TTL_SECS`] so the
+/// UI's "Check for updates" does not hammer the rate-limited, unauthenticated
+/// releases API).
+async fn fetch_releases() -> Result<Vec<ReleaseInfo>> {
+    if let Some(cached) = releases_cache()
         .lock()
         .expect("release cache poisoned")
         .as_ref()
     {
         if cached.checked_at.elapsed() < Duration::from_secs(RELEASE_CHECK_TTL_SECS) {
-            return Ok(cached.release.clone());
+            return Ok(cached.releases.clone());
         }
     }
     let response = reqwest::Client::new()
@@ -149,12 +149,48 @@ pub async fn latest_release() -> Result<Option<LlamaCppRelease>> {
         .json()
         .await
         .map_err(|error| Error::Http(format!("release list decode: {error}")))?;
-    let release = pick_release(&releases);
-    *release_cache().lock().expect("release cache poisoned") = Some(CachedRelease {
+    *releases_cache().lock().expect("release cache poisoned") = Some(CachedReleases {
         checked_at: Instant::now(),
-        release: release.clone(),
+        releases: releases.clone(),
     });
-    Ok(release)
+    Ok(releases)
+}
+
+/// Answers which llama.cpp build is the newest installable one.
+pub async fn latest_release() -> Result<Option<LlamaCppRelease>> {
+    Ok(pick_release(&fetch_releases().await?))
+}
+
+/// The newest `limit` installable releases on this platform, newest first —
+/// the visible tag list the user picks a pinned version from.
+pub async fn list_releases(limit: usize) -> Result<Vec<LlamaCppRelease>> {
+    let suffix = asset_suffix()
+        .ok_or_else(|| Error::Io("no prebuilt llama.cpp build for this platform".to_string()))?;
+    let releases = fetch_releases().await?;
+    let mut out = Vec::new();
+    for release in &releases {
+        if out.len() >= limit {
+            break;
+        }
+        let has_asset = release
+            .assets
+            .iter()
+            .any(|asset| asset.name == format!("llama-{}{}", release.tag_name, suffix));
+        if has_asset {
+            let asset = release
+                .assets
+                .iter()
+                .find(|asset| asset.name == format!("llama-{}{}", release.tag_name, suffix))
+                .expect("asset presence checked");
+            out.push(LlamaCppRelease {
+                tag: release.tag_name.clone(),
+                asset_url: asset.browser_download_url.clone(),
+                asset_size: asset.size,
+                asset_suffix: suffix.to_string(),
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// Installs a release into `<engines_root>/llama.cpp/<tag>/`: downloads the

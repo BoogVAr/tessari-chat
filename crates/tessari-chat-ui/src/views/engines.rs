@@ -50,6 +50,7 @@ pub(super) fn engines_panel(
             theme,
         ))
         .child(engine_card(this, theme, cx))
+        .child(build_tag_list(this, theme, cx))
         .child(model_section_label("Remote", remotes.len(), theme))
         .child(
             h_flex()
@@ -132,6 +133,66 @@ pub(super) fn engines_panel(
                     )),
                 )
         }))
+}
+
+/// The visible build tags after a check: each row is a pinned version the
+/// user can install exactly (no rolling "latest").
+fn build_tag_list(
+    this: &RootView,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let t = theme.colors;
+    let busy = this.state.engine_busy;
+    let installed_tag = this
+        .state
+        .engines
+        .iter()
+        .find(|engine| engine.id == LLAMACPP_ID)
+        .map(|engine| engine.version.clone());
+    v_flex().w_full().gap(px(theme.space_2)).children(
+        this.state
+            .engine_releases
+            .iter()
+            .take(5)
+            .map(|(tag, size_mb)| {
+                let is_installed = installed_tag.as_deref() == Some(tag.as_str());
+                let install_tag = tag.clone();
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(theme.space_2))
+                    .rounded(px(theme.radius_interactive))
+                    .border_1()
+                    .border_color(t.border)
+                    .px_3()
+                    .py_2()
+                    .bg(t.surface_raised)
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_sm()
+                            .text_color(t.text_primary)
+                            .child(format!("{tag} · {size_mb} MB")),
+                    )
+                    .child(
+                        Button::new(gpui::SharedString::from(format!("build-install-{tag}")))
+                            .primary()
+                            .child(super::icon_lead(
+                                "\u{2b07}",
+                                if is_installed {
+                                    "Reinstall"
+                                } else {
+                                    "Install this version"
+                                },
+                            ))
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _event, _window, cx| {
+                                super::RootView::install_engine(this, install_tag.clone(), cx);
+                            })),
+                    )
+            }),
+    )
 }
 
 /// The known engine row: status, install path and the actions.

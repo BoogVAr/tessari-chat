@@ -121,6 +121,8 @@ pub struct AppState {
     pub engines: Vec<EngineItem>,
     /// Newest installable llama.cpp build (from the last update check).
     pub engine_latest: Option<String>,
+    /// Visible installable build tags (newest first) from the last check.
+    pub engine_releases: Vec<(String, u64)>,
     /// An engine install/update/remove/check is running.
     pub engine_busy: bool,
     /// Sidebar search filter (ephemeral).
@@ -534,7 +536,14 @@ pub enum Message {
     /// The installed-engines registry changed (load/install/remove).
     EnginesLoaded(Vec<EngineItem>),
     /// The update check answered with the newest installable build tag.
-    EngineLatestChecked(Option<String>),
+    /// The engine check finished: newest tag plus the visible tag list the
+    /// user installs pinned versions from (tag, size in MB).
+    EngineLatestChecked {
+        /// Newest installable tag, if any.
+        latest: Option<String>,
+        /// Newest installable tags with sizes, newest first.
+        releases: Vec<(String, u64)>,
+    },
     /// An engine action started or finished (buttons follow this).
     EngineBusy(bool),
     /// Toggles the downloads queue window.
@@ -821,8 +830,9 @@ impl AppState {
                 self.engines = engines;
                 self.engine_busy = false;
             }
-            Message::EngineLatestChecked(tag) => {
-                self.engine_latest = tag;
+            Message::EngineLatestChecked { latest, releases } => {
+                self.engine_latest = latest;
+                self.engine_releases = releases;
                 self.engine_busy = false;
             }
             Message::EngineBusy(busy) => self.engine_busy = busy,
