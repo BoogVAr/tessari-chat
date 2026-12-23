@@ -68,7 +68,9 @@ pub struct StrataEngine {
 }
 
 /// Resolves the Strata control CLI: `TESSARI_CHAT_STRATA` first, then the
-/// desktop app's bundled CLI, then `strata` on `PATH`.
+/// desktop app's bundled CLI (macOS), then the Terminal's install location
+/// (`~/.local/bin/strata` per the Strata installer docs), then `strata` on
+/// `PATH`.
 pub fn resolve_strata() -> Option<PathBuf> {
     if let Ok(custom) = std::env::var("TESSARI_CHAT_STRATA") {
         let path = PathBuf::from(custom);
@@ -80,11 +82,26 @@ pub fn resolve_strata() -> Option<PathBuf> {
     if bundled.is_file() {
         return Some(bundled);
     }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let terminal = home.join(".local/bin/strata");
+        if terminal.is_file() {
+            return Some(terminal);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let windows = home.join("AppData/Local/Programs/Strata/strata.exe");
+            if windows.is_file() {
+                return Some(windows);
+            }
+        }
+    }
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join("strata");
-        if candidate.is_file() {
-            return Some(candidate);
+        for name in ["strata", "strata.exe"] {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
     None

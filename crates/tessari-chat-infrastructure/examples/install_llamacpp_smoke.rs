@@ -4,13 +4,11 @@
 //!
 //! Run: cargo run -p tessari-chat-infrastructure --example install_llamacpp_smoke
 
-use tessari_chat_infrastructure::engines::{
-    install_llamacpp, latest_macos_release, remove_install,
-};
+use tessari_chat_infrastructure::engines::{install_llamacpp, latest_release, remove_install};
 
 #[tokio::main]
 async fn main() {
-    let release = match latest_macos_release().await {
+    let release = match latest_release().await {
         Ok(Some(release)) => release,
         Ok(None) => {
             eprintln!("no macOS build found in the recent llama.cpp releases");

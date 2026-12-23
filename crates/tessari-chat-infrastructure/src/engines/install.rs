@@ -2,9 +2,12 @@
 //! Gatekeeper handling and the post-install smoke run.
 //!
 //! Distribution facts (research/2026-12-23-llamacpp-distribution.md): binary
-//! builds ride rolling `b<N>` tags; the macOS asset is
-//! `llama-<tag>-bin-macos-arm64.tar.gz` with binaries under `build/bin/`.
-//! "Newest release" must be chosen by scanning assets, never by tag name.
+//! builds ride rolling `b<N>` tags; per-platform assets are
+//! `llama-<tag>-bin-macos-arm64.tar.gz`, `llama-<tag>-bin-ubuntu-x64.tar.gz`
+//! and `llama-<tag>-bin-win-cpu-x64.zip`, binaries under `build/bin/` (or a
+//! flat root). "Newest release" must be chosen by scanning assets, never by
+//! tag name. Installs are pinned to the exact tag — versions stay visible
+//! and stable.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -18,15 +21,43 @@ use tessari_chat_constants::{
 
 use crate::{Error, Result};
 
+/// The llama-server binary name on this platform.
+pub fn server_binary_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    }
+}
+
+/// Asset suffix of this platform's prebuilt archive; None where llama.cpp
+/// ships no prebuilt (then the installer answers "not available on this OS").
+fn asset_suffix() -> Option<&'static str> {
+    match () {
+        _ if cfg!(all(target_os = "macos", target_arch = "aarch64")) => {
+            Some(LLAMACPP_MACOS_ASSET_SUFFIX)
+        }
+        _ if cfg!(all(target_os = "linux", target_arch = "x86_64")) => {
+            Some("-bin-ubuntu-x64.tar.gz")
+        }
+        _ if cfg!(all(target_os = "windows", target_arch = "x86_64")) => {
+            Some("-bin-win-cpu-x64.zip")
+        }
+        _ => None,
+    }
+}
+
 /// A llama.cpp release build installable on this machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LlamaCppRelease {
     /// Release tag (`b<N>` on the binary build line).
     pub tag: String,
-    /// Direct download URL of the macOS arm64 archive.
+    /// Direct download URL of the platform archive.
     pub asset_url: String,
     /// Archive size in bytes (0 when the API did not report it).
     pub asset_size: u64,
+    /// Archive suffix after the tag (`-bin-<platform>.<ext>`).
+    pub asset_suffix: String,
 }
 
 /// One release as returned by the GitHub releases API (only the fields used).
@@ -60,17 +91,19 @@ pub struct InstalledLlamaCpp {
     pub version_line: String,
 }
 
-/// Picks the newest release whose assets include the macOS arm64 build.
+/// Picks the newest release whose assets include THIS platform's build.
 /// The API returns releases newest-first, so the first match wins.
-pub fn pick_macos_release(releases: &[ReleaseInfo]) -> Option<LlamaCppRelease> {
+pub fn pick_release(releases: &[ReleaseInfo]) -> Option<LlamaCppRelease> {
+    let suffix = asset_suffix()?;
     for release in releases {
         for asset in &release.assets {
-            let expected = format!("llama-{}{LLAMACPP_MACOS_ASSET_SUFFIX}", release.tag_name);
+            let expected = format!("llama-{}{}", release.tag_name, suffix);
             if asset.name == expected {
                 return Some(LlamaCppRelease {
                     tag: release.tag_name.clone(),
                     asset_url: asset.browser_download_url.clone(),
                     asset_size: asset.size,
+                    asset_suffix: suffix.to_string(),
                 });
             }
         }
@@ -91,7 +124,7 @@ fn release_cache() -> &'static Mutex<Option<CachedRelease>> {
 /// Answers which llama.cpp build is the newest installable one, cached for
 /// [`RELEASE_CHECK_TTL_SECS`] so the UI's "Check for updates" does not hammer
 /// the (rate-limited, unauthenticated) releases API.
-pub async fn latest_macos_release() -> Result<Option<LlamaCppRelease>> {
+pub async fn latest_release() -> Result<Option<LlamaCppRelease>> {
     if let Some(cached) = release_cache()
         .lock()
         .expect("release cache poisoned")
@@ -116,7 +149,7 @@ pub async fn latest_macos_release() -> Result<Option<LlamaCppRelease>> {
         .json()
         .await
         .map_err(|error| Error::Http(format!("release list decode: {error}")))?;
-    let release = pick_macos_release(&releases);
+    let release = pick_release(&releases);
     *release_cache().lock().expect("release cache poisoned") = Some(CachedRelease {
         checked_at: Instant::now(),
         release: release.clone(),
@@ -144,10 +177,14 @@ pub async fn install_llamacpp(
         .await
         .map_err(|error| Error::Io(format!("create {}: {error}", downloads.display())))?;
 
-    let archive_path = downloads.join(format!("llama-{}.tar.gz", release.tag));
+    let archive_path = downloads.join(format!("llama-{}{}", release.tag, release.asset_suffix));
     download_file(&release.asset_url, &archive_path).await?;
 
-    let extracted = extract_build_bin(&archive_path, &bin_dir);
+    let extracted = if release.asset_suffix.ends_with(".zip") {
+        extract_build_bin_zip(&archive_path, &bin_dir)
+    } else {
+        extract_build_bin_tar(&archive_path, &bin_dir)
+    };
     let cleanup = tokio::fs::remove_file(&archive_path).await;
     let binaries = extracted?;
     cleanup.map_err(|error| Error::Io(format!("remove {}: {error}", archive_path.display())))?;
@@ -163,7 +200,7 @@ pub async fn install_llamacpp(
         #[cfg(target_os = "macos")]
         prepare_gatekeeper(binary)?;
     }
-    let server = bin_dir.join("llama-server");
+    let server = bin_dir.join(server_binary_name());
     let version_line = smoke_version(&server).await?;
 
     Ok(InstalledLlamaCpp {
@@ -257,7 +294,7 @@ async fn download_file(url: &str, dest: &Path) -> Result<()> {
 /// every regular file directly under a `bin/` directory, or directly under
 /// the archive's top-level directory (depth 2), except licence text.
 /// Returns the written file paths.
-fn extract_build_bin(archive_path: &Path, bin_dir: &Path) -> Result<Vec<PathBuf>> {
+fn extract_build_bin_tar(archive_path: &Path, bin_dir: &Path) -> Result<Vec<PathBuf>> {
     let file = std::fs::File::open(archive_path).map_err(|error| Error::Io(error.to_string()))?;
     let decoder = flate2::read::GzDecoder::new(file);
     let mut archive = tar::Archive::new(decoder);
@@ -295,6 +332,49 @@ fn extract_build_bin(archive_path: &Path, bin_dir: &Path) -> Result<Vec<PathBuf>
         if !entry.header().entry_type().is_file() {
             continue;
         }
+        let mut out = std::fs::File::create(&dest)
+            .map_err(|error| Error::Io(format!("create {}: {error}", dest.display())))?;
+        std::io::copy(&mut entry, &mut out).map_err(|error| Error::Io(error.to_string()))?;
+        written.push(dest);
+    }
+    Ok(written)
+}
+
+/// Zip variant of [`extract_build_bin_tar`] for the Windows archives
+/// (`llama-<tag>-bin-win-cpu-x64.zip`). Windows archives carry plain files
+/// (DLL chains are copies, not symlinks), so no symlink recreation is needed.
+fn extract_build_bin_zip(archive_path: &Path, bin_dir: &Path) -> Result<Vec<PathBuf>> {
+    let file = std::fs::File::open(archive_path).map_err(|error| Error::Io(error.to_string()))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|error| Error::Io(error.to_string()))?;
+    let mut written = Vec::new();
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|error| Error::Io(error.to_string()))?;
+        if !entry.is_file() {
+            continue;
+        }
+        let path = match entry.enclosed_name() {
+            Some(path) => path.to_path_buf(),
+            None => continue,
+        };
+        let file_name = match path.file_name().and_then(|name| name.to_str()) {
+            Some(name) => name,
+            None => continue,
+        };
+        if file_name.starts_with("LICENSE") {
+            continue;
+        }
+        let depth_two = path.components().count() == 2;
+        let in_bin_dir = path
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .map(|name| name == "bin")
+            .unwrap_or(false);
+        if !depth_two && !in_bin_dir {
+            continue;
+        }
+        let dest = bin_dir.join(file_name);
         let mut out = std::fs::File::create(&dest)
             .map_err(|error| Error::Io(format!("create {}: {error}", dest.display())))?;
         std::io::copy(&mut entry, &mut out).map_err(|error| Error::Io(error.to_string()))?;
@@ -390,7 +470,7 @@ mod tests {
             release("b4702", &[("llama-b4702-bin-macos-arm64.tar.gz", 123)]),
             release("b4701", &[("llama-b4701-bin-macos-arm64.tar.gz", 456)]),
         ];
-        let picked = pick_macos_release(&releases).unwrap();
+        let picked = pick_release(&releases).unwrap();
         assert_eq!(picked.tag, "b4702");
         assert_eq!(picked.asset_size, 123);
         assert!(picked
@@ -410,7 +490,7 @@ mod tests {
                 ],
             ),
         ];
-        let picked = pick_macos_release(&releases).unwrap();
+        let picked = pick_release(&releases).unwrap();
         assert_eq!(picked.tag, "b4701");
         assert!(picked.asset_url.ends_with("macos-arm64.tar.gz"));
     }
@@ -421,7 +501,7 @@ mod tests {
             "b4701",
             &[("llama-b4701-bin-ubuntu-x64.tar.gz", 10)],
         )];
-        assert!(pick_macos_release(&releases).is_none());
-        assert!(pick_macos_release(&[]).is_none());
+        assert!(pick_release(&releases).is_none());
+        assert!(pick_release(&[]).is_none());
     }
 }

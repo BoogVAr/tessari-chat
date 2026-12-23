@@ -11,8 +11,8 @@ mod strata;
 
 pub use echo::EchoEngine;
 pub use install::{
-    install_llamacpp, latest_macos_release, remove_install, smoke_version, InstalledLlamaCpp,
-    LlamaCppRelease, ReleaseAsset, ReleaseInfo,
+    install_llamacpp, latest_release, remove_install, server_binary_name, smoke_version,
+    InstalledLlamaCpp, LlamaCppRelease, ReleaseAsset, ReleaseInfo,
 };
 pub use llamacpp::LlamaCppEngine;
 pub use mlx::{resolve_python, MlxEngine};

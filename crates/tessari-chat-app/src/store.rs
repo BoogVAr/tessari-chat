@@ -146,7 +146,10 @@ fn registry_llama_server(engines_root: &std::path::Path) -> Option<PathBuf> {
     let tags = std::fs::read_dir(engines_root.join("llama.cpp")).ok()?;
     let mut best: Option<(u32, PathBuf)> = None;
     for entry in tags.flatten() {
-        let bin = entry.path().join("bin").join("llama-server");
+        let bin = entry
+            .path()
+            .join("bin")
+            .join(tessari_chat_infrastructure::engines::server_binary_name());
         if !bin.is_file() {
             continue;
         }
@@ -668,7 +671,7 @@ impl ChatStore for StorageStore {
 
     async fn check_engine_updates(&self) -> std::result::Result<Option<String>, String> {
         bridge(async move {
-            tessari_chat_infrastructure::engines::latest_macos_release()
+            tessari_chat_infrastructure::engines::latest_release()
                 .await
                 .map(|release| release.map(|release| release.tag))
                 .map_err(|error| error.to_string())
@@ -683,7 +686,7 @@ impl ChatStore for StorageStore {
         let engines = self.services.engines.clone();
         let engines_root = self.engines_root.clone();
         bridge(async move {
-            let release = tessari_chat_infrastructure::engines::latest_macos_release()
+            let release = tessari_chat_infrastructure::engines::latest_release()
                 .await
                 .map_err(|error| error.to_string())?
                 .filter(|release| tag.is_empty() || release.tag == tag)
@@ -1019,6 +1022,9 @@ impl ChatStore for StorageStore {
                     Ok(label)
                 }
                 LoadRoute::Mlx => {
+                    if !cfg!(target_os = "macos") {
+                        return Err("the MLX engine runs on macOS (Apple Silicon) only".to_string());
+                    }
                     let python = tessari_chat_infrastructure::engines::resolve_python()
                         .ok_or_else(|| {
                             "python3 not found on PATH (set TESSARI_CHAT_PYTHON)".to_string()
