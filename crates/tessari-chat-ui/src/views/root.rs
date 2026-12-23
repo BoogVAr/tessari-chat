@@ -2533,6 +2533,21 @@ impl RootView {
                                 } else {
                                     "\u{25b8}"
                                 };
+                                // Collapsed keeps it brief: a single line
+                                // with the TAIL of the thinking — what the
+                                // model is writing right now. Expanded shows
+                                // the whole block below.
+                                let tail: String = reply
+                                    .reasoning
+                                    .chars()
+                                    .rev()
+                                    .take(120)
+                                    .collect::<Vec<_>>()
+                                    .into_iter()
+                                    .rev()
+                                    .collect::<String>()
+                                    .replace('\n', " ");
+                                let clipped = reply.reasoning.chars().count() > 120;
                                 column = column.child(
                                     div()
                                         .id("reasoning-toggle")
@@ -2540,8 +2555,15 @@ impl RootView {
                                         .text_xs()
                                         .text_color(t.text_secondary)
                                         .child(format!(
-                                            "{marker} Reasoning · ≈{} tokens",
-                                            reply.reasoning.chars().count() / 4
+                                            "{marker} Reasoning · ≈{} tokens{}",
+                                            reply.reasoning.chars().count() / 4,
+                                            if reply.reasoning_shown {
+                                                String::new()
+                                            } else if clipped {
+                                                format!("  ·  …{tail}")
+                                            } else {
+                                                format!("  ·  {tail}")
+                                            }
                                         ))
                                         .on_click(cx.listener(|this, _event, _window, cx| {
                                             this.dispatch(Message::ToggleReasoning, cx);

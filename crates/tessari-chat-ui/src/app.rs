@@ -959,10 +959,9 @@ impl AppState {
                 self.streaming = Some(StreamingReply {
                     text: String::new(),
                     reasoning: String::new(),
-                    // The thinking streams live under the marker — the user
-                    // watches what the model writes while it thinks (the
-                    // toggle still collapses it on click).
-                    reasoning_shown: true,
+                    // Collapsed by default: the toggle line shows the live
+                    // tail of the thinking; a click expands the full block.
+                    reasoning_shown: false,
                     tokens: 0,
                     prompt_tokens: 0,
                     started_millis: now_millis(),
