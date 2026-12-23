@@ -334,7 +334,135 @@ pub struct StorageStore {
     /// Per-chat history compactions (W-X5 context policy): once the window
     /// fills, CompactHistory keeps the last N messages engine-visible and
     /// leads with an ephemeral summary of the older ones.
+    /// Recent app events (engine errors, tool calls, loads, stream ends) —
+    /// the diagnosability backbone the Monitor page shows. Tiny deque
+    /// (UI thread + stream worker), guard never across `.await`.
+    event_log: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+    /// Log file the same events append to (`<data root>/logs/events.log`).
+    log_file: PathBuf,
     compactions: Arc<std::sync::Mutex<std::collections::HashMap<ChatId, Compaction>>>, // bgv-allow(shared-map-lock): single stream_reply worker, guard dropped before every `.await`, no iteration need — same discipline as `always_allow` above
+}
+
+/// Ollama presence: (CLI installed, server answering, served models).
+async fn ollama_status_inner() -> (bool, bool, Vec<String>) {
+    let installed = tessari_chat_infrastructure::engines::paths::resolve_ollama().is_some();
+    let models = tessari_chat_infrastructure::engines::paths::ollama_models().await;
+    (installed, models.is_some(), models.unwrap_or_default())
+}
+
+/// Starts the Ollama server (`ollama serve`, detached) when the CLI is
+/// installed but nothing answers on 11434. Returns (running, models).
+async fn start_ollama_inner() -> Result<(bool, Vec<String>), String> {
+    if let Some(models) = tessari_chat_infrastructure::engines::paths::ollama_models().await {
+        return Ok((true, models));
+    }
+    let binary = tessari_chat_infrastructure::engines::paths::resolve_ollama()
+        .ok_or_else(|| "ollama CLI not found on this system".to_string())?;
+    tokio::process::Command::new(&binary)
+        .arg("serve")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| format!("ollama serve launch: {error}"))?;
+    for _ in 0..30 {
+        if let Some(models) = tessari_chat_infrastructure::engines::paths::ollama_models().await {
+            return Ok((true, models));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    Err("ollama did not start answering on 127.0.0.1:11434 within 15 s".to_string())
+}
+
+/// Points the active engine at the local Ollama server (first served
+/// model) and returns its label.
+async fn connect_ollama_inner(
+    engines: tessari_chat_storage::engines::EnginesService,
+    active: Arc<tokio::sync::RwLock<ActiveEngine>>,
+    event_log: &Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+    log_file: &std::path::Path,
+) -> Result<String, String> {
+    let _ = tessari_chat_infrastructure::engines::paths::ollama_models()
+        .await
+        .ok_or_else(|| "ollama not answering on 127.0.0.1:11434".to_string())?;
+    let chat_models = tessari_chat_infrastructure::engines::paths::ollama_chat_models()
+        .await
+        .unwrap_or_default();
+    let model = chat_models
+        .first()
+        .ok_or_else(|| {
+            "ollama serves no chat models — pull one first (ollama pull <model>)".to_string()
+        })?
+        .clone();
+    let id = format!("ollama|{model}");
+    engines
+        .register(
+            id,
+            tessari_chat_storage::engines::EngineKind::Remote,
+            model.clone(),
+            String::new(),
+            "http://127.0.0.1:11434/v1".to_string(),
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    let engine = tessari_chat_infrastructure::engines::OpenAiCompatibleEngine::new(
+        EngineId::new("remote"),
+        "http://127.0.0.1:11434/v1",
+        model.clone(),
+    )
+    .map_err(|error| error.to_string())?;
+    let mut slot = active.write().await;
+    slot.engine = Some(Arc::new(engine));
+    slot.id = EngineId::new("remote");
+    slot.label = model.clone();
+    record_event(
+        event_log,
+        log_file,
+        "load",
+        &format!("connected ollama model {model}"),
+    );
+    Ok(model)
+}
+
+/// Writes one event line into the ring buffer and appends it to the file.
+/// Shared by `StorageStore::log_event` and the stream worker (which holds
+/// only the two handles, not the whole store).
+fn record_event(
+    log: &Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+    file: &std::path::Path,
+    kind: &str,
+    message: &str,
+) {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| {
+            let seconds = duration.as_secs() % 86_400;
+            format!(
+                "{:02}:{:02}:{:02}",
+                seconds / 3_600,
+                (seconds / 60) % 60,
+                seconds % 60
+            )
+        })
+        .unwrap_or_else(|_| "??:??:??".to_string());
+    let line = format!("{stamp} {kind} {message}");
+    if let Ok(mut log) = log.lock() {
+        while log.len() >= 300 {
+            log.pop_front();
+        }
+        log.push_back(line.clone());
+    }
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .and_then(|mut file| {
+            use std::io::Write as _;
+            writeln!(file, "{line}")
+        });
 }
 
 /// One applied history compaction: messages older than `keep_from` are
@@ -359,6 +487,11 @@ impl StorageStore {
         label: String,
         discovery: tessari_chat_infrastructure::models_discovery::ModelDiscovery,
     ) -> Self {
+        // The log sits next to the engines root: `<data root>/logs/events.log`.
+        let log_file = engines_root
+            .parent()
+            .map(|root| root.join("logs").join("events.log"))
+            .unwrap_or_else(|| PathBuf::from("events.log"));
         let slot_engine = engine.clone();
         let slot_id = engine_id.clone();
         Self {
@@ -377,6 +510,8 @@ impl StorageStore {
             tool_approval: Arc::new(tokio::sync::Mutex::new(None)),
             always_allow: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             compactions: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            event_log: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+            log_file,
         }
     }
 
@@ -386,6 +521,20 @@ impl StorageStore {
         if let Some((_, sender)) = pending {
             let _ = sender.send(allowed);
         }
+    }
+
+    /// Records one app event in the ring buffer and (best effort) the log
+    /// file. `kind` is a short stable tag (`error`, `tool`, `load`, `stream`).
+    pub fn log_event(&self, kind: &str, message: &str) {
+        record_event(&self.event_log, &self.log_file, kind, message);
+    }
+
+    /// The recent app events, oldest first (the Monitor log view).
+    pub fn recent_events(&self) -> Vec<String> {
+        self.event_log
+            .lock()
+            .map(|log| log.iter().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// `/compact` (composer command): compacts the chat's history on demand
@@ -1252,6 +1401,8 @@ impl ChatStore for StorageStore {
         let engines_root = self.engines_root.clone();
         let engines_service = self.services.engines.clone();
         let settings_service = self.services.settings.clone();
+        let event_log = self.event_log.clone();
+        let log_file = self.log_file.clone();
         bridge(async move {
             let route = route_load(std::path::Path::new(&path))?;
             let port: u16 = std::env::var("TESSARI_CHAT_PORT")
@@ -1309,6 +1460,12 @@ impl ChatStore for StorageStore {
                     }
                     let binary =
                         binary.ok_or_else(|| "llama-server binary unavailable".to_string())?;
+                    record_event(
+                        &event_log,
+                        &log_file,
+                        "load",
+                        &format!("GGUF via {}", binary.display()),
+                    );
                     let mut placement = match preset {
                         LoadPreset::Balanced => {
                             tessari_chat_core::engines::MemoryPlacement::balanced()
@@ -1472,6 +1629,36 @@ impl ChatStore for StorageStore {
         StorageStore::compact_chat(self, chat_id).await
     }
 
+    async fn ollama_status(&self) -> std::result::Result<(bool, bool, Vec<String>), String> {
+        bridge(async move { Ok(ollama_status_inner().await) }).await
+    }
+
+    async fn start_ollama(&self) -> std::result::Result<(bool, Vec<String>), String> {
+        let event_log = self.event_log.clone();
+        let log_file = self.log_file.clone();
+        bridge(async move {
+            let result = start_ollama_inner().await;
+            if let Err(error) = &result {
+                record_event(&event_log, &log_file, "error", &format!("ollama: {error}"));
+            }
+            result
+        })
+        .await
+    }
+
+    async fn connect_ollama(&self) -> std::result::Result<String, String> {
+        let engines = self.services.engines.clone();
+        let active = self.active.clone();
+        let event_log = self.event_log.clone();
+        let log_file = self.log_file.clone();
+        bridge(async move { connect_ollama_inner(engines, active, &event_log, &log_file).await })
+            .await
+    }
+
+    async fn event_log(&self) -> std::result::Result<Vec<String>, String> {
+        Ok(StorageStore::recent_events(self))
+    }
+
     fn stream_reply(
         &self,
         chat_id: ChatId,
@@ -1489,6 +1676,8 @@ impl ChatStore for StorageStore {
         let tool_approval_slot = self.tool_approval.clone();
         let always_allowed = self.always_allow.clone();
         let compactions = self.compactions.clone();
+        let event_log = self.event_log.clone();
+        let log_file = self.log_file.clone();
         // Registered skill folders are readable by the tools in addition to
         // the chat's working directory (the skills note gives their paths).
         let skill_roots: Vec<PathBuf> =
@@ -1499,6 +1688,11 @@ impl ChatStore for StorageStore {
         let _worker = tokio_runtime().spawn(async move {
             cancel.store(false, std::sync::atomic::Ordering::SeqCst);
             let send = |event: std::result::Result<StreamEvent, String>| {
+                // Every engine error lands in the event log before it reaches
+                // the UI — a chat that "just breaks off" leaves a trail.
+                if let Err(error) = &event {
+                    record_event(&event_log, &log_file, "error", &format!("stream: {error}"));
+                }
                 let _ = sender.unbounded_send(event);
             };
             let (engine, engine_id) = {
@@ -1815,6 +2009,20 @@ impl ChatStore for StorageStore {
                             _ => "error: not approved by the user".to_string(),
                         }
                     };
+                    record_event(
+                        &event_log,
+                        &log_file,
+                        "tool",
+                        &format!(
+                            "{name} -> {} chars{}",
+                            output.len(),
+                            if output.starts_with("error:") {
+                                " (failed)"
+                            } else {
+                                ""
+                            }
+                        ),
+                    );
                     if let Err(error) = chats
                         .append_message(
                             chat_id,
@@ -1859,6 +2067,12 @@ impl ChatStore for StorageStore {
                 }
             }
             drop(final_text);
+            record_event(
+                &event_log,
+                &log_file,
+                "stream",
+                &format!("reply finished: last prompt {last_prompt_tokens} tokens"),
+            );
             // W-X5 context policy: the last round's prompt size against the
             // engine window decides whether the configured action fires.
             if let Some(window) = engine.context_window() {

@@ -302,6 +302,72 @@ fn provider_rows(
                 })),
         );
     rows.push(mlx_row.into_any_element());
+    // Ollama row: system detection + start/connect. Presence is probed when
+    // the page opens (Message::Nav(Engines) → refresh_ollama_status).
+    let (ollama_installed, ollama_running, ollama_models) = this
+        .state
+        .ollama_status
+        .clone()
+        .unwrap_or((false, false, Vec::new()));
+    let ollama_status_text = if !ollama_installed {
+        "Not installed".to_string()
+    } else if ollama_running {
+        format!("Running · {} models", ollama_models.len())
+    } else {
+        "Installed · server stopped".to_string()
+    };
+    let mut ollama_row = h_flex()
+        .w_full()
+        .items_center()
+        .gap(px(theme.space_3))
+        .rounded(px(theme.radius_card))
+        .border_1()
+        .border_color(t.border)
+        .px_4()
+        .py_3()
+        .bg(t.surface_raised)
+        .child(
+            v_flex()
+                .flex_1()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.text_primary)
+                        .child(format!("Ollama — {ollama_status_text}")),
+                )
+                .child(div().text_xs().text_color(t.text_secondary).child(
+                    if ollama_models.is_empty() {
+                        "Local server at 127.0.0.1:11434 (OpenAI-compatible)".to_string()
+                    } else {
+                        ollama_models.join(", ")
+                    },
+                )),
+        );
+    if ollama_installed && !ollama_running {
+        ollama_row = ollama_row.child(
+            Button::new("ollama-start")
+                .primary()
+                .child(super::icon_lead("\u{25b6}", "Start the server"))
+                .disabled(busy)
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    super::RootView::start_ollama(this, cx);
+                })),
+        );
+    }
+    if ollama_running {
+        ollama_row = ollama_row.child(
+            Button::new("ollama-connect")
+                .primary()
+                .child(super::icon_lead("\u{25c9}", "Connect first model"))
+                .disabled(busy)
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    super::RootView::connect_ollama(this, cx);
+                })),
+        );
+    }
+    rows.push(ollama_row.into_any_element());
     rows
 }
 

@@ -130,6 +130,11 @@ impl LlamaCppEngine {
 
     /// Starts the server process and waits for its endpoint to accept connections.
     pub async fn start(&self) -> tessari_chat_core::Result<()> {
+        // A leftover sidecar (ours) or a foreign process may hold the port;
+        // reclaim gives a clear error instead of a silent readiness timeout.
+        super::sidecar::reclaim_loopback_port(self.port)
+            .await
+            .map_err(tessari_chat_core::Error::Engine)?;
         let mut command = Command::new(&self.server_binary);
         command
             .args(self.server_args())
@@ -147,15 +152,45 @@ impl LlamaCppEngine {
                 Ok(())
             }
             Ok(Err(error)) => {
+                let detail = Self::drain_stderr(&mut process).await;
                 let _ = process.kill().await;
-                Err(error)
+                Err(Self::with_stderr(error, detail))
             }
             Err(_) => {
+                let detail = Self::drain_stderr(&mut process).await;
                 let _ = process.kill().await;
-                Err(tessari_chat_core::Error::Engine(
-                    "llama-server did not become ready in time".to_string(),
+                Err(Self::with_stderr(
+                    tessari_chat_core::Error::Engine(
+                        "llama-server did not become ready in time".to_string(),
+                    ),
+                    detail,
                 ))
             }
+        }
+    }
+
+    /// Reads whatever the server printed to stderr after a failed start
+    /// (an unknown flag, a bind error, a missing dylib) so the launch error
+    /// names the cause instead of leaving a silent hang.
+    async fn drain_stderr(process: &mut tokio::process::Child) -> Option<String> {
+        use tokio::io::AsyncReadExt as _;
+        let mut stderr = process.stderr.take()?;
+        let mut buffer = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(2), stderr.read_to_end(&mut buffer)).await;
+        let text = String::from_utf8_lossy(&buffer);
+        let tail = text.lines().rev().take(4).collect::<Vec<_>>();
+        let detail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
+        (!detail.trim().is_empty()).then_some(detail)
+    }
+
+    /// Appends the captured stderr tail to a launch error.
+    fn with_stderr(
+        error: tessari_chat_core::Error,
+        detail: Option<String>,
+    ) -> tessari_chat_core::Error {
+        match detail {
+            Some(detail) => tessari_chat_core::Error::Engine(format!("{error}: {detail}")),
+            None => error,
         }
     }
 

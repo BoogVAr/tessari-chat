@@ -6,7 +6,9 @@ mod llamacpp;
 pub mod manifest;
 mod mlx;
 mod openai;
+pub mod paths;
 mod registry;
+pub mod sidecar;
 mod sse;
 mod strata;
 

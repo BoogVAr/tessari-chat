@@ -107,16 +107,9 @@ pub fn resolve_strata() -> Option<PathBuf> {
             }
         }
     }
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        for name in ["strata", "strata.exe"] {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
+    // GUI launches inherit a minimal PATH (LaunchServices) — search the
+    // standard locations in addition to the PATH.
+    super::paths::system_binary(&["strata", "strata.exe"])
 }
 
 impl StrataEngine {

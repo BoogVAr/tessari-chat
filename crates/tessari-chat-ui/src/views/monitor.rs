@@ -9,7 +9,10 @@ use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
 
-use gpui::{div, px, relative, FontWeight, IntoElement, ParentElement, Styled};
+use gpui::{
+    div, px, relative, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled,
+};
 use gpui_component::{h_flex, v_flex};
 
 use crate::theme::Theme;
@@ -122,7 +125,11 @@ fn stat_card(
     card
 }
 
-pub(super) fn monitor_panel(this: &RootView, theme: &Theme) -> impl IntoElement {
+pub(super) fn monitor_panel(
+    this: &RootView,
+    theme: &Theme,
+    cx: &mut gpui::Context<RootView>,
+) -> impl IntoElement {
     let t = theme.colors;
     let sample = snapshot();
     let generating = this.state.streaming.is_some();
@@ -253,6 +260,46 @@ pub(super) fn monitor_panel(this: &RootView, theme: &Theme) -> impl IntoElement 
                 .text_xs()
                 .text_color(theme.colors.text_secondary)
                 .child("Samples refresh every 2 s; GPU metrics need a Metal bridge (deferred)."),
+        )
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(theme.space_3))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.colors.text_secondary)
+                        .child("Event log"),
+                )
+                .child(
+                    gpui_component::button::Button::new("log-refresh")
+                        .outline()
+                        .child("Refresh")
+                        .on_click(cx.listener(|this, _event, _window, cx| {
+                            super::RootView::refresh_event_log(this, cx);
+                        })),
+                ),
+        )
+        .child(
+            v_flex()
+                .id("event-log")
+                .w_full()
+                .flex_1()
+                .min_h(px(120.0))
+                .overflow_y_scroll()
+                .rounded(px(theme.radius_interactive))
+                .border_1()
+                .border_color(theme.colors.border)
+                .p_2()
+                .gap(px(2.0))
+                .children(this.state.event_log.iter().map(|line| {
+                    gpui::div()
+                        .w_full()
+                        .text_xs()
+                        .font_family("monospace")
+                        .text_color(theme.colors.text_secondary)
+                        .child(line.clone())
+                })),
         )
 }
 

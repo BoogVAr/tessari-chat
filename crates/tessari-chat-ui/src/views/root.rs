@@ -124,6 +124,14 @@ pub trait ChatStore: Send + Sync {
     async fn provider_latest_tag(&self, id: String) -> std::result::Result<String, String>;
     /// Installs the MLX runtime (pip, user site) and returns the registry.
     async fn install_mlx(&self) -> std::result::Result<Vec<crate::app::EngineItem>, String>;
+    /// Ollama presence: (CLI installed, server answering, served models).
+    async fn ollama_status(&self) -> std::result::Result<(bool, bool, Vec<String>), String>;
+    /// Starts `ollama serve` when installed but stopped.
+    async fn start_ollama(&self) -> std::result::Result<(bool, Vec<String>), String>;
+    /// Connects the active engine to the local Ollama (first model).
+    async fn connect_ollama(&self) -> std::result::Result<String, String>;
+    /// The recent app events for the Monitor log (oldest first).
+    async fn event_log(&self) -> std::result::Result<Vec<String>, String>;
     /// Registers a remote OpenAI-compatible endpoint (Ollama, LM Studio):
     /// `url` is the base URL, `model` the served model name.
     async fn save_remote_engine(
@@ -415,6 +423,10 @@ impl RootView {
 
     pub(crate) fn dispatch(&mut self, message: Message, cx: &mut Context<Self>) {
         match &message {
+            // Opening the Engines or Monitor page refreshes the probe that
+            // backs its Ollama row / log view.
+            Message::Nav(crate::app::NavSection::Engines) => self.refresh_ollama_status(cx),
+            Message::Nav(crate::app::NavSection::Monitor) => self.refresh_event_log(cx),
             // The settings row moved: apply it, then persist it.
             Message::AppSettingsChanged(settings) => {
                 self.state.app_settings = settings.clone();
@@ -547,6 +559,66 @@ impl RootView {
             let _ = this.update(&mut *cx, |this, cx| {
                 this.dispatch(Message::EngineBusy(false), cx)
             });
+        })
+        .detach();
+    }
+
+    /// Probes the Ollama CLI/server for the Engines page row.
+    pub(crate) fn refresh_ollama_status(&self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.ollama_status().await {
+                Ok(status) => Message::OllamaStatusLoaded(status),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    /// Starts `ollama serve` and refreshes the row afterwards.
+    pub(crate) fn start_ollama(&mut self, cx: &mut Context<Self>) {
+        self.dispatch(Message::EngineBusy(true), cx);
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.start_ollama().await {
+                Ok((running, models)) => Message::OllamaStatusLoaded((true, running, models)),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+            let _ = this.update(&mut *cx, |this, cx| {
+                this.dispatch(Message::EngineBusy(false), cx)
+            });
+        })
+        .detach();
+    }
+
+    /// Connects the active engine to the local Ollama (first model).
+    pub(crate) fn connect_ollama(&mut self, cx: &mut Context<Self>) {
+        self.dispatch(Message::EngineBusy(true), cx);
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.connect_ollama().await {
+                Ok(label) => Message::EngineLabel(label),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+            let _ = this.update(&mut *cx, |this, cx| {
+                this.dispatch(Message::EngineBusy(false), cx)
+            });
+        })
+        .detach();
+    }
+
+    /// Reloads the Monitor log view.
+    pub(crate) fn refresh_event_log(&self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.event_log().await {
+                Ok(events) => Message::EventLogLoaded(events),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
         })
         .detach();
     }
@@ -2726,7 +2798,7 @@ impl RootView {
             crate::app::NavSection::ActiveModel => {
                 active_model_panel(self, &theme, cx).into_any_element()
             }
-            crate::app::NavSection::Monitor => monitor_panel(self, &theme).into_any_element(),
+            crate::app::NavSection::Monitor => monitor_panel(self, &theme, cx).into_any_element(),
             crate::app::NavSection::ModelSearch => {
                 super::search::search_panel(self, &theme, cx).into_any_element()
             }

@@ -38,16 +38,9 @@ pub fn resolve_python() -> Option<PathBuf> {
             return Some(path);
         }
     }
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        for name in ["python3", "python"] {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
+    // GUI launches inherit a minimal PATH (LaunchServices), hiding pyenv
+    // and homebrew installs — search the standard locations too.
+    super::paths::system_binary(&["python3", "python"])
 }
 
 impl MlxEngine {
@@ -96,6 +89,9 @@ impl MlxEngine {
 
     /// Starts the sidecar and waits for its endpoint.
     pub async fn start(&self) -> tessari_chat_core::Result<()> {
+        super::sidecar::reclaim_loopback_port(self.port)
+            .await
+            .map_err(tessari_chat_core::Error::Engine)?;
         let mut command = Command::new(&self.python);
         command
             .arg("-m")

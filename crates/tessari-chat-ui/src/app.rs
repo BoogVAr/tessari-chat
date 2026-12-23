@@ -132,6 +132,11 @@ pub struct AppState {
     pub provider_tags: Vec<(String, String)>,
     /// An engine install/update/remove/check is running.
     pub engine_busy: bool,
+    /// Ollama presence as last probed: (CLI installed, server answering,
+    /// served models). Loaded when the Engines page opens.
+    pub ollama_status: Option<(bool, bool, Vec<String>)>,
+    /// Recent app events for the Monitor log (oldest first).
+    pub event_log: Vec<String>,
     /// Sidebar search filter (ephemeral).
     pub chat_filter: String,
     /// Whether the chat list has been loaded at least once.
@@ -583,6 +588,10 @@ pub enum Message {
     },
     /// Newest manifest-provider versions (provider id -> tag).
     ProviderTagsLoaded(Vec<(String, String)>),
+    /// Ollama presence probed (installed, running, models).
+    OllamaStatusLoaded((bool, bool, Vec<String>)),
+    /// Recent app events for the Monitor log.
+    EventLogLoaded(Vec<String>),
     /// An engine action started or finished (buttons follow this).
     EngineBusy(bool),
     /// Toggles the downloads queue window.
@@ -899,6 +908,8 @@ impl AppState {
                 self.engine_busy = false;
             }
             Message::EngineBusy(busy) => self.engine_busy = busy,
+            Message::OllamaStatusLoaded(status) => self.ollama_status = Some(status),
+            Message::EventLogLoaded(events) => self.event_log = events,
             Message::SelectSkillsTab(tab) => self.skills_tab = tab,
             Message::ReplyStarted => {
                 self.context_notice = None;
@@ -990,6 +1001,9 @@ impl AppState {
                 self.pending_user = None;
                 self.pending_attachments.clear();
                 self.engine_busy = false;
+                // A failed model load must not leave the UI in the loading
+                // state — otherwise no other model can be launched.
+                self.loading_model = None;
                 self.error_expanded = false;
                 self.last_error = Some(message);
             }
