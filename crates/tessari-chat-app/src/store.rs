@@ -1370,13 +1370,24 @@ impl ChatStore for StorageStore {
         // Installed Strata models: `strata models list` names ONE entry per
         // model (the run config) — the same view the Strata app shows,
         // launched with all its sidecars and tuning via `strata launch`.
+        // The subprocess needs the tokio reactor; `discover_models` runs on
+        // the GPUI executor, so the call is bridged onto the shared runtime
+        // (an unbridged `tokio::process` here panicked with "no reactor
+        // running" and aborted the app at startup).
         if let Some(binary) = tessari_chat_infrastructure::engines::resolve_strata() {
-            if let Ok(output) = tokio::process::Command::new(&binary)
-                .args(["models", "list"])
-                .output()
-                .await
-            {
-                let stdout = String::from_utf8_lossy(&output.stdout);
+            let listing = bridge(async move {
+                let output = tokio::process::Command::new(&binary)
+                    .args(["models", "list"])
+                    .output()
+                    .await
+                    .map_err(|error| error.to_string())?;
+                if !output.status.success() {
+                    return Err(format!("strata models list exited with {}", output.status));
+                }
+                Ok::<_, String>(String::from_utf8_lossy(&output.stdout).into_owned())
+            })
+            .await;
+            if let Ok(stdout) = listing {
                 for model in
                     tessari_chat_infrastructure::engines::strata_models::parse_models_list(&stdout)
                 {
