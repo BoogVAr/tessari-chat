@@ -86,6 +86,44 @@ pub enum DownloadProgress {
     Finished(std::path::PathBuf),
 }
 
+/// Shared cancellation flag; the stream's Drop cancels the download.
+#[derive(Debug, Clone, Default)]
+pub struct DownloadCancel(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl DownloadCancel {
+    fn cancel(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn cancelled(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// Download event stream. Dropping it cancels the underlying download; a
+/// partial part file is left behind and resumes on the next attempt.
+pub struct DownloadStream {
+    receiver: futures::channel::mpsc::UnboundedReceiver<Result<DownloadProgress, String>>,
+    cancel: DownloadCancel,
+}
+
+impl futures::Stream for DownloadStream {
+    type Item = Result<DownloadProgress, String>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        std::pin::Pin::new(&mut self.receiver).poll_next(cx)
+    }
+}
+
+impl Drop for DownloadStream {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
 /// Searches public HF models.
 pub async fn search_models(query: &str, limit: usize) -> Result<Vec<HfModel>, String> {
     let url = format!(
@@ -112,11 +150,7 @@ pub async fn search_models(query: &str, limit: usize) -> Result<Vec<HfModel>, St
 /// Large files are fetched in parallel segments to saturate the link; every
 /// segment resumes after an interruption (Range + per-segment part files),
 /// so an abort never means starting over.
-pub fn download_file(
-    repo: &str,
-    filename: &str,
-    dest_dir: std::path::PathBuf,
-) -> futures::stream::BoxStream<'static, Result<DownloadProgress, String>> {
+pub fn download_file(repo: &str, filename: &str, dest_dir: std::path::PathBuf) -> DownloadStream {
     let url = format!(
         "{}/{}/resolve/main/{}",
         HF_RESOLVE,
@@ -129,8 +163,20 @@ pub fn download_file(
         .unwrap_or_else(|| "model.bin".into());
     let dest = dest_dir.join(file_name);
     let (sender, receiver) = futures::channel::mpsc::unbounded();
-    tokio::spawn(download_inner(url, dest, sender));
-    Box::pin(receiver)
+    let cancel = DownloadCancel::default();
+    tokio::spawn(download_inner(url, dest, sender, cancel.clone()));
+    DownloadStream { receiver, cancel }
+}
+
+/// Creates the destination directory (and any missing parents) before the
+/// first write — a fresh models dir must not fail with "no such file".
+async fn ensure_parent_dir(dest: &std::path::Path) -> Result<(), String> {
+    let parent = dest
+        .parent()
+        .ok_or_else(|| format!("no parent directory for {}", dest.display()))?;
+    tokio::fs::create_dir_all(parent)
+        .await
+        .map_err(|error| format!("create {}: {error}", parent.display()))
 }
 
 /// Minimum file size that gets the segmented path.
@@ -139,15 +185,23 @@ const SEGMENT_THRESHOLD: u64 = 64 * 1024 * 1024;
 const SEGMENTS: u64 = 6;
 /// Attempts per segment before the download fails (resume makes retries cheap).
 const SEGMENT_ATTEMPTS: u32 = 8;
+/// Internal sentinel: the user cancelled; the stream ends without an error
+/// event and without a `Finished` event.
+const CANCELLED: &str = "download cancelled";
 
 async fn download_inner(
     url: String,
     dest: std::path::PathBuf,
     sender: futures::channel::mpsc::UnboundedSender<Result<DownloadProgress, String>>,
+    cancel: DownloadCancel,
 ) {
-    let result = run_download(&url, &dest, &sender).await;
-    if let Err(error) = result {
-        let _ = sender.unbounded_send(Err(error));
+    match run_download(&url, &dest, &sender, &cancel).await {
+        // Quiet end: the receiver is gone (cancel), no error event is sent.
+        Err(error) if error == CANCELLED => {}
+        Err(error) => {
+            let _ = sender.unbounded_send(Err(error));
+        }
+        Ok(()) => {}
     }
 }
 
@@ -155,14 +209,19 @@ async fn run_download(
     url: &str,
     dest: &std::path::Path,
     sender: &futures::channel::mpsc::UnboundedSender<Result<DownloadProgress, String>>,
+    cancel: &DownloadCancel,
 ) -> Result<(), String> {
+    ensure_parent_dir(dest).await?;
+    if cancel.cancelled() {
+        return Err(CANCELLED.to_string());
+    }
     let total = probe_total(url).await?;
     let _ = sender.unbounded_send(Ok(DownloadProgress::Total(total)));
 
     if total >= SEGMENT_THRESHOLD {
-        download_segmented(url, dest, total, sender).await
+        download_segmented(url, dest, total, sender, cancel).await
     } else {
-        let received = download_segment(url, dest, 0, None).await?;
+        let received = download_segment(url, dest, 0, None, cancel).await?;
         let _ = sender.unbounded_send(Ok(DownloadProgress::Bytes(received)));
         let _ = sender.unbounded_send(Ok(DownloadProgress::Finished(dest.to_path_buf())));
         Ok(())
@@ -198,9 +257,13 @@ async fn download_segment(
     part_path: &std::path::Path,
     start: u64,
     end: Option<u64>,
+    cancel: &DownloadCancel,
 ) -> Result<u64, String> {
     let mut attempts = 0_u32;
     loop {
+        if cancel.cancelled() {
+            return Err(CANCELLED.to_string());
+        }
         let resume_from = std::fs::metadata(part_path)
             .map(|meta| meta.len())
             .unwrap_or(0);
@@ -230,6 +293,9 @@ async fn download_segment(
             use std::io::Write;
             let mut stream = response.bytes_stream();
             while let Some(chunk) = stream.next().await {
+                if cancel.cancelled() {
+                    return Err(CANCELLED.to_string());
+                }
                 let chunk = chunk.map_err(|error| error.to_string())?;
                 file.write_all(&chunk).map_err(|error| error.to_string())?;
             }
@@ -244,6 +310,9 @@ async fn download_segment(
                     .map_err(|error| error.to_string());
             }
             Err(error) => {
+                if error == CANCELLED {
+                    return Err(error);
+                }
                 attempts = attempts.saturating_add(1);
                 if attempts >= SEGMENT_ATTEMPTS {
                     return Err(error);
@@ -260,6 +329,7 @@ async fn download_segmented(
     dest: &std::path::Path,
     total: u64,
     sender: &futures::channel::mpsc::UnboundedSender<Result<DownloadProgress, String>>,
+    cancel: &DownloadCancel,
 ) -> Result<(), String> {
     let segment_size = total.div_ceil(SEGMENTS).max(1);
     let mut tasks = Vec::new();
@@ -278,8 +348,9 @@ async fn download_segmented(
         let part_path = dest.with_extension(format!("part{index}"));
         part_paths.push(part_path.clone());
         let url = url.to_string();
+        let cancel = cancel.clone();
         tasks.push(tokio::spawn(async move {
-            download_segment(&url, &part_path, start, Some(end)).await
+            download_segment(&url, &part_path, start, Some(end), &cancel).await
         }));
     }
 
@@ -310,6 +381,10 @@ async fn download_segmented(
             .map_err(|error| error.to_string())?;
     }
     progress.abort();
+    if cancel.cancelled() {
+        // Parts stay on disk: the next attempt resumes from them.
+        return Err(CANCELLED.to_string());
+    }
 
     // Stitch the parts into the final file.
     {
@@ -349,6 +424,23 @@ mod tests {
     fn urlencodes_query() {
         assert_eq!(urlencoding("qwen 2.5"), "qwen%202.5");
         assert_eq!(urlencoding("a/b"), "a%2Fb");
+    }
+
+    #[tokio::test]
+    async fn creates_missing_parent_dirs() {
+        let root = std::env::temp_dir().join(format!("hf-test-{}", std::process::id()));
+        let dest = root.join("nested/deeper/model.gguf");
+        ensure_parent_dir(&dest).await.unwrap();
+        assert!(root.join("nested/deeper").is_dir());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn cancel_flag_flips() {
+        let cancel = DownloadCancel::default();
+        assert!(!cancel.cancelled());
+        cancel.cancel();
+        assert!(cancel.cancelled());
     }
 
     #[test]

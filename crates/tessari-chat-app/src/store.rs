@@ -44,9 +44,20 @@ pub struct ActiveEngine {
 /// the waiting stream worker).
 type PendingApproval = (String, tokio::sync::oneshot::Sender<bool>);
 
+/// Storage domain services handed over by the composition root.
+pub struct StorageServices {
+    /// Conversation persistence.
+    pub chats: tessari_chat_storage::chats::ChatService,
+    /// Skills registry.
+    pub skills: tessari_chat_storage::skills::SkillsService,
+    /// Installed engines registry.
+    pub engines: tessari_chat_storage::engines::EnginesService,
+}
+
 pub struct StorageStore {
-    chats: tessari_chat_storage::chats::ChatService,
-    skills: tessari_chat_storage::skills::SkillsService,
+    services: StorageServices,
+    /// Root of the installed engines (`<data root>/engines`).
+    engines_root: PathBuf,
     /// Folders scanned for system and installed skills (source, dir).
     skill_dirs: Vec<(&'static str, PathBuf)>,
     engine: Arc<dyn Engine>,
@@ -69,8 +80,8 @@ pub struct StorageStore {
 impl StorageStore {
     /// Composes the store from opened storage and the configured engine.
     pub fn new(
-        chats: tessari_chat_storage::chats::ChatService,
-        skills: tessari_chat_storage::skills::SkillsService,
+        services: StorageServices,
+        engines_root: PathBuf,
         skill_dirs: Vec<(&'static str, PathBuf)>,
         engine: Arc<dyn Engine>,
         engine_id: EngineId,
@@ -80,8 +91,8 @@ impl StorageStore {
         let slot_engine = engine.clone();
         let slot_id = engine_id.clone();
         Self {
-            chats,
-            skills,
+            services,
+            engines_root,
             skill_dirs,
             engine,
             engine_id,
@@ -111,6 +122,12 @@ impl StorageStore {
             .always_allow
             .lock()
             .map(|mut set| set.insert(name.to_string()));
+    }
+
+    /// Graceful shutdown: unloads the active engine so its server process
+    /// (llama.cpp / MLX sidecar child) is terminated before the app exits.
+    pub async fn shutdown(&self) -> std::result::Result<(), String> {
+        <Self as ChatStore>::unload_model(self).await
     }
 
     fn installed_skills_dir(&self) -> std::result::Result<PathBuf, String> {
@@ -225,10 +242,19 @@ fn to_skill_item(row: tessari_chat_storage::skills::SkillRecord) -> tessari_chat
     }
 }
 
+fn to_engine_item(row: tessari_chat_storage::engines::EngineRecord) -> tessari_chat_ui::EngineItem {
+    tessari_chat_ui::EngineItem {
+        id: row.id,
+        version: row.version,
+        install_path: row.install_path,
+    }
+}
+
 #[async_trait::async_trait]
 impl ChatStore for StorageStore {
     async fn load_chats(&self) -> std::result::Result<Vec<Chat>, String> {
-        self.chats
+        self.services
+            .chats
             .list_chats()
             .await
             .map_err(|error| error.to_string())
@@ -238,7 +264,8 @@ impl ChatStore for StorageStore {
         &self,
         project_id: Option<tessari_chat_types::ProjectId>,
     ) -> std::result::Result<Chat, String> {
-        self.chats
+        self.services
+            .chats
             .create_chat(None, project_id)
             .await
             .map_err(|error| error.to_string())
@@ -249,7 +276,8 @@ impl ChatStore for StorageStore {
         chat_id: ChatId,
         title: String,
     ) -> std::result::Result<Chat, String> {
-        self.chats
+        self.services
+            .chats
             .rename_chat(chat_id, title)
             .await
             .map_err(|error| error.to_string())
@@ -258,7 +286,8 @@ impl ChatStore for StorageStore {
     async fn load_projects(
         &self,
     ) -> std::result::Result<Vec<tessari_chat_core::chats::ChatProject>, String> {
-        self.chats
+        self.services
+            .chats
             .list_projects()
             .await
             .map_err(|error| error.to_string())
@@ -268,7 +297,8 @@ impl ChatStore for StorageStore {
         &self,
         name: String,
     ) -> std::result::Result<tessari_chat_core::chats::ChatProject, String> {
-        self.chats
+        self.services
+            .chats
             .create_project(Some(name))
             .await
             .map_err(|error| error.to_string())
@@ -279,7 +309,8 @@ impl ChatStore for StorageStore {
         project_id: tessari_chat_types::ProjectId,
         name: String,
     ) -> std::result::Result<tessari_chat_core::chats::ChatProject, String> {
-        self.chats
+        self.services
+            .chats
             .rename_project(project_id, name)
             .await
             .map_err(|error| error.to_string())
@@ -289,7 +320,8 @@ impl ChatStore for StorageStore {
         &self,
         project_id: tessari_chat_types::ProjectId,
     ) -> std::result::Result<(), String> {
-        self.chats
+        self.services
+            .chats
             .delete_project(project_id)
             .await
             .map_err(|error| error.to_string())
@@ -354,6 +386,7 @@ impl ChatStore for StorageStore {
 
     async fn load_skills(&self) -> std::result::Result<Vec<tessari_chat_ui::SkillItem>, String> {
         let rows = self
+            .services
             .skills
             .list()
             .await
@@ -362,7 +395,7 @@ impl ChatStore for StorageStore {
     }
 
     async fn refresh_skills(&self) -> std::result::Result<Vec<tessari_chat_ui::SkillItem>, String> {
-        let skills = self.skills.clone();
+        let skills = self.services.skills.clone();
         let dirs = self.skill_dirs.clone();
         bridge(async move { refresh_skills_inner(skills, dirs).await }).await
     }
@@ -371,7 +404,7 @@ impl ChatStore for StorageStore {
         &self,
         file: String,
     ) -> std::result::Result<Vec<tessari_chat_ui::SkillItem>, String> {
-        let skills = self.skills.clone();
+        let skills = self.services.skills.clone();
         let dirs = self.skill_dirs.clone();
         let installed = self.installed_skills_dir()?;
         bridge(async move {
@@ -388,7 +421,7 @@ impl ChatStore for StorageStore {
         &self,
         folder: String,
     ) -> std::result::Result<Vec<tessari_chat_ui::SkillItem>, String> {
-        let skills = self.skills.clone();
+        let skills = self.services.skills.clone();
         let dirs = self.skill_dirs.clone();
         bridge(async move {
             let skill_md = std::path::Path::new(&folder).join("SKILL.md");
@@ -402,6 +435,94 @@ impl ChatStore for StorageStore {
             refresh_skills_inner(skills, dirs).await
         })
         .await
+    }
+
+    async fn load_engines(&self) -> std::result::Result<Vec<tessari_chat_ui::EngineItem>, String> {
+        let engines = self.services.engines.clone();
+        bridge(async move { engines.list().await.map_err(|error| error.to_string()) })
+            .await
+            .map(|rows| rows.into_iter().map(to_engine_item).collect())
+    }
+
+    async fn check_engine_updates(&self) -> std::result::Result<Option<String>, String> {
+        bridge(async move {
+            tessari_chat_infrastructure::engines::latest_macos_release()
+                .await
+                .map(|release| release.map(|release| release.tag))
+                .map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    async fn install_engine(
+        &self,
+        tag: String,
+    ) -> std::result::Result<Vec<tessari_chat_ui::EngineItem>, String> {
+        let engines = self.services.engines.clone();
+        let engines_root = self.engines_root.clone();
+        bridge(async move {
+            let release = tessari_chat_infrastructure::engines::latest_macos_release()
+                .await
+                .map_err(|error| error.to_string())?
+                .filter(|release| tag.is_empty() || release.tag == tag)
+                .ok_or_else(|| format!("no installable llama.cpp build found for tag {tag}"))?;
+            let installed =
+                tessari_chat_infrastructure::engines::install_llamacpp(&release, &engines_root)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            let previous = engines
+                .get("llama.cpp")
+                .await
+                .map_err(|error| error.to_string())?;
+            engines
+                .register(
+                    "llama.cpp".to_string(),
+                    tessari_chat_storage::engines::EngineKind::Language,
+                    installed.tag.clone(),
+                    installed.install_path.to_string_lossy().into_owned(),
+                    release.asset_url.clone(),
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            // The new build smoke-ran: only now drop the previous install.
+            if let Some(previous) = previous {
+                if previous.install_path != installed.install_path {
+                    let old = std::path::PathBuf::from(&previous.install_path);
+                    if old.exists() {
+                        tessari_chat_infrastructure::engines::remove_install(&old)
+                            .await
+                            .map_err(|error| error.to_string())?;
+                    }
+                }
+            }
+            engines.list().await.map_err(|error| error.to_string())
+        })
+        .await
+        .map(|rows| rows.into_iter().map(to_engine_item).collect())
+    }
+
+    async fn remove_engine(
+        &self,
+        id: String,
+    ) -> std::result::Result<Vec<tessari_chat_ui::EngineItem>, String> {
+        let engines = self.services.engines.clone();
+        bridge(async move {
+            if let Some(record) = engines.get(&id).await.map_err(|error| error.to_string())? {
+                let path = std::path::PathBuf::from(&record.install_path);
+                if path.exists() {
+                    tessari_chat_infrastructure::engines::remove_install(&path)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            engines
+                .remove(&id)
+                .await
+                .map_err(|error| error.to_string())?;
+            engines.list().await.map_err(|error| error.to_string())
+        })
+        .await
+        .map(|rows| rows.into_iter().map(to_engine_item).collect())
     }
 
     fn download_model(
@@ -448,11 +569,13 @@ impl ChatStore for StorageStore {
         content: String,
         attachment_path: Option<String>,
     ) -> std::result::Result<Chat, String> {
-        self.chats
+        self.services
+            .chats
             .append_message(chat_id, Role::User, content, attachment_path)
             .await
             .map_err(|error| error.to_string())?;
-        self.chats
+        self.services
+            .chats
             .get_chat(chat_id)
             .await
             .map_err(|error| error.to_string())
@@ -463,7 +586,8 @@ impl ChatStore for StorageStore {
         chat_id: ChatId,
         working_dir: String,
     ) -> std::result::Result<Chat, String> {
-        self.chats
+        self.services
+            .chats
             .set_chat_working_dir(chat_id, working_dir)
             .await
             .map_err(|error| error.to_string())
@@ -567,7 +691,8 @@ impl ChatStore for StorageStore {
     }
 
     async fn delete_chat(&self, chat_id: ChatId) -> std::result::Result<(), String> {
-        self.chats
+        self.services
+            .chats
             .delete_chat(chat_id)
             .await
             .map_err(|error| error.to_string())
@@ -579,8 +704,8 @@ impl ChatStore for StorageStore {
         content: String,
         attachment_path: Option<String>,
     ) -> futures::stream::BoxStream<'static, std::result::Result<StreamEvent, String>> {
-        let chats = self.chats.clone();
-        let skills_service = self.skills.clone();
+        let chats = self.services.chats.clone();
+        let skills_service = self.services.skills.clone();
         let fallback = (self.engine.clone(), self.engine_id.clone());
         let active_slot = self.active.clone();
         let cancel = self.reply_cancel.clone();

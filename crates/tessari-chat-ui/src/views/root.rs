@@ -91,6 +91,22 @@ pub trait ChatStore: Send + Sync {
         &self,
         folder: String,
     ) -> std::result::Result<Vec<crate::app::SkillItem>, String>;
+
+    /// Lists the installed-engines registry.
+    async fn load_engines(&self) -> std::result::Result<Vec<crate::app::EngineItem>, String>;
+    /// Checks the llama.cpp releases API for the newest installable build.
+    async fn check_engine_updates(&self) -> std::result::Result<Option<String>, String>;
+    /// Installs (or updates to) the given build tag (empty = newest) and
+    /// returns the refreshed registry.
+    async fn install_engine(
+        &self,
+        tag: String,
+    ) -> std::result::Result<Vec<crate::app::EngineItem>, String>;
+    /// Removes an engine (files + registry row) and returns the registry.
+    async fn remove_engine(
+        &self,
+        id: String,
+    ) -> std::result::Result<Vec<crate::app::EngineItem>, String>;
     /// Persists a user message (optionally with an attachment) in the conversation.
     async fn append_user_message(
         &self,
@@ -209,6 +225,9 @@ pub struct RootView {
     pub(crate) messages_scroll: gpui::ScrollHandle,
     /// Last rendered message count (detects new messages for auto-scroll).
     pub(crate) seen_message_count: usize,
+    /// In-flight download forwarding tasks, keyed by `repo/file`; dropping a
+    /// task cancels the download (the store stream aborts on drop).
+    download_tasks: std::collections::HashMap<String, gpui::Task<()>>,
 }
 
 impl RootView {
@@ -237,11 +256,13 @@ impl RootView {
             catalog_search_input,
             messages_scroll: gpui::ScrollHandle::default(),
             seen_message_count: 0,
+            download_tasks: std::collections::HashMap::new(),
         };
         view.reload_chats(cx);
         view.reload_models(cx);
         view.reload_projects(cx);
         view.refresh_skills(cx);
+        view.refresh_engines(cx);
         let store = view.store.clone();
         cx.spawn(async move |this, cx| {
             let label = store.engine_label().await;
@@ -290,6 +311,61 @@ impl RootView {
         cx.spawn(async move |this, cx| {
             let message = match store.discover_models().await {
                 Ok(models) => Message::ModelsLoaded(models),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    /// Loads the installed-engines registry into the app state.
+    pub(crate) fn refresh_engines(&self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.load_engines().await {
+                Ok(engines) => Message::EnginesLoaded(engines),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    /// Runs the engine update check and stores the newest build tag.
+    pub(crate) fn check_engine_updates(&mut self, cx: &mut Context<Self>) {
+        self.dispatch(Message::EngineBusy(true), cx);
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.check_engine_updates().await {
+                Ok(tag) => Message::EngineLatestChecked(tag),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    /// Installs (or updates to) a build; the registry reloads on completion.
+    pub(crate) fn install_engine(&mut self, tag: String, cx: &mut Context<Self>) {
+        self.dispatch(Message::EngineBusy(true), cx);
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.install_engine(tag).await {
+                Ok(engines) => Message::EnginesLoaded(engines),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    /// Removes an engine; the registry reloads on completion.
+    pub(crate) fn remove_engine(&mut self, id: String, cx: &mut Context<Self>) {
+        self.dispatch(Message::EngineBusy(true), cx);
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.remove_engine(id).await {
+                Ok(engines) => Message::EnginesLoaded(engines),
                 Err(error) => Message::Error(error),
             };
             let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
@@ -609,20 +685,23 @@ impl RootView {
             cx,
         );
         let store = self.store.clone();
-        cx.spawn(async move |this, cx| {
+        let task_key = key.clone();
+        let task = cx.spawn(async move |this, cx| {
             let mut stream = store.download_model(&repo, file);
             use futures::StreamExt;
             while let Some(event) = stream.next().await {
                 let message = match event {
                     Ok(DownloadEvent::Total { total }) => Message::DownloadTotal {
-                        key: key.clone(),
+                        key: task_key.clone(),
                         total,
                     },
                     Ok(DownloadEvent::Progress { downloaded }) => Message::DownloadProgress {
-                        key: key.clone(),
+                        key: task_key.clone(),
                         downloaded,
                     },
-                    Ok(DownloadEvent::Finished) => Message::DownloadFinished { key: key.clone() },
+                    Ok(DownloadEvent::Finished) => Message::DownloadFinished {
+                        key: task_key.clone(),
+                    },
                     Err(error) => Message::Error(error),
                 };
                 let done = matches!(
@@ -636,8 +715,26 @@ impl RootView {
             }
             // The new file must show up in the Downloaded list.
             let _ = this.update(&mut *cx, |this, cx| this.reload_models(cx));
-        })
-        .detach();
+            // The task finished on its own; drop the handle from the map.
+            let _ = this.update(&mut *cx, |this, _cx| {
+                this.download_tasks.remove(&task_key);
+            });
+        });
+        self.download_tasks.insert(key, task);
+    }
+
+    /// Cancels a running download: dropping the forwarding task drops the
+    /// store stream, which aborts the download; the row leaves the list.
+    pub(crate) fn cancel_download(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(task) = self.download_tasks.remove(key) {
+            drop(task);
+        }
+        self.dispatch(
+            Message::DownloadCancelled {
+                key: key.to_string(),
+            },
+            cx,
+        );
     }
 
     /// Sends the draft and streams the assistant reply.
@@ -831,7 +928,7 @@ fn composer_bar(
                 } else {
                     Button::new("send-conversation")
                         .primary()
-                        .label("Send \u{27a4}")
+                        .child(super::icon_trail("Send", "\u{27a4}"))
                         .on_click(
                             cx.listener(|this, event, window, cx| this.send(event, window, cx)),
                         )
@@ -1520,23 +1617,74 @@ impl Render for RootView {
         };
 
         let error_banner = self.state.last_error.as_ref().map(|error| {
-            h_flex()
+            // A raw engine error can be one huge JSON line; showing it whole
+            // stretches the window horizontally. Collapse all whitespace into
+            // a single-line preview and offer the full text on demand.
+            let expanded = self.state.error_expanded;
+            let preview: String = error
+                .chars()
+                .map(|ch| if ch.is_whitespace() { ' ' } else { ch })
+                .collect::<String>()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(180)
+                .collect();
+            let preview = if error.chars().count() > 180 || error.contains('\n') {
+                format!("{preview}…")
+            } else {
+                preview
+            };
+            let mut banner = v_flex()
                 .w_full()
                 .rounded(px(theme.radius_interactive))
                 .bg(t.error.opacity(0.15))
                 .px_3()
                 .py_2()
-                .justify_between()
-                .items_center()
-                .child(div().text_sm().text_color(t.error).child(error.clone()))
+                .gap(px(2.0))
                 .child(
-                    Button::new("dismiss-error")
-                        .ghost()
-                        .label("Dismiss")
-                        .on_click(cx.listener(|this, _event, _window, cx| {
-                            this.dispatch(Message::DismissError, cx);
-                        })),
-                )
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap(px(theme.space_2))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_sm()
+                                .text_color(t.error)
+                                .child(if expanded { String::new() } else { preview }),
+                        )
+                        .child(
+                            Button::new("toggle-error")
+                                .ghost()
+                                .label(if expanded { "▸ Hide" } else { "▾ Details" })
+                                .on_click(cx.listener(|this, _event, _window, cx| {
+                                    this.dispatch(Message::ToggleErrorExpanded, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("dismiss-error")
+                                .ghost()
+                                .label("Dismiss")
+                                .on_click(cx.listener(|this, _event, _window, cx| {
+                                    this.dispatch(Message::DismissError, cx);
+                                })),
+                        ),
+                );
+            if expanded {
+                banner = banner.child(
+                    div()
+                        .w_full()
+                        .text_xs()
+                        .text_color(t.error)
+                        .whitespace_normal()
+                        .child(error.clone()),
+                );
+            }
+            banner
         });
 
         let confirm_dialog = self.state.confirm_delete.map(|subject| {
@@ -1788,6 +1936,18 @@ fn downloads_window(
                         format!("{percent} · {size} · {speed}")
                     }),
             )
+            .child(if download.done {
+                div().into_any_element()
+            } else {
+                let key = download.key.clone();
+                Button::new(format!("cancel-{}", download.key))
+                    .ghost()
+                    .label("Cancel")
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.cancel_download(&key, cx);
+                    }))
+                    .into_any_element()
+            })
     });
     let empty = this.state.downloads.is_empty();
     div()

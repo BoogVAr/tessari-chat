@@ -54,6 +54,16 @@ pub(super) fn sidebar(
                         .child(tessari_chat_constants::APP_VERSION),
                 ),
         )
+        // Chats live at the top of the panel and scroll when there are many.
+        .child(
+            div()
+                .id("chat-list-scroll")
+                .flex_1()
+                .min_h(px(64.0))
+                .overflow_y_scroll()
+                .child(super::chat_tree::chat_tree(this, theme, cx)),
+        )
+        // Everything else (navigation, new chat, active model) sits below.
         .child(
             v_flex()
                 .gap(px(theme.space_1))
@@ -106,11 +116,10 @@ pub(super) fn sidebar(
         .child(
             Button::new("new-chat")
                 .primary()
-                .label("\u{2795} New chat")
+                .child(super::icon_lead("\u{ff0b}", "New chat"))
                 .w_full()
                 .on_click(cx.listener(|this, event, window, cx| this.new_chat(event, window, cx))),
         )
-        .child(super::chat_tree::chat_tree(this, theme, cx))
         .child(loaded_model_block(this, theme, cx))
 }
 
@@ -144,7 +153,13 @@ fn nav_entry(
             h_flex()
                 .gap(px(theme.space_2))
                 .items_center()
-                .child(div().text_color(t.text_secondary).child(icon))
+                .child(
+                    div()
+                        .text_xl()
+                        .flex_none()
+                        .text_color(t.text_secondary)
+                        .child(icon),
+                )
                 .child(label),
         )
         .on_click(cx.listener(move |this, _event, _window, cx| {

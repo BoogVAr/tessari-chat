@@ -137,8 +137,12 @@ fn main() -> Result<()> {
         })
         .unwrap_or_default();
     let store = Arc::new(StorageStore::new(
-        storage.chats(),
-        storage.skills(),
+        tessari_chat_app::StorageServices {
+            chats: storage.chats(),
+            skills: storage.skills(),
+            engines: storage.engines(),
+        },
+        root.join(tessari_chat_constants::ENGINES_DIR),
         skill_dirs,
         engine.clone(),
         engine_id.clone(),
@@ -149,6 +153,23 @@ fn main() -> Result<()> {
 
     gpui_platform::application().run(move |cx: &mut gpui::App| {
         gpui_component::init(cx);
+        // Graceful shutdown: unload the active engine (kills the llama.cpp /
+        // MLX server child process) before the process exits. The
+        // subscription must stay alive for the whole run; dropping it would
+        // unregister the quit hook.
+        let store_for_quit = store.clone();
+        let _quit_subscription = cx.on_app_quit(move |_app| {
+            let store = store_for_quit.clone();
+            async move {
+                // The quit observer runs on the GPUI executor; engine
+                // teardown is tokio work, so bridge onto the shared runtime.
+                if let Err(error) =
+                    tessari_chat_app::bridge(async move { store.shutdown().await }).await
+                {
+                    eprintln!("engine unload during shutdown failed: {error}");
+                }
+            }
+        });
         let bounds = gpui::Bounds::new(
             gpui::point(gpui::px(120.0), gpui::px(90.0)),
             gpui::size(gpui::px(1280.0), gpui::px(840.0)),

@@ -7,11 +7,14 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::Input;
-use gpui_component::{h_flex, v_flex};
+use gpui_component::{h_flex, v_flex, Disableable};
 
 use crate::app::Message;
 
 use super::RootView;
+
+/// Engine row identity for the known third-party engines.
+const LLAMACPP_ID: &str = "llama.cpp";
 
 /// A model discovered on this machine.
 #[derive(Debug, Clone)]
@@ -110,8 +113,10 @@ pub(super) fn models_panel(
         .is_ok();
 
     let mut panel = v_flex()
+        .id("models-scroll")
         .flex_1()
         .h_full()
+        .overflow_y_scroll()
         .p_6()
         .gap(px(theme.space_4))
         .child(
@@ -153,7 +158,7 @@ pub(super) fn models_panel(
                 .child(if loaded {
                     Button::new("unload-model")
                         .outline()
-                        .label("\u{23fb} Unload")
+                        .child(super::icon_lead("\u{23fb}", "Unload"))
                         .on_click(cx.listener(|this, _event, _window, cx| {
                             super::RootView::unload_model(this, cx);
                         }))
@@ -226,7 +231,7 @@ pub(super) fn models_panel(
         .child(
             Button::new("load-selected")
                 .primary()
-                .label("\u{25b6} Load selected model")
+                .child(super::icon_lead("\u{25b6}", "Load selected model"))
                 .on_click(cx.listener(|this, _event, _window, cx| {
                     if this.state.loading_model.is_some() {
                         return;
@@ -260,7 +265,122 @@ pub(super) fn models_panel(
                 .iter()
                 .map(|model| model_row(this, model, loading.as_deref(), theme, cx)),
         );
+    panel = panel.child(engines_block(this, theme, cx));
     panel
+}
+
+/// The engines block: known third-party engines with install state and the
+/// check / install / update / remove actions.
+fn engines_block(
+    this: &RootView,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let t = theme.colors;
+    let installed = this
+        .state
+        .engines
+        .iter()
+        .find(|engine| engine.id == LLAMACPP_ID);
+    let busy = this.state.engine_busy;
+    let latest = this.state.engine_latest.clone();
+    let update_available = match (&installed, &latest) {
+        (Some(engine), Some(tag)) => engine.version != *tag,
+        (None, Some(_)) => true,
+        _ => false,
+    };
+    let status = match installed {
+        Some(engine) => format!("Installed · {}", engine.version),
+        None => "Not installed".to_string(),
+    };
+    let detail = installed.map_or_else(
+        || "Prebuilt builds from ggml-org/llama.cpp".to_string(),
+        |engine| engine.install_path.clone(),
+    );
+    let install_tag = latest.clone().unwrap_or_default();
+
+    let mut actions = h_flex().gap(px(theme.space_2)).items_center().child(
+        Button::new("engine-check")
+            .outline()
+            .child(super::icon_lead("\u{27f3}", "Check for updates"))
+            .disabled(busy)
+            .on_click(cx.listener(|this, _event, _window, cx| {
+                super::RootView::check_engine_updates(this, cx);
+            })),
+    );
+    if installed.is_none() {
+        actions = actions.child(
+            Button::new("engine-install")
+                .primary()
+                .child(super::icon_lead("\u{2b07}", "Install"))
+                .disabled(busy)
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    super::RootView::install_engine(this, install_tag.clone(), cx);
+                })),
+        );
+    }
+    if update_available {
+        let tag = latest.clone().unwrap_or_default();
+        let label = match installed {
+            Some(_) => format!("Update to {tag}"),
+            None => format!("Install {tag}"),
+        };
+        actions = actions.child(
+            Button::new("engine-update")
+                .primary()
+                .child(super::icon_lead("\u{2b07}", label))
+                .disabled(busy)
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    super::RootView::install_engine(this, tag.clone(), cx);
+                })),
+        );
+    }
+    if let Some(engine) = installed {
+        let id = engine.id.clone();
+        actions = actions.child(
+            Button::new("engine-remove")
+                .outline()
+                .child(super::icon_lead("\u{23fb}", "Remove"))
+                .disabled(busy)
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    super::RootView::remove_engine(this, id.clone(), cx);
+                })),
+        );
+    }
+
+    v_flex()
+        .gap(px(theme.space_2))
+        .child(model_section_label(
+            "Engines",
+            this.state.engines.len(),
+            theme,
+        ))
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap(px(theme.space_3))
+                .rounded(px(theme.radius_card))
+                .border_1()
+                .border_color(t.border)
+                .px_4()
+                .py_3()
+                .bg(t.surface_raised)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.text_primary)
+                                .child(status),
+                        )
+                        .child(div().text_xs().text_color(t.text_secondary).child(detail)),
+                )
+                .child(actions),
+        )
 }
 
 fn model_section_label(

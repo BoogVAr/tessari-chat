@@ -112,12 +112,20 @@ pub struct AppState {
     pub skills_loaded: bool,
     /// Active skills tab.
     pub skills_tab: SkillsTab,
+    /// Installed engines registry, loaded at startup and after each action.
+    pub engines: Vec<EngineItem>,
+    /// Newest installable llama.cpp build (from the last update check).
+    pub engine_latest: Option<String>,
+    /// An engine install/update/remove/check is running.
+    pub engine_busy: bool,
     /// Sidebar search filter (ephemeral).
     pub chat_filter: String,
     /// Whether the chat list has been loaded at least once.
     pub chats_loaded: bool,
     /// Last error, kept as data with recovery (cleared on next action).
     pub last_error: Option<String>,
+    /// Whether the error banner shows the full text or a one-line preview.
+    pub error_expanded: bool,
     /// In-progress assistant reply (ephemeral streaming buffer).
     pub streaming: Option<StreamingReply>,
     /// Write-tool calls waiting for approval, docked above the composer.
@@ -246,6 +254,17 @@ pub struct SkillItem {
     pub source: String,
     /// Directory holding the skill's SKILL.md.
     pub path: String,
+}
+
+/// One installed inference engine from the registry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineItem {
+    /// Registry key: the engine id (`llama.cpp`).
+    pub id: String,
+    /// Installed build/version.
+    pub version: String,
+    /// Absolute path of the installed engine directory.
+    pub install_path: String,
 }
 
 /// Skills tab selection.
@@ -422,6 +441,17 @@ pub enum Message {
         /// Key: `repo/file`.
         key: String,
     },
+    /// A download was cancelled by the user (row + task are dropped).
+    DownloadCancelled {
+        /// Key: `repo/file`.
+        key: String,
+    },
+    /// The installed-engines registry changed (load/install/remove).
+    EnginesLoaded(Vec<EngineItem>),
+    /// The update check answered with the newest installable build tag.
+    EngineLatestChecked(Option<String>),
+    /// An engine action started or finished (buttons follow this).
+    EngineBusy(bool),
     /// Toggles the downloads queue window.
     ToggleDownloadsWindow,
     /// Folds/unfolds one message in the conversation view.
@@ -492,6 +522,8 @@ pub enum Message {
     Error(String),
     /// Dismiss the current error.
     DismissError,
+    /// Expand/collapse the full error text in the banner.
+    ToggleErrorExpanded,
 }
 
 impl AppState {
@@ -659,6 +691,9 @@ impl AppState {
                     download.done = true;
                 }
             }
+            Message::DownloadCancelled { key } => {
+                self.downloads.retain(|download| download.key != key);
+            }
             Message::ToggleDownloadsWindow => {
                 self.show_downloads = !self.show_downloads;
             }
@@ -671,6 +706,15 @@ impl AppState {
                 self.skills = skills;
                 self.skills_loaded = true;
             }
+            Message::EnginesLoaded(engines) => {
+                self.engines = engines;
+                self.engine_busy = false;
+            }
+            Message::EngineLatestChecked(tag) => {
+                self.engine_latest = tag;
+                self.engine_busy = false;
+            }
+            Message::EngineBusy(busy) => self.engine_busy = busy,
             Message::SelectSkillsTab(tab) => self.skills_tab = tab,
             Message::ReplyStarted => {
                 self.streaming = Some(StreamingReply {
@@ -752,9 +796,12 @@ impl AppState {
                 self.streaming = None;
                 self.pending_user = None;
                 self.pending_attachment = None;
+                self.engine_busy = false;
+                self.error_expanded = false;
                 self.last_error = Some(message);
             }
             Message::DismissError => self.last_error = None,
+            Message::ToggleErrorExpanded => self.error_expanded = !self.error_expanded,
         }
     }
 

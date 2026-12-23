@@ -6,4 +6,4 @@ pub mod store;
 
 pub use error::{Error, Result};
 pub use runtime::{bridge, tokio_runtime};
-pub use store::{llama_server_binary, ActiveEngine, StorageStore};
+pub use store::{llama_server_binary, ActiveEngine, StorageServices, StorageStore};
