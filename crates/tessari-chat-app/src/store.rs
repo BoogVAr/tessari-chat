@@ -1873,7 +1873,7 @@ impl ChatStore for StorageStore {
         let log_file = self.log_file.clone();
         // Registered skill folders are readable by the tools in addition to
         // the chat's working directory (the skills note gives their paths).
-        let skill_roots: Vec<PathBuf> =
+        let mut skill_roots: Vec<PathBuf> =
             self.skill_dirs.iter().map(|(_, dir)| dir.clone()).collect();
         // Events are forwarded as they arrive (live tokens), not collected:
         // the worker sends into the channel right after each engine event.
@@ -1919,7 +1919,19 @@ impl ChatStore for StorageStore {
             // Ephemeral system note (never persisted): tells the model which
             // skills exist and where each SKILL.md lives.
             let skills_note = match skills_service.list().await {
-                Ok(records) if !records.is_empty() => Some(skills_context_note(&records)),
+                Ok(records) if !records.is_empty() => {
+                    // The note hands the model each skill's absolute folder,
+                    // so the tools must accept those folders too — custom
+                    // registrations live outside skill_dirs and were refused
+                    // as "path escapes the working directory" before.
+                    for record in &records {
+                        let folder = std::path::PathBuf::from(&record.path);
+                        if !skill_roots.contains(&folder) {
+                            skill_roots.push(folder);
+                        }
+                    }
+                    Some(skills_context_note(&records))
+                }
                 _ => None,
             };
             // The default system prompt (Settings screen) leads the history
@@ -2205,19 +2217,31 @@ impl ChatStore for StorageStore {
                             _ => "error: not approved by the user".to_string(),
                         }
                     };
+                    let failed = output.starts_with("error:");
+                    let detail = if failed {
+                        // Char counts alone made tool failures undiagnosable
+                        // in the event log ("read_file -> 89 chars (failed)"
+                        // said nothing about WHY) — record the message too,
+                        // capped so a huge tool output cannot flood the ring.
+                        let text = output.as_str();
+                        let cut = text
+                            .char_indices()
+                            .nth(160)
+                            .map(|(idx, _)| idx)
+                            .unwrap_or(text.len());
+                        format!(": {}", &text[..cut])
+                    } else {
+                        String::new()
+                    };
                     record_event(
                         &event_log,
                         &log_file,
                         "tool",
-                        &format!(
-                            "{name} -> {} chars{}",
-                            output.len(),
-                            if output.starts_with("error:") {
-                                " (failed)"
-                            } else {
-                                ""
-                            }
-                        ),
+                        &format!("{name} -> {} chars{}{detail}", output.len(), if failed {
+                            " (failed)"
+                        } else {
+                            ""
+                        }),
                     );
                     if let Err(error) = chats
                         .append_message(
