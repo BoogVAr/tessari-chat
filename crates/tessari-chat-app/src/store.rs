@@ -574,6 +574,9 @@ impl ChatStore for StorageStore {
                             text.push_str(&delta);
                             send(Ok(StreamEvent::Token(delta)));
                         }
+                        Ok(EngineEvent::Reasoning { delta }) => {
+                            send(Ok(StreamEvent::Reasoning(delta)));
+                        }
                         Ok(EngineEvent::ToolCall {
                             name, arguments, ..
                         }) => {

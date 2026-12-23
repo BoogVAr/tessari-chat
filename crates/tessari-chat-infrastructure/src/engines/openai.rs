@@ -122,6 +122,10 @@ struct ApiChoice {
 #[derive(serde::Deserialize)]
 struct ApiDelta {
     content: Option<String>,
+    /// DeepSeek-style reasoning field used by OpenAI-compatible servers.
+    reasoning_content: Option<String>,
+    /// OpenAI-style reasoning field (o-series and pass-through servers).
+    reasoning: Option<String>,
     #[serde(default)]
     tool_calls: Vec<ApiToolCallFragment>,
 }
@@ -362,6 +366,13 @@ fn push_event(
             }
             for choice in chunk.choices {
                 if let Some(delta) = choice.delta {
+                    if let Some(reasoning) = delta
+                        .reasoning_content
+                        .or(delta.reasoning)
+                        .filter(|text| !text.is_empty())
+                    {
+                        output.push_back(Ok(EngineEvent::Reasoning { delta: reasoning }));
+                    }
                     if let Some(content) = delta.content {
                         if !content.is_empty() {
                             output.push_back(Ok(EngineEvent::Token { delta: content }));
@@ -414,5 +425,23 @@ mod tests {
         assert_eq!(json["type"], "function");
         assert_eq!(json["function"]["name"], "list_files");
         assert!(json.get("tool_type").is_none());
+    }
+
+    #[test]
+    fn reasoning_fields_parse_into_reasoning_events() {
+        // Servers emit either DeepSeek-style "reasoning_content" or an
+        // OpenAI-style "reasoning" delta; both must surface as Reasoning.
+        for field in ["reasoning_content", "reasoning"] {
+            let chunk = format!(r#"{{"choices":[{{"delta":{{"{field}":"let me think"}}}}]}}"#);
+            let mut output = std::collections::VecDeque::new();
+            let mut tool_calls = std::collections::BTreeMap::new();
+            push_event(&EngineId::new("test"), &mut output, &mut tool_calls, &chunk);
+            match output.pop_front() {
+                Some(Ok(EngineEvent::Reasoning { delta })) => {
+                    assert_eq!(delta, "let me think");
+                }
+                other => panic!("unexpected event for {field}: {other:?}"),
+            }
+        }
     }
 }

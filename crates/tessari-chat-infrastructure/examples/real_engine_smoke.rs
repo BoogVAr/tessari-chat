@@ -51,6 +51,9 @@ async fn main() {
                 use std::io::Write;
                 let _ = std::io::stdout().flush();
             }
+            Ok(tessari_chat_core::engines::EngineEvent::Reasoning { delta }) => {
+                eprintln!("[reasoning] {delta}")
+            }
             Ok(tessari_chat_core::engines::EngineEvent::Usage {
                 completion_tokens, ..
             }) => {

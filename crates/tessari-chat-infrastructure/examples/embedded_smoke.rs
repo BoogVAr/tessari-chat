@@ -54,6 +54,7 @@ async fn main() {
                 use std::io::Write;
                 let _ = std::io::stdout().flush();
             }
+            Ok(EngineEvent::Reasoning { delta }) => eprintln!("[reasoning] {delta}"),
             Ok(EngineEvent::Usage {
                 completion_tokens, ..
             }) => {

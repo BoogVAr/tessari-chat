@@ -138,6 +138,8 @@ pub trait ChatStore: Send + Sync {
 pub enum StreamEvent {
     /// A chunk of assistant text.
     Token(String),
+    /// A chunk of the model's reasoning (thinking) text.
+    Reasoning(String),
     /// Final usage statistics.
     Usage {
         /// Prompt tokens.
@@ -651,6 +653,7 @@ impl RootView {
                 while let Some(event) = stream.next().await {
                     let message = match event {
                         Ok(StreamEvent::Token(delta)) => Message::ReplyToken { delta },
+                        Ok(StreamEvent::Reasoning(delta)) => Message::ReplyReasoning { delta },
                         Ok(StreamEvent::Usage {
                             prompt_tokens,
                             completion_tokens,
@@ -1083,6 +1086,40 @@ impl Render for RootView {
                                         ),
                                     )),
                             );
+                            if !reply.reasoning.is_empty() {
+                                let marker = if reply.reasoning_shown {
+                                    "\u{25be}"
+                                } else {
+                                    "\u{25b8}"
+                                };
+                                column = column.child(
+                                    div()
+                                        .id("reasoning-toggle")
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .text_color(t.text_secondary)
+                                        .child(format!(
+                                            "{marker} Reasoning · {} chars",
+                                            reply.reasoning.chars().count()
+                                        ))
+                                        .on_click(cx.listener(|this, _event, _window, cx| {
+                                            this.dispatch(Message::ToggleReasoning, cx);
+                                        })),
+                                );
+                                if reply.reasoning_shown {
+                                    column = column.child(
+                                        div()
+                                            .rounded(px(theme.radius_card))
+                                            .px_3()
+                                            .py_2()
+                                            .max_w(px(640.0))
+                                            .bg(t.surface_raised)
+                                            .text_color(t.text_secondary)
+                                            .text_xs()
+                                            .child(reply.reasoning.clone()),
+                                    );
+                                }
+                            }
                             if !reply.tools_used.is_empty() {
                                 column = column.child(
                                     h_flex().gap(px(theme.space_2)).items_center().children(

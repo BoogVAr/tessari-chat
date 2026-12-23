@@ -288,6 +288,10 @@ pub enum NavSection {
 pub struct StreamingReply {
     /// Text received so far.
     pub text: String,
+    /// Reasoning (thinking) text received so far.
+    pub reasoning: String,
+    /// Whether the reasoning block is expanded (click to toggle).
+    pub reasoning_shown: bool,
     /// Generated tokens counted from the stream.
     pub tokens: u64,
     /// Prompt tokens reported by the engine.
@@ -421,6 +425,13 @@ pub enum Message {
         /// Text delta.
         delta: String,
     },
+    /// Next chunk of the model's reasoning.
+    ReplyReasoning {
+        /// Reasoning delta.
+        delta: String,
+    },
+    /// Toggles the reasoning block of the streaming reply.
+    ToggleReasoning,
     /// Usage statistics arrived.
     ReplyUsage {
         /// Prompt tokens.
@@ -622,6 +633,8 @@ impl AppState {
             Message::ReplyStarted => {
                 self.streaming = Some(StreamingReply {
                     text: String::new(),
+                    reasoning: String::new(),
+                    reasoning_shown: false,
                     tokens: 0,
                     prompt_tokens: 0,
                     started_millis: now_millis(),
@@ -632,6 +645,16 @@ impl AppState {
                 if let Some(reply) = &mut self.streaming {
                     reply.text.push_str(&delta);
                     reply.tokens = reply.tokens.saturating_add(1);
+                }
+            }
+            Message::ReplyReasoning { delta } => {
+                if let Some(reply) = &mut self.streaming {
+                    reply.reasoning.push_str(&delta);
+                }
+            }
+            Message::ToggleReasoning => {
+                if let Some(reply) = &mut self.streaming {
+                    reply.reasoning_shown = !reply.reasoning_shown;
                 }
             }
             Message::ReplyTool { name } => {

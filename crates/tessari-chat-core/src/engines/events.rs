@@ -8,6 +8,11 @@ pub enum EngineEvent {
         /// Text delta.
         delta: String,
     },
+    /// The next chunk of the model's reasoning (thinking) text.
+    Reasoning {
+        /// Reasoning delta.
+        delta: String,
+    },
     /// The model asked for a tool to run (emitted when the call is complete).
     ToolCall {
         /// Engine-side call id (fed back with the result).
