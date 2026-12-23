@@ -60,6 +60,7 @@ pub(super) fn sidebar(
                 .child(nav_entry(
                     this,
                     "nav-chats",
+                    "\u{1f4ac}",
                     "Chats",
                     crate::app::NavSection::Chats,
                     theme,
@@ -68,6 +69,7 @@ pub(super) fn sidebar(
                 .child(nav_entry(
                     this,
                     "nav-models",
+                    "\u{1f9e0}",
                     "Models",
                     crate::app::NavSection::Models,
                     theme,
@@ -76,6 +78,7 @@ pub(super) fn sidebar(
                 .child(nav_entry(
                     this,
                     "nav-search",
+                    "\u{1f50d}",
                     "Model Search",
                     crate::app::NavSection::ModelSearch,
                     theme,
@@ -84,6 +87,7 @@ pub(super) fn sidebar(
                 .child(nav_entry(
                     this,
                     "nav-skills",
+                    "\u{1f9f0}",
                     "Skills",
                     crate::app::NavSection::Skills,
                     theme,
@@ -92,6 +96,7 @@ pub(super) fn sidebar(
                 .child(nav_entry(
                     this,
                     "nav-monitor",
+                    "\u{1f4ca}",
                     "Monitor",
                     crate::app::NavSection::Monitor,
                     theme,
@@ -101,7 +106,7 @@ pub(super) fn sidebar(
         .child(
             Button::new("new-chat")
                 .primary()
-                .label("New chat")
+                .label("\u{2795} New chat")
                 .w_full()
                 .on_click(cx.listener(|this, event, window, cx| this.new_chat(event, window, cx))),
         )
@@ -113,6 +118,7 @@ pub(super) fn sidebar(
 fn nav_entry(
     this: &RootView,
     id: &'static str,
+    icon: &'static str,
     label: &'static str,
     section: crate::app::NavSection,
     theme: &Theme,
@@ -134,7 +140,13 @@ fn nav_entry(
             gpui::transparent_black()
         })
         .text_color(t.text_primary)
-        .child(label)
+        .child(
+            h_flex()
+                .gap(px(theme.space_2))
+                .items_center()
+                .child(div().text_color(t.text_secondary).child(icon))
+                .child(label),
+        )
         .on_click(cx.listener(move |this, _event, _window, cx| {
             this.dispatch(Message::Nav(section), cx);
         }))
