@@ -11,6 +11,7 @@ use tokio::sync::Mutex;
 use tokio::time::timeout;
 
 use super::OpenAiCompatibleEngine;
+use tessari_chat_core::engines::DrafterSpec as DraftSpec;
 
 /// How long we wait for the server to answer.
 const START_TIMEOUT: Duration = Duration::from_secs(120);
@@ -24,6 +25,7 @@ pub struct MlxEngine {
     python: PathBuf,
     model_repo: String,
     port: u16,
+    draft: Option<DraftSpec>,
     inner: OpenAiCompatibleEngine,
 }
 
@@ -74,8 +76,17 @@ impl MlxEngine {
             python: python.into(),
             model_repo,
             port,
+            draft: None,
             inner,
         })
+    }
+
+    /// Attaches a speculative-decoding draft model (mlx_lm ≥ 0.21 serves
+    /// `--draft-model` + `--num-draft-tokens`; the draft must share the
+    /// target's tokenizer).
+    pub fn with_draft(mut self, draft: DraftSpec) -> Self {
+        self.draft = Some(draft);
+        self
     }
 
     /// Python interpreter path this engine manages.
@@ -85,13 +96,21 @@ impl MlxEngine {
 
     /// Starts the sidecar and waits for its endpoint.
     pub async fn start(&self) -> tessari_chat_core::Result<()> {
-        let mut process = Command::new(&self.python)
+        let mut command = Command::new(&self.python);
+        command
             .arg("-m")
             .arg("mlx_lm.server")
             .arg("--model")
             .arg(&self.model_repo)
             .arg("--port")
-            .arg(self.port.to_string())
+            .arg(self.port.to_string());
+        if let Some(draft) = &self.draft {
+            command.arg("--draft-model").arg(&draft.model);
+            command
+                .arg("--num-draft-tokens")
+                .arg(draft.draft_tokens.to_string());
+        }
+        let mut process = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

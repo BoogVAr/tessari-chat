@@ -1113,13 +1113,18 @@ impl ChatStore for StorageStore {
                                 .unwrap_or(path)
                         }
                     };
-                    let engine = tessari_chat_infrastructure::engines::MlxEngine::new(
+                    let mut engine = tessari_chat_infrastructure::engines::MlxEngine::new(
                         EngineId::new("mlx"),
                         python,
                         model_arg,
                         port,
                     )
                     .map_err(|error| error.to_string())?;
+                    // Speculative decoding rides the same launch (mlx-lm ≥
+                    // 0.21, same-tokenizer draft pairs).
+                    if let Some(drafter) = accelerators.drafter {
+                        engine = engine.with_draft(drafter);
+                    }
                     engine.start().await.map_err(|error| error.to_string())?;
                     let mut slot = active.write().await;
                     slot.engine = Some(Arc::new(engine));
