@@ -63,6 +63,8 @@ pub struct Accelerators {
     /// Untouched model pages may stay on the SSD (memory-map); false keeps
     /// the whole model resident in RAM (`--no-mmap`); W-X4 tiering.
     pub ssd_spill: bool,
+    /// GPU cache in MiB for MoE experts kept in CPU RAM (`--moe-cache-mib`).
+    pub moe_cache_mib: u32,
 }
 
 impl Default for Accelerators {
@@ -75,6 +77,7 @@ impl Default for Accelerators {
             kv_cache: tessari_chat_core::engines::CacheType::F16,
             flash_attn: false,
             ssd_spill: true,
+            moe_cache_mib: 0,
         }
     }
 }
@@ -95,6 +98,7 @@ impl Accelerators {
             kv_cache: this.kv_cache,
             flash_attn: this.flash_attn,
             ssd_spill: this.ssd_spill,
+            moe_cache_mib: this.moe_cache_mib,
         }
     }
 }
@@ -119,6 +123,7 @@ impl RootView {
                 this.kv_cache = settings.kv_cache;
                 this.flash_attn = settings.flash_attn;
                 this.ssd_spill = settings.ssd_spill;
+                this.moe_cache_mib = settings.moe_cache_mib;
                 cx.notify();
             });
         })
@@ -139,6 +144,7 @@ impl RootView {
             kv_cache: self.kv_cache,
             flash_attn: self.flash_attn,
             ssd_spill: self.ssd_spill,
+            moe_cache_mib: self.moe_cache_mib,
         };
         let store = self.store.clone();
         let save_path = path.clone();
@@ -627,6 +633,28 @@ pub(super) fn active_model_panel(
                 |this| this.ssd_spill = !this.ssd_spill,
             )),
     );
+    // MoE expert cache: GPU-side cache fed from CPU-resident experts
+    // (--moe-cache-mib); 0 keeps the llama.cpp default (disabled).
+    let moe_chips = [
+        (0, "moe-off", "Off"),
+        (1024, "moe-1g", "1G"),
+        (2048, "moe-2g", "2G"),
+        (4096, "moe-4g", "4G"),
+    ];
+    let mut moe_row = h_flex().gap(px(theme.space_2)).items_center();
+    for (mib, id, label) in moe_chips {
+        let selected = this.moe_cache_mib == mib;
+        moe_row = moe_row.child(accelerator_chip(
+            this,
+            id,
+            label,
+            selected,
+            theme,
+            cx,
+            move |this| this.moe_cache_mib = mib,
+        ));
+    }
+    panel = panel.child(moe_row);
     if this.state.context_custom_mode {
         panel = panel.child(
             h_flex()

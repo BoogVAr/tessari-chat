@@ -31,6 +31,9 @@ pub(crate) struct ModelSettingsEntity {
     /// Let untouched model pages stay on the SSD (memory-map); false keeps
     /// the whole model resident in RAM (`--no-mmap`); W-X4 tiering.
     pub ssd_spill: bool,
+    /// GPU cache (MiB) for MoE experts kept in CPU RAM (`--moe-cache-mib`);
+    /// 0 = disabled; W-X4 tiering.
+    pub moe_cache_mib: u32,
     /// Last update time (unix millis).
     pub updated_at_millis: i64,
 }
@@ -50,6 +53,7 @@ impl Default for ModelSettingsEntity {
             cache_v: "f16".to_string(),
             flash_attn: false,
             ssd_spill: true,
+            moe_cache_mib: 0,
             updated_at_millis: 0,
         }
     }

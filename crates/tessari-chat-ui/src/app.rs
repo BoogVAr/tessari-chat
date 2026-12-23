@@ -304,6 +304,8 @@ pub struct ModelLoadSettings {
     /// Untouched model pages may stay on the SSD (memory-map); false keeps
     /// the whole model resident in RAM (W-X4 tiering).
     pub ssd_spill: bool,
+    /// GPU cache (MiB) for MoE experts kept in CPU RAM; 0 = off (W-X4).
+    pub moe_cache_mib: u32,
 }
 
 /// One installed inference engine from the registry.

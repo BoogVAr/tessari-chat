@@ -35,6 +35,8 @@ pub struct ModelSettingsRecord {
     /// Untouched model pages may stay on the SSD (memory-map); false keeps
     /// the whole model resident in RAM; W-X4 tiering.
     pub ssd_spill: bool,
+    /// GPU cache (MiB) for MoE experts kept in CPU RAM; 0 = disabled; W-X4.
+    pub moe_cache_mib: u32,
 }
 
 /// Model-settings domain operations.
@@ -72,6 +74,7 @@ impl ModelSettingsService {
             cache_v: record.cache_v.clone(),
             flash_attn: record.flash_attn,
             ssd_spill: record.ssd_spill,
+            moe_cache_mib: record.moe_cache_mib,
             updated_at_millis: now_millis(),
         };
         self.repository.save(&entity).await
@@ -110,6 +113,7 @@ impl ModelSettingsService {
             cache_v: entity.cache_v,
             flash_attn: entity.flash_attn,
             ssd_spill: entity.ssd_spill,
+            moe_cache_mib: entity.moe_cache_mib,
         }
     }
 }
@@ -145,6 +149,7 @@ mod tests {
             cache_v: "q4_0".to_string(),
             flash_attn: true,
             ssd_spill: false,
+            moe_cache_mib: 2048,
         }
     }
 

@@ -351,6 +351,7 @@ fn record_from_settings(
         cache_v: cache_flag(settings.kv_cache).to_string(),
         flash_attn: settings.flash_attn,
         ssd_spill: settings.ssd_spill,
+        moe_cache_mib: settings.moe_cache_mib,
     }
 }
 
@@ -392,6 +393,7 @@ fn settings_from_record(
         kv_cache: cache(&record.cache_k)?,
         flash_attn: record.flash_attn,
         ssd_spill: record.ssd_spill,
+        moe_cache_mib: record.moe_cache_mib,
     })
 }
 
@@ -915,6 +917,7 @@ impl ChatStore for StorageStore {
                     // W-X4 tiering: Full RAM defeats the memory-map so the
                     // whole model stays resident (no SSD paging).
                     placement.allow_ssd_spill = accelerators.ssd_spill;
+                    placement.moe_cache_mib = accelerators.moe_cache_mib;
                     // The drafter rides the same launch; a missing file fails here
                     // rather than inside the server start.
                     let mut engine = tessari_chat_infrastructure::engines::LlamaCppEngine::new(

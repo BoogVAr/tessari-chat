@@ -81,6 +81,9 @@ pub struct MemoryPlacement {
     pub cache_type_v: CacheType,
     /// Flash attention (`--flash-attn`): less cache memory and faster long contexts.
     pub flash_attention: bool,
+    /// GPU cache in MiB for MoE experts kept in CPU RAM (`--moe-cache-mib`);
+    /// 0 disables the cache (llama.cpp default).
+    pub moe_cache_mib: u32,
 }
 
 impl Default for MemoryPlacement {
@@ -94,6 +97,7 @@ impl Default for MemoryPlacement {
             cache_type_k: CacheType::F16,
             cache_type_v: CacheType::F16,
             flash_attention: false,
+            moe_cache_mib: 0,
         }
     }
 }

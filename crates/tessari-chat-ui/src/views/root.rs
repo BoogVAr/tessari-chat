@@ -263,6 +263,8 @@ pub struct RootView {
     /// Untouched model pages may stay on the SSD (memory-map); false keeps
     /// the whole model resident in RAM (W-X4 tiering).
     pub(crate) ssd_spill: bool,
+    /// GPU cache in MiB for MoE experts kept in CPU RAM; 0 = off (W-X4).
+    pub(crate) moe_cache_mib: u32,
     /// Custom context input; a valid value overrides the chips.
     pub(crate) context_custom: Entity<InputState>,
     /// Remote-engine endpoint input (Engines page).
@@ -317,6 +319,7 @@ impl RootView {
             kv_cache: tessari_chat_core::engines::CacheType::F16,
             flash_attn: false,
             ssd_spill: true,
+            moe_cache_mib: 0,
             context_custom,
             remote_url_input,
             remote_model_input,
