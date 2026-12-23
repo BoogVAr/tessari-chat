@@ -1116,6 +1116,7 @@ fn composer_bar(
                 .child(
                     Textarea::new(&this.composer)
                         .appearance(false)
+                        .text_color(t.text_primary)
                         .h(px(64.0))
                         .flex_1(),
                 )
@@ -2335,6 +2336,7 @@ impl Render for RootView {
                         .child(
                             Textarea::new(&self.composer)
                                 .appearance(false)
+                                .text_color(t.text_primary)
                                 .h(px(64.0))
                                 .w_full(),
                         )

@@ -40,6 +40,7 @@ pub(super) fn search_panel(
                 }))
                 .child(Input::new(&this.catalog_search_input)
                     .appearance(false)
+                    .text_color(t.text_primary)
                     .w(px(420.0))),
         )
         .child(

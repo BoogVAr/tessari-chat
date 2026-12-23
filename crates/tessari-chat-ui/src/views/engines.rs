@@ -59,11 +59,13 @@ pub(super) fn engines_panel(
                 .child(
                     Input::new(&this.remote_url_input)
                         .appearance(false)
+                        .text_color(t.text_primary)
                         .flex_1(),
                 )
                 .child(
                     Input::new(&this.remote_model_input)
                         .appearance(false)
+                        .text_color(t.text_primary)
                         .flex_1(),
                 )
                 .child(

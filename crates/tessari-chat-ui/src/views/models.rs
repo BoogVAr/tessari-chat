@@ -565,6 +565,7 @@ pub(super) fn active_model_panel(
                 .child(
                     Input::new(&this.context_custom)
                         .appearance(false)
+                        .text_color(t.text_primary)
                         .w(px(110.0)),
                 )
                 .child(
