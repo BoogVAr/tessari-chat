@@ -6,6 +6,7 @@ mod models;
 mod monitor;
 mod root;
 mod search;
+mod settings;
 mod sidebar;
 mod skills_view;
 mod stats;

@@ -193,6 +193,8 @@ pub struct StorageServices {
     pub engines: tessari_chat_storage::engines::EnginesService,
     /// Per-model launch settings.
     pub model_settings: tessari_chat_storage::model_settings::ModelSettingsService,
+    /// App-level settings (context compaction, system prompt, defaults).
+    pub settings: tessari_chat_storage::settings::SettingsService,
 }
 
 pub struct StorageStore {
@@ -673,6 +675,27 @@ impl ChatStore for StorageStore {
         bridge(async move { engines.list().await.map_err(|error| error.to_string()) })
             .await
             .map(|rows| rows.into_iter().map(to_engine_item).collect())
+    }
+
+    async fn load_app_settings(&self) -> tessari_chat_ui::AppSettings {
+        self.services
+            .settings
+            .get("app_settings")
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    async fn save_app_settings(
+        &self,
+        settings: &tessari_chat_ui::AppSettings,
+    ) -> std::result::Result<(), String> {
+        self.services
+            .settings
+            .set("app_settings", settings)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     async fn list_engine_releases(&self) -> std::result::Result<Vec<(String, u64)>, String> {
@@ -1180,6 +1203,7 @@ impl ChatStore for StorageStore {
     ) -> futures::stream::BoxStream<'static, std::result::Result<StreamEvent, String>> {
         let chats = self.services.chats.clone();
         let skills_service = self.services.skills.clone();
+        let settings_service = self.services.settings.clone();
         let fallback = (self.engine.clone(), self.engine_id.clone());
         let active_slot = self.active.clone();
         let cancel = self.reply_cancel.clone();
@@ -1231,6 +1255,14 @@ impl ChatStore for StorageStore {
                 Ok(records) if !records.is_empty() => Some(skills_context_note(&records)),
                 _ => None,
             };
+            // The default system prompt (Settings screen) leads the history
+            // when the chat itself does not start with a system message.
+            let app_settings: tessari_chat_ui::AppSettings = settings_service
+                .get("app_settings")
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
             let mut final_text = String::new();
             for round in 0..6 {
                 let mut history = match chats.get_chat(chat_id).await {
@@ -1249,6 +1281,23 @@ impl ChatStore for StorageStore {
                         std::time::SystemTime::now(),
                     ) {
                         history.push(message);
+                    }
+                }
+                // The default system prompt leads the history (once per round;
+                // never persisted — the same ephemeral policy as the skills note).
+                if !app_settings.system_prompt.trim().is_empty()
+                    && !history.first().is_some_and(|message| {
+                        message.role() == tessari_chat_core::chats::Role::System
+                    })
+                {
+                    if let Ok(message) = tessari_chat_core::chats::ChatMessage::new(
+                        tessari_chat_types::MessageId::new(),
+                        chat_id,
+                        tessari_chat_core::chats::Role::System,
+                        app_settings.system_prompt.clone(),
+                        std::time::SystemTime::now(),
+                    ) {
+                        history.insert(0, message);
                     }
                 }
                 let history_snapshot = history.clone();

@@ -36,7 +36,8 @@ pub struct ModelListItem {
 const DOWNLOADED_SOURCE: &str = "tessari";
 
 /// Memory placement presets offered by the models UI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum LoadPreset {
     /// GPU all layers, SSD spill allowed.
     Balanced,

@@ -105,7 +105,7 @@ pub(super) fn sidebar(
                 .child(nav_entry(
                     this,
                     "nav-engines",
-                    "\u{2699}",
+                    "\u{25a3}",
                     "Engines",
                     crate::app::NavSection::Engines,
                     theme,
@@ -117,6 +117,15 @@ pub(super) fn sidebar(
                     "\u{2692}",
                     "Skills",
                     crate::app::NavSection::Skills,
+                    theme,
+                    cx,
+                ))
+                .child(nav_entry(
+                    this,
+                    "nav-settings",
+                    "\u{2699}",
+                    "Settings",
+                    crate::app::NavSection::Settings,
                     theme,
                     cx,
                 ))

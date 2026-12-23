@@ -93,6 +93,13 @@ pub trait ChatStore: Send + Sync {
 
     /// Lists the installed-engines registry.
     async fn load_engines(&self) -> std::result::Result<Vec<crate::app::EngineItem>, String>;
+    /// Loads the app settings row (defaults when absent).
+    async fn load_app_settings(&self) -> crate::app_settings::AppSettings;
+    /// Persists the app settings row.
+    async fn save_app_settings(
+        &self,
+        settings: &crate::app_settings::AppSettings,
+    ) -> std::result::Result<(), String>;
     /// The newest installable llama.cpp builds (tag, size in MB), newest
     /// first — the visible tags the user installs pinned versions from.
     async fn list_engine_releases(&self) -> std::result::Result<Vec<(String, u64)>, String>;
@@ -243,6 +250,11 @@ pub struct RootView {
     pub(crate) state: AppState,
     pub(crate) store: Arc<dyn ChatStore>,
     composer: Entity<TextareaState>,
+    /// System-prompt editor on the Settings screen.
+    pub(crate) settings_prompt_input: Entity<TextareaState>,
+    /// The loaded system prompt has not reached the Textarea yet (applied at
+    /// render time, where the window is available).
+    settings_prompt_dirty: bool,
     /// Shared input for inline-renaming sidebar items.
     pub(crate) rename_input: Entity<InputState>,
     pub(crate) preset: LoadPreset,
@@ -298,10 +310,26 @@ impl RootView {
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx).placeholder("Load a model to start chatting…")
         });
+        let settings_prompt_input = cx.new(|cx| {
+            TextareaState::new(window, cx).placeholder("System prompt applied to every chat…")
+        });
         cx.subscribe(&composer, |this, _, _event: &InputEvent, cx| {
             let text = this.composer.read(cx).value().to_string();
             this.dispatch(Message::DraftChanged(text), cx);
         })
+        .detach();
+        // The system-prompt editor feeds the settings row live.
+        cx.subscribe(
+            &settings_prompt_input,
+            |this, _, _event: &InputEvent, cx| {
+                let text = this.settings_prompt_input.read(cx).value().to_string();
+                if text != this.state.app_settings.system_prompt {
+                    let mut settings = this.state.app_settings.clone();
+                    settings.system_prompt = text;
+                    this.dispatch(Message::AppSettingsChanged(settings), cx);
+                }
+            },
+        )
         .detach();
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Name…"));
         let context_custom = cx.new(|cx| InputState::new(window, cx).placeholder("Custom"));
@@ -315,6 +343,8 @@ impl RootView {
             state: AppState::default(),
             store: store.clone(),
             composer,
+            settings_prompt_input,
+            settings_prompt_dirty: false,
             rename_input,
             preset: LoadPreset::Balanced,
             context_k: 16,
@@ -364,6 +394,27 @@ impl RootView {
     }
 
     pub(crate) fn dispatch(&mut self, message: Message, cx: &mut Context<Self>) {
+        match &message {
+            // The settings row moved: apply it, then persist it.
+            Message::AppSettingsChanged(settings) => {
+                self.state.app_settings = settings.clone();
+                let store = self.store.clone();
+                let settings = settings.clone();
+                cx.spawn(async move |_this, _cx| {
+                    let _ = store.save_app_settings(&settings).await;
+                })
+                .detach();
+            }
+            Message::AppSettingsLoaded(settings) => {
+                // Apply the saved composer/load defaults on launch. The
+                // prompt Textarea is filled at render time (window lives there).
+                self.state.effort = settings.defaults.effort;
+                self.state.mode = settings.defaults.mode;
+                self.preset = settings.defaults.preset;
+                self.settings_prompt_dirty = true;
+            }
+            _ => {}
+        }
         self.state.update(message);
         cx.notify();
     }
@@ -497,6 +548,14 @@ impl RootView {
     }
 
     fn reload_chats(&self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let settings = store.load_app_settings().await;
+            let _ = this.update(&mut *cx, |this, cx| {
+                this.dispatch(Message::AppSettingsLoaded(settings), cx)
+            });
+        })
+        .detach();
         let store = self.store.clone();
         cx.spawn(async move |this, cx| {
             let result = store.load_chats().await;
@@ -1824,7 +1883,21 @@ fn mode_menu(
 }
 
 impl Render for RootView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.settings_prompt_dirty {
+            // The loaded system prompt reaches the editor here, where the
+            // window is available (dispatch has none).
+            self.settings_prompt_dirty = false;
+            let prompt = self.state.app_settings.system_prompt.clone();
+            self.settings_prompt_input
+                .update(cx, |input, cx| input.set_value(prompt, window, cx));
+        }
+        self.render_root(window, cx)
+    }
+}
+
+impl RootView {
+    fn render_root(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme();
         let t = theme.colors;
         let current = self.state.current_chat().cloned();
@@ -2450,6 +2523,9 @@ impl Render for RootView {
                 super::skills_view::skills_panel(self, &theme, cx).into_any_element()
             }
             crate::app::NavSection::Chats => conversation_view,
+            crate::app::NavSection::Settings => {
+                super::settings::settings_panel(self, &theme, cx).into_any_element()
+            }
         };
 
         let error_banner = self.state.last_error.as_ref().map(|error| {

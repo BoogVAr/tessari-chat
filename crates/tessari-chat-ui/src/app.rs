@@ -105,6 +105,10 @@ pub struct AppState {
     /// Reasoning levels the loaded model's chat template supports, learned
     /// from the server's rejection (None = not learned yet, offer all).
     pub supported_efforts: Option<Vec<String>>,
+    /// Which settings screen is shown.
+    pub settings_screen: SettingsScreen,
+    /// The app settings row (context compaction, system prompt, defaults).
+    pub app_settings: crate::app_settings::AppSettings,
     /// Composer mode selector (strata tools row).
     pub mode: ComposerMode,
     /// Which composer selector menu is open.
@@ -197,7 +201,8 @@ pub struct AppState {
 
 /// Composer effort selector (strata-style reasoning effort). Wired into the
 /// chat request as the `reasoning_effort` field (Off = server default).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ComposerEffort {
     /// Reasoning disabled.
     Off,
@@ -250,7 +255,8 @@ impl ComposerEffort {
 
 /// Composer mode selector (strata-style agent access policy). Kept in state
 /// for the agent-loop policy wave.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ComposerMode {
     /// Just talk — no file reads, no commands.
     ChatOnly,
@@ -389,6 +395,20 @@ pub enum NavSection {
     Engines,
     /// Skills registry (system / installed / custom).
     Skills,
+    /// App settings: context compaction, system prompt, defaults.
+    Settings,
+}
+
+/// Which settings screen is shown in the Settings section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsScreen {
+    /// When to compact / expand a filling context window.
+    #[default]
+    Context,
+    /// The default system prompt for chats.
+    SystemPrompt,
+    /// Default composer effort/mode and load preset.
+    Defaults,
 }
 
 /// A write-tool call waiting for the user's decision (approvals dock).
@@ -460,6 +480,12 @@ pub enum Message {
     SetEffort(ComposerEffort),
     /// The model's chat template named its supported reasoning levels.
     SupportedEfforts(Vec<String>),
+    /// Switch the settings screen.
+    SetSettingsScreen(SettingsScreen),
+    /// The app settings row arrived from storage.
+    AppSettingsLoaded(crate::app_settings::AppSettings),
+    /// The app settings row changed (already persisted by the view).
+    AppSettingsChanged(crate::app_settings::AppSettings),
     /// Sets the composer mode.
     SetMode(ComposerMode),
     /// User message shown immediately after sending (cleared when stored).
@@ -653,6 +679,13 @@ impl AppState {
             Message::SetEffort(effort) => {
                 self.effort = effort;
                 self.composer_menu = None;
+            }
+            Message::SetSettingsScreen(screen) => self.settings_screen = screen,
+            Message::AppSettingsLoaded(settings) => {
+                self.app_settings = settings;
+            }
+            Message::AppSettingsChanged(settings) => {
+                self.app_settings = settings;
             }
             Message::SupportedEfforts(levels) => {
                 // Learned from the engine's rejection: offer exactly these.

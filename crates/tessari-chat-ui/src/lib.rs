@@ -5,10 +5,12 @@ pub mod theme;
 pub mod views;
 
 mod app;
+pub mod app_settings;
 
 pub use app::{
     ActiveDownload, AppState, CatalogFileInfo, ComposerEffort, ComposerMode, DeleteSubject,
     EngineItem, Message, ModelLoadSettings, ModelSearchItem, RenameSubject, SkillItem, SkillsTab,
     TaskItem,
 };
+pub use app_settings::{AppSettings, ComposerDefaults, ContextFillAction, ContextSettings};
 pub use error::{Error, Result};

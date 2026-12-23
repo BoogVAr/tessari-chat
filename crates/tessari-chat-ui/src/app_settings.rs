@@ -1,0 +1,111 @@
+//! App-level settings: context compaction, the default system prompt and
+//! composer/load defaults. One row in the storage settings domain
+//! (`app_settings` key); every field serde-defaults so old rows read fine.
+
+use crate::app::{ComposerEffort, ComposerMode};
+use crate::views::LoadPreset;
+
+/// What the app does when a chat's context fills up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextFillAction {
+    /// Grow the context window (up to the model's maximum) and say so.
+    ExpandWindow,
+    /// Compact history: keep the last N messages, summarize the rest (W-X5).
+    CompactHistory,
+    /// Only notify; the user decides.
+    NotifyOnly,
+}
+
+impl ContextFillAction {
+    /// Display label for the settings screen.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ExpandWindow => "Expand the context window",
+            Self::CompactHistory => "Compact the history (keep recent)",
+            Self::NotifyOnly => "Only notify me",
+        }
+    }
+
+    /// All variants in display order.
+    pub fn all() -> [Self; 3] {
+        [Self::ExpandWindow, Self::CompactHistory, Self::NotifyOnly]
+    }
+}
+
+/// When and how to react to a filling context window.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ContextSettings {
+    /// Act when less than this percent of the context remains (1..=90).
+    pub compact_threshold_pct: u8,
+    /// What acting means.
+    pub action: ContextFillAction,
+    /// CompactHistory: how many recent messages always survive.
+    pub keep_recent_messages: u16,
+}
+
+impl Default for ContextSettings {
+    fn default() -> Self {
+        Self {
+            compact_threshold_pct: 20,
+            action: ContextFillAction::ExpandWindow,
+            keep_recent_messages: 20,
+        }
+    }
+}
+
+/// Default composer/load choices applied on launch and to new chats.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ComposerDefaults {
+    /// Default reasoning effort.
+    pub effort: ComposerEffort,
+    /// Default access mode.
+    pub mode: ComposerMode,
+    /// Default load preset.
+    pub preset: LoadPreset,
+}
+
+impl Default for ComposerDefaults {
+    fn default() -> Self {
+        Self {
+            effort: ComposerEffort::High,
+            mode: ComposerMode::Auto,
+            preset: LoadPreset::Balanced,
+        }
+    }
+}
+
+/// The whole app-settings row.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    /// Context compaction policy.
+    pub context: ContextSettings,
+    /// Default system prompt for chats (empty = none).
+    pub system_prompt: String,
+    /// Composer/load defaults.
+    pub defaults: ComposerDefaults,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_json_yields_defaults() {
+        let parsed: AppSettings = serde_json::from_str("{}").expect("empty settings parse");
+        assert_eq!(parsed, AppSettings::default());
+        assert_eq!(parsed.context.compact_threshold_pct, 20);
+    }
+
+    #[test]
+    fn partial_json_keeps_other_defaults() {
+        let parsed: AppSettings = serde_json::from_str(r#"{"system_prompt":"Answer briefly."}"#)
+            .expect("partial settings parse");
+        assert_eq!(parsed.system_prompt, "Answer briefly.");
+        assert_eq!(parsed.context.action, ContextFillAction::ExpandWindow);
+        assert_eq!(parsed.defaults.effort, ComposerEffort::High);
+    }
+}
