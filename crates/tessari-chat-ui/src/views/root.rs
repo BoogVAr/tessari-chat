@@ -325,6 +325,10 @@ pub struct RootView {
     pub(crate) catalog_search_input: Entity<InputState>,
     /// Scroll handle of the conversation column (auto-stick to the bottom).
     pub(crate) messages_scroll: gpui::ScrollHandle,
+    /// Whether the conversation view auto-sticks to the bottom. Scrolling
+    /// up unpins it (the streaming tokens no longer yank the view), scrolling
+    /// down or sending a message pins it back.
+    stick_to_bottom: bool,
     /// Last rendered message count (detects new messages for auto-scroll).
     pub(crate) seen_message_count: usize,
     /// In-flight download forwarding tasks, keyed by `repo/file`; dropping a
@@ -394,6 +398,7 @@ impl RootView {
             selected_model_path: None,
             catalog_search_input,
             messages_scroll: gpui::ScrollHandle::default(),
+            stick_to_bottom: true,
             seen_message_count: 0,
             download_tasks: std::collections::HashMap::new(),
         };
@@ -781,36 +786,24 @@ impl RootView {
         column.into_any_element()
     }
 
-    /// One compact card for a run of consecutive tool results: collapsed by
-    /// default (tool names + status), a click expands every call's output.
+    /// A run of consecutive tool results as an execution tree: a group
+    /// header (collapsed by default) and one row per call — each row a
+    /// single execution line that expands to the call's output on click.
     fn tool_group_row(
         &self,
-        anchor: tessari_chat_types::MessageId,
-        calls: Vec<(String, bool, String)>,
+        calls: Vec<(tessari_chat_types::MessageId, String, bool, String)>,
         theme: &crate::theme::Theme,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme.colors;
-        let expanded = self.state.expanded_tool_groups.contains(&anchor);
-        let failed = calls.iter().filter(|(_, failed, _)| *failed).count();
-        let marker: &str = if expanded { "\u{25be}" } else { "\u{25b8}" };
-        let mut names = calls
+        let failed = calls.iter().filter(|(_, _, failed, _)| *failed).count();
+        let group_open = calls
             .iter()
-            .map(|(name, _, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        if names.chars().count() > 90 {
-            names = names.chars().take(90).collect::<String>() + "…";
-        }
-        let title = if calls.len() == 1 {
-            names
-        } else {
-            format!("{} calls · {}", calls.len(), names)
-        };
+            .any(|(id, _, _, _)| self.state.expanded_tool_groups.contains(id));
+        let group_marker: &str = if group_open { "\u{25be}" } else { "\u{25b8}" };
+        let first_id = calls.first().map(|(id, _, _, _)| *id).expect("non-empty");
         let mut card = v_flex()
-            .id(gpui::SharedString::from(format!("tool-group-{anchor}")))
-            .role(gpui::Role::Button)
-            .cursor_pointer()
+            .id(gpui::SharedString::from(format!("tool-group-{first_id}")))
             .rounded(px(theme.radius_card))
             .max_w(px(640.0))
             .bg(t.surface_raised)
@@ -818,53 +811,102 @@ impl RootView {
             .py_2()
             .gap(px(theme.space_1))
             .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
+                div()
+                    .id("tool-group-toggle")
+                    .role(gpui::Role::Button)
+                    .cursor_pointer()
                     .child(
                         h_flex()
-                            .gap(px(theme.space_2))
                             .items_center()
+                            .justify_between()
                             .child(
-                                div()
-                                    .text_color(if failed > 0 { t.error } else { t.success })
-                                    .child("\u{2692}"),
+                                h_flex()
+                                    .gap(px(theme.space_2))
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .text_color(if failed > 0 {
+                                                t.error
+                                            } else {
+                                                t.success
+                                            })
+                                            .child("\u{2692}"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.text_primary)
+                                            .child(format!(
+                                                "{group_marker} Tools · {}",
+                                                calls.len()
+                                            )),
+                                    ),
                             )
                             .child(
                                 div()
                                     .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.text_primary)
-                                    .child(format!("{marker} {title}")),
+                                    .text_color(if failed > 0 {
+                                        t.error
+                                    } else {
+                                        t.text_secondary
+                                    })
+                                    .child(if failed > 0 {
+                                        format!("{failed} failed")
+                                    } else {
+                                        "done".to_string()
+                                    }),
                             ),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(if failed > 0 {
-                                t.error
-                            } else {
-                                t.text_secondary
-                            })
-                            .child(if failed > 0 {
-                                format!("{failed} failed")
-                            } else {
-                                "done".to_string()
-                            }),
-                    ),
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.dispatch(Message::ToggleToolGroup(first_id), cx);
+                    })),
             );
-        if expanded {
-            for (name, failed, output) in &calls {
-                card = card
-                    .child(
+        if group_open {
+            for (id, name, failed, output) in &calls {
+                let id = *id;
+                let open = self.state.expanded_tool_groups.contains(&id);
+                let marker: &str = if open { "\u{25be}" } else { "\u{25b8}" };
+                let mut row = v_flex().gap(px(2.0)).child(
+                    div()
+                        .id(gpui::SharedString::from(format!("tool-call-{id}")))
+                        .role(gpui::Role::Button)
+                        .cursor_pointer()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(theme.space_2))
+                                .child(
+                                    div()
+                                        .text_color(if *failed { t.error } else { t.success })
+                                        .text_xs()
+                                        .child("\u{25b8}"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(t.text_primary)
+                                        .child(format!("{marker} {name}")),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(if *failed {
+                                            t.error
+                                        } else {
+                                            t.text_secondary
+                                        })
+                                        .child(if *failed { "error" } else { "done" }),
+                                ),
+                        )
+                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                            this.dispatch(Message::ToggleToolGroup(id), cx);
+                        })),
+                );
+                if open {
+                    row = row.child(
                         div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if *failed { t.error } else { t.text_primary })
-                            .child(name.clone()),
-                    )
-                    .child(
-                        div()
+                            .ml(px(theme.space_4))
                             .rounded(px(theme.radius_interactive))
                             .border_1()
                             .border_color(t.border)
@@ -874,13 +916,13 @@ impl RootView {
                             .text_color(t.text_secondary)
                             .child(output.clone()),
                     );
+                }
+                card = card.child(row);
             }
         }
-        card.on_click(cx.listener(move |this, _event, _window, cx| {
-            this.dispatch(Message::ToggleToolGroup(anchor), cx);
-        }))
-        .into_any_element()
+        card.into_any_element()
     }
+
     /// Makes the engine the default GGUF runner (Engines page radio).
     pub(crate) fn set_gguf_engine(&mut self, id: String, cx: &mut Context<Self>) {
         let mut settings = self.state.app_settings.clone();
@@ -1591,6 +1633,7 @@ impl RootView {
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.dispatch(Message::DraftChanged(String::new()), cx);
+        self.stick_to_bottom = true;
         // Show the user's message immediately; storage confirms it later.
         let attachments = std::mem::take(&mut self.state.draft_attachments);
         self.state.pending_attachments = attachments.clone();
@@ -2481,6 +2524,16 @@ impl RootView {
                 .child(
                     v_flex()
                         .id("messages-scroll")
+                        .on_scroll(cx.listener(
+                            |this, event: &gpui::ScrollEvent, _window, _cx| {
+                                // Wheel up unpins, wheel down re-pins.
+                                let dy = match event.delta {
+                                    gpui::ScrollDelta::Pixels(point) => point.y,
+                                    gpui::ScrollDelta::Lines(point) => gpui::px(point.y * 20.0),
+                                };
+                                this.stick_to_bottom = dy < gpui::px(0.0);
+                            },
+                        ))
                         .flex_1()
                         .gap(px(theme.space_3))
                         .overflow_y_scroll()
@@ -2497,8 +2550,12 @@ impl RootView {
                                 if is_tool {
                                     // Consecutive tool results collapse into
                                     // ONE compact card (expanded on click).
-                                    let anchor = message.id();
-                                    let mut calls: Vec<(String, bool, String)> = Vec::new();
+                                    let mut calls: Vec<(
+                                        tessari_chat_types::MessageId,
+                                        String,
+                                        bool,
+                                        String,
+                                    )> = Vec::new();
                                     while index < messages.len() {
                                         let current = &messages[index];
                                         if current.role()
@@ -2509,6 +2566,7 @@ impl RootView {
                                         match parse_tool_result(current.content()) {
                                             Some((name, output)) => {
                                                 calls.push((
+                                                    current.id(),
                                                     name.to_string(),
                                                     output.starts_with("error:"),
                                                     output.chars().take(2_000).collect(),
@@ -2518,7 +2576,7 @@ impl RootView {
                                             None => break,
                                         }
                                     }
-                                    rows.push(self.tool_group_row(anchor, calls, &theme, cx));
+                                    rows.push(self.tool_group_row(calls, &theme, cx));
                                 } else {
                                     rows.push(self.message_row(message, index, &chat, &theme, cx));
                                     index += 1;
@@ -2673,17 +2731,44 @@ impl RootView {
                                 );
                             }
                             if !reply.tools_used.is_empty() {
+                                // Execution tree, live: one row per call, the
+                                // last one still running until the round
+                                // produces text or the next call starts.
                                 column = column.child(
-                                    h_flex().gap(px(theme.space_2)).items_center().children(
-                                        reply.tools_used.iter().map(|tool| {
-                                            div()
-                                                .rounded(px(theme.radius_interactive))
-                                                .px_2p5()
-                                                .py_1()
-                                                .bg(t.surface_raised)
-                                                .text_color(t.text_secondary)
-                                                .text_xs()
-                                                .child(format!("\u{2692} {tool}"))
+                                    v_flex().gap(px(2.0)).children(
+                                        reply.tools_used.iter().enumerate().map(|(at, tool)| {
+                                            let running = at == reply.tools_used.len() - 1;
+                                            h_flex()
+                                                .gap(px(theme.space_2))
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .w(px(6.0))
+                                                        .h(px(6.0))
+                                                        .rounded(px(3.0))
+                                                        .bg(if running {
+                                                            t.accent
+                                                        } else {
+                                                            t.success
+                                                        }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_color(t.text_secondary)
+                                                        .text_xs()
+                                                        .child(format!("\u{2692} {tool}")),
+                                                )
+                                                .child(if running {
+                                                    div()
+                                                        .text_color(t.accent)
+                                                        .text_xs()
+                                                        .child("running…")
+                                                } else {
+                                                    div()
+                                                        .text_color(t.text_secondary)
+                                                        .text_xs()
+                                                        .child("done")
+                                                })
                                         }),
                                     ),
                                 );
@@ -3083,14 +3168,19 @@ impl RootView {
             self.run_catalog_search(cx);
         }
 
-        // Auto-stick the conversation to the latest message while streaming
-        // or when a new message lands.
+        // Auto-stick to the latest message only while pinned: every token
+        // re-renders, and an unconditional scroll_to_bottom made the chat
+        // impossible to scroll during generation (user report 2026-12-24).
         let message_count = current
             .as_ref()
             .map(|chat| chat.messages().len())
             .unwrap_or(0);
-        if self.state.streaming.is_some() || message_count != self.seen_message_count {
+        if self.stick_to_bottom
+            && (self.state.streaming.is_some() || message_count != self.seen_message_count)
+        {
             self.messages_scroll.scroll_to_bottom();
+        }
+        if message_count != self.seen_message_count {
             self.seen_message_count = message_count;
         }
 

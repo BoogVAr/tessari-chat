@@ -1031,8 +1031,12 @@ impl AppState {
                     reply.tokens = completion_tokens.max(reply.tokens);
                 }
                 self.last_usage = Some((prompt_tokens, completion_tokens));
+                // Prompt tokens are RE-SENT every agent round, so summing
+                // them inflates "this chat" into the thousands; the context
+                // size is the LATEST prompt, while generated tokens (incl.
+                // reasoning) genuinely accumulate.
                 self.session_tokens = (
-                    self.session_tokens.0.saturating_add(prompt_tokens),
+                    self.session_tokens.0.max(prompt_tokens),
                     self.session_tokens.1.saturating_add(completion_tokens),
                 );
             }

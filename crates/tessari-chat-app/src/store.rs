@@ -2167,6 +2167,36 @@ impl ChatStore for StorageStore {
                     }
                 }
             }
+            // Round-cap visibility: if every one of the 6 rounds ended in
+            // tool calls with no text at all, the agent loop exhausted
+            // itself — say so in the chat instead of leaving an empty
+            // reply (the model kept calling tools, e.g. the same two calls
+            // in a loop; user log 2026-12-24).
+            if final_text.trim().is_empty() {
+                let note = "Stopped after 6 tool rounds — the model kept calling tools without producing an answer. Send the message again or rephrase.";
+                match chats
+                    .append_message(chat_id, Role::Assistant, note.to_string(), Vec::new())
+                    .await
+                {
+                    Ok(message) => {
+                        record_event(
+                            &event_log,
+                            &log_file,
+                            "stream",
+                            "reply stopped at the 6-round tool cap; note persisted",
+                        );
+                        let _ = message;
+                    }
+                    Err(error) => {
+                        record_event(
+                            &event_log,
+                            &log_file,
+                            "error",
+                            &format!("round-cap note persist failed: {error}"),
+                        );
+                    }
+                }
+            }
             drop(final_text);
             record_event(
                 &event_log,
