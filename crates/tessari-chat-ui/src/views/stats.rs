@@ -17,16 +17,18 @@ pub(super) fn now_millis() -> i64 {
 pub(super) fn top_bar_stats(state: &AppState, theme: &Theme) -> AnyElement {
     let t = theme.colors;
     let mut row = h_flex().gap(px(theme.space_2)).items_center();
-    if let Some(reply) = &state.streaming {
+    let tok_per_second = state
+        .streaming
+        .as_ref()
+        .map(|reply| reply.tokens_per_second(now_millis()))
+        .or(state.last_tok_per_second);
+    if let Some(tok_per_second) = tok_per_second {
         row = row.child(
             div()
                 .text_xs()
                 .text_color(t.text_secondary)
                 .font_weight(FontWeight::MEDIUM)
-                .child(format!(
-                    "{:.1} tok/s",
-                    reply.tokens_per_second(now_millis())
-                )),
+                .child(format!("{tok_per_second:.1} tok/s")),
         );
     }
     if let Some(window) = state.context_window.filter(|window| *window > 0) {

@@ -1008,9 +1008,9 @@ impl Render for RootView {
                                 );
                             }
                             column.into_any_element()
-                        }))
-                        .child(composer_bar(self, &theme, cx)),
+                        })),
                 )
+                .child(composer_bar(self, &theme, cx))
                 .into_any_element(),
             None => v_flex()
                 .flex_1()

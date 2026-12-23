@@ -134,6 +134,8 @@ pub struct AppState {
     pub context_window: Option<u64>,
     /// Last usage report (prompt, completion) for the top bar context figure.
     pub last_usage: Option<(u64, u64)>,
+    /// tok/s of the most recent finished reply (top bar figure after close).
+    pub last_tok_per_second: Option<f64>,
     /// Online catalog (Hugging Face) search results.
     pub catalog_results: Vec<ModelSearchItem>,
     /// Whether a catalog search is in flight.
@@ -592,7 +594,11 @@ impl AppState {
             }
             Message::ReplyFinished => {
                 // The worker persisted the full reply through the store;
-                // the ephemeral buffer simply closes.
+                // the ephemeral buffer simply closes. Its final throughput
+                // stays visible in the top bar.
+                if let Some(reply) = &self.streaming {
+                    self.last_tok_per_second = Some(reply.tokens_per_second(now_millis()));
+                }
                 self.streaming = None;
                 self.pending_user = None;
                 self.pending_attachment = None;

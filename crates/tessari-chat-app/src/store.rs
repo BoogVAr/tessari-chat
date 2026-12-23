@@ -207,9 +207,16 @@ impl ChatStore for StorageStore {
             .tessari_root()
             .map(|root| root.to_path_buf())
             .unwrap_or_else(std::env::temp_dir);
-        let stream = tessari_chat_infrastructure::hf::download_file(repo_id, &file, dest_dir);
-        // hf::download_file already runs on the shared tokio runtime (it spawns
-        // its own segment tasks); here we only translate its event type.
+        // hf::download_file spawns its segment tasks with tokio::spawn, which
+        // needs a reactor: constructing the stream on the GPUI executor would
+        // panic (the earlier SIGABRT class). Enter the shared runtime for the
+        // construction; the stream itself is executor-agnostic afterwards.
+        let stream = {
+            let _runtime = tokio_runtime().enter();
+            tessari_chat_infrastructure::hf::download_file(repo_id, &file, dest_dir)
+        };
+        // hf::download_file already runs on the shared tokio runtime; here we
+        // only translate its event type.
         use futures::StreamExt;
         stream
             .map(|event| {
