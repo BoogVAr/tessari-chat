@@ -248,6 +248,9 @@ impl Engine for OpenAiCompatibleEngine {
                 /// error so the next occurrence carries ground truth instead
                 /// of a guess.
                 raw_head: String,
+                /// Whether "[DONE]" was already emitted ([DONE] usually ends
+                /// the body, so the end-of-body synthesis must not repeat it).
+                done_emitted: bool,
             },
             Failed,
         }
@@ -284,6 +287,7 @@ impl Engine for OpenAiCompatibleEngine {
                                                 tool_calls: std::collections::BTreeMap::new(),
                                                 saw_output: false,
                                                 raw_head: String::new(),
+                                                done_emitted: false,
                                             },
                                             None,
                                         ),
@@ -303,6 +307,7 @@ impl Engine for OpenAiCompatibleEngine {
                             mut tool_calls,
                             mut saw_output,
                             mut raw_head,
+                            mut done_emitted,
                         } => {
                             while pending.is_empty() {
                                 if done_reading {
@@ -315,12 +320,14 @@ impl Engine for OpenAiCompatibleEngine {
                                             raw_head.truncate(2048);
                                         }
                                         for event in parser.feed(&chunk) {
-                                            saw_output |= push_event(
+                                            let outcome = push_event(
                                                 &id,
                                                 &mut pending,
                                                 &mut tool_calls,
                                                 event.data.as_str(),
                                             );
+                                            saw_output |= outcome.output;
+                                            done_emitted |= outcome.done;
                                         }
                                     }
                                     Some(Err(error)) => {
@@ -334,12 +341,14 @@ impl Engine for OpenAiCompatibleEngine {
                                     None => {
                                         done_reading = true;
                                         for event in parser.finish() {
-                                            saw_output |= push_event(
+                                            let outcome = push_event(
                                                 &id,
                                                 &mut pending,
                                                 &mut tool_calls,
                                                 event.data.as_str(),
                                             );
+                                            saw_output |= outcome.output;
+                                            done_emitted |= outcome.done;
                                         }
                                         // Buffered tool calls MUST surface
                                         // before Done: the round ends at Done,
@@ -351,22 +360,7 @@ impl Engine for OpenAiCompatibleEngine {
                                         pending.retain(|event| {
                                             !matches!(event, Ok(EngineEvent::Done))
                                         });
-                                        let indexes =
-                                            tool_calls.keys().copied().collect::<Vec<_>>();
-                                        for index in indexes {
-                                            let call = tool_calls.remove(&index).unwrap_or((
-                                                None,
-                                                None,
-                                                String::new(),
-                                            ));
-                                            if let Some(name) = call.1 {
-                                                pending.push_back(Ok(EngineEvent::ToolCall {
-                                                    id: call.0.unwrap_or_default(),
-                                                    name,
-                                                    arguments: call.2,
-                                                }));
-                                            }
-                                        }
+                                        flush_tool_calls(&mut pending, &mut tool_calls);
                                         if !saw_output && tool_calls.is_empty() {
                                             // HTTP 200, body ended, nothing
                                             // emitted: surface it with the raw
@@ -386,7 +380,9 @@ impl Engine for OpenAiCompatibleEngine {
                                             ));
                                         }
                                         // Exactly one Done, at the very end.
-                                        pending.push_back(Ok(EngineEvent::Done));
+                                        if !done_emitted {
+                                            pending.push_back(Ok(EngineEvent::Done));
+                                        }
                                     }
                                 }
                             }
@@ -402,6 +398,7 @@ impl Engine for OpenAiCompatibleEngine {
                                         tool_calls,
                                         saw_output,
                                         raw_head,
+                                        done_emitted,
                                     },
                                     None,
                                 ),
@@ -422,18 +419,50 @@ impl Engine for OpenAiCompatibleEngine {
 /// Buffered fragments of one streamed tool call: (id, name, arguments).
 type BufferedToolCall = (Option<String>, Option<String>, String);
 
-/// Returns true when the chunk carried content (a token, a reasoning
-/// delta, a usage block or a tool-call fragment) — used to tell an empty
-/// 200-stream from a real reply.
+/// Emits one ToolCall event per buffered index and drains the buffer.
+fn flush_tool_calls(
+    output: &mut std::collections::VecDeque<CoreResult<EngineEvent>>,
+    tool_calls: &mut std::collections::BTreeMap<u64, BufferedToolCall>,
+) {
+    let indexes = tool_calls.keys().copied().collect::<Vec<_>>();
+    for index in indexes {
+        let call = tool_calls
+            .remove(&index)
+            .unwrap_or((None, None, String::new()));
+        if let Some(name) = call.1 {
+            output.push_back(Ok(EngineEvent::ToolCall {
+                id: call.0.unwrap_or_default(),
+                name,
+                arguments: call.2,
+            }));
+        }
+    }
+}
+
+/// What one parsed chunk contributed: `output` marks content (token,
+/// reasoning, usage or a tool-call fragment) for the empty-stream check;
+/// `done` marks the "[DONE]" sentinel so it is never emitted twice.
+struct ChunkOutcome {
+    output: bool,
+    done: bool,
+}
+
 fn push_event(
     _id: &EngineId,
     output: &mut std::collections::VecDeque<CoreResult<EngineEvent>>,
     tool_calls: &mut std::collections::BTreeMap<u64, BufferedToolCall>,
     data: &str,
-) -> bool {
+) -> ChunkOutcome {
     if data.trim() == "[DONE]" {
+        // The buffered tool calls surface BEFORE Done: the round ends at
+        // Done, and servers send [DONE] in the same read as the last
+        // fragment — a Done-first order drops the call (2026-12-23 bug).
+        flush_tool_calls(output, tool_calls);
         output.push_back(Ok(EngineEvent::Done));
-        return false;
+        return ChunkOutcome {
+            output: false,
+            done: true,
+        };
     }
     let mut saw_output = false;
     match serde_json::from_str::<ApiChunk>(data) {
@@ -486,7 +515,10 @@ fn push_event(
             "malformed chunk: {error}"
         )))),
     }
-    saw_output
+    ChunkOutcome {
+        output: saw_output,
+        done: false,
+    }
 }
 
 #[cfg(test)]
@@ -556,8 +588,8 @@ mod tests {
         let second = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"rm -rf x\"}"}}]}}]}"#;
         let mut output = std::collections::VecDeque::new();
         let mut tool_calls = std::collections::BTreeMap::new();
-        let saw1 = push_event(&EngineId::new("test"), &mut output, &mut tool_calls, first);
-        let saw2 = push_event(&EngineId::new("test"), &mut output, &mut tool_calls, second);
+        let saw1 = push_event(&EngineId::new("test"), &mut output, &mut tool_calls, first).output;
+        let saw2 = push_event(&EngineId::new("test"), &mut output, &mut tool_calls, second).output;
         assert!(saw1 && saw2, "tool fragments count as output");
         assert_eq!(tool_calls.len(), 1);
         let flushed = tool_calls.remove(&0).expect("one buffered call");
@@ -565,6 +597,32 @@ mod tests {
         assert_eq!(flushed.1.as_deref(), Some("run_command"));
         assert_eq!(flushed.2, "{\"command\": \"rm -rf x\"}");
         assert!(output.is_empty(), "no event before the stream ends");
+    }
+
+    #[test]
+    fn done_flushes_buffered_tool_calls_first() {
+        // Regression for the 2026-12-23 bug: [DONE] arrives in the same read
+        // as the last fragment; the ToolCall event must precede Done.
+        let first = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"run_command","arguments":"{}"}}]}}]}"#;
+        let mut output = std::collections::VecDeque::new();
+        let mut tool_calls = std::collections::BTreeMap::new();
+        push_event(&EngineId::new("test"), &mut output, &mut tool_calls, first);
+        let outcome = push_event(
+            &EngineId::new("test"),
+            &mut output,
+            &mut tool_calls,
+            "[DONE]",
+        );
+        assert!(outcome.done);
+        assert!(tool_calls.is_empty(), "buffer drained at [DONE]");
+        match output.pop_front() {
+            Some(Ok(EngineEvent::ToolCall { name, .. })) => assert_eq!(name, "run_command"),
+            other => panic!("ToolCall must come first: {other:?}"),
+        }
+        match output.pop_front() {
+            Some(Ok(EngineEvent::Done)) => {}
+            other => panic!("Done must follow the flush: {other:?}"),
+        }
     }
 
     #[test]
@@ -621,8 +679,8 @@ mod tests {
             let chunk = format!(r#"{{"choices":[{{"delta":{{"{field}":"let me think"}}}}]}}"#);
             let mut output = std::collections::VecDeque::new();
             let mut tool_calls = std::collections::BTreeMap::new();
-            let saw = push_event(&EngineId::new("test"), &mut output, &mut tool_calls, &chunk);
-            assert!(saw, "reasoning delta counts as output");
+            let outcome = push_event(&EngineId::new("test"), &mut output, &mut tool_calls, &chunk);
+            assert!(outcome.output, "reasoning delta counts as output");
             match output.pop_front() {
                 Some(Ok(EngineEvent::Reasoning { delta })) => {
                     assert_eq!(delta, "let me think");

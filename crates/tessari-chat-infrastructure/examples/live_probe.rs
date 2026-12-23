@@ -30,6 +30,7 @@ async fn main() {
     )
     .expect("request");
     request = request.with_tools(tools);
+    request = request.with_effort(Some(tessari_chat_core::engines::ReasoningEffort::XHigh));
     let engine = tessari_chat_infrastructure::engines::OpenAiCompatibleEngine::new(
         tessari_chat_types::EngineId::new("embedded"),
         "http://127.0.0.1:47931/v1",
