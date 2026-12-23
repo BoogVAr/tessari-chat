@@ -16,7 +16,8 @@ use crate::app::{
     AppState, ComposerEffort, ComposerMenu, ComposerMode, DeleteSubject, Message, RenameSubject,
 };
 
-use super::models::{models_panel, LoadPreset, ModelListItem};
+use super::engines::engines_panel;
+use super::models::{active_model_panel, library_panel, LoadPreset, ModelListItem};
 use super::monitor::monitor_panel;
 use super::sidebar::sidebar;
 use super::stats::{format_count, format_elapsed, now_millis, top_bar_stats};
@@ -128,6 +129,9 @@ pub trait ChatStore: Send + Sync {
 
     /// Discovers models installed on this machine.
     async fn discover_models(&self) -> std::result::Result<Vec<ModelListItem>, String>;
+
+    /// Removes a discovered model file from disk.
+    async fn delete_model(&self, path: String) -> std::result::Result<(), String>;
 
     /// Starts a model on the embedded runtime with a memory placement preset.
     /// Returns the engine label when the server is ready.
@@ -250,7 +254,7 @@ impl RootView {
             composer,
             rename_input,
             preset: LoadPreset::Balanced,
-            context_k: 8,
+            context_k: 16,
             context_custom,
             selected_model_path: None,
             catalog_search_input,
@@ -521,13 +525,14 @@ impl RootView {
 
     /// Executes the deletion the modal dialog confirmed.
     pub(crate) fn confirm_delete(&mut self, cx: &mut Context<Self>) {
-        let Some(subject) = self.state.confirm_delete else {
+        let Some(subject) = self.state.confirm_delete.clone() else {
             return;
         };
         self.dispatch(Message::CancelDelete, cx);
         match subject {
             DeleteSubject::Chat(id) => self.delete_chat(id, cx),
             DeleteSubject::Project(id) => self.delete_project(id, cx),
+            DeleteSubject::Model(path) => self.delete_model(path, cx),
         }
     }
 
@@ -1156,12 +1161,7 @@ impl Render for RootView {
                         .overflow_y_scroll()
                         .track_scroll(&self.messages_scroll)
                         .children(chat.messages().iter().map(|message| {
-                            let (background, color) = match message.role() {
-                                tessari_chat_core::chats::Role::User => {
-                                    (t.accent, t.text_on_accent)
-                                }
-                                _ => (t.surface_raised, t.text_primary),
-                            };
+                            let is_user = message.role() == tessari_chat_core::chats::Role::User;
                             let message_id = message.id();
                             let collapsed = self.state.collapsed_messages.contains(&message_id);
                             let preview: String = message
@@ -1265,17 +1265,27 @@ impl Render for RootView {
                                         .into_any_element();
                                 }
                             }
-                            div()
+                            // User messages sit on the right as framed
+                            // bubbles; agent messages are plain text on the
+                            // left (they run close together with tool cards).
+                            let mut bubble = div()
                                 .id(gpui::SharedString::from(format!("msg-{}", message.id())))
                                 .role(gpui::Role::Button)
                                 .cursor_pointer()
-                                .rounded(px(theme.radius_card))
                                 .px_4()
                                 .py_3()
                                 .max_w(px(640.0))
-                                .bg(background)
-                                .text_color(color)
-                                .text_sm()
+                                .text_sm();
+                            if is_user {
+                                bubble = bubble
+                                    .rounded(px(theme.radius_card))
+                                    .bg(t.accent)
+                                    .text_color(t.text_on_accent)
+                                    .ml_auto();
+                            } else {
+                                bubble = bubble.text_color(t.text_primary);
+                            }
+                            bubble
                                 .child(if collapsed {
                                     format!("{}…", preview)
                                 } else {
@@ -1300,6 +1310,7 @@ impl Render for RootView {
                                 .max_w(px(640.0))
                                 .bg(t.accent)
                                 .text_color(t.text_on_accent)
+                                .ml_auto()
                                 .text_sm()
                                 .child(content.clone())
                                 .children(
@@ -1605,11 +1616,15 @@ impl Render for RootView {
                 .into_any_element(),
         };
         let conversation: gpui::AnyElement = match self.state.nav {
-            crate::app::NavSection::Models => models_panel(self, &theme, cx).into_any_element(),
+            crate::app::NavSection::Library => library_panel(self, &theme, cx).into_any_element(),
+            crate::app::NavSection::ActiveModel => {
+                active_model_panel(self, &theme, cx).into_any_element()
+            }
             crate::app::NavSection::Monitor => monitor_panel(self, &theme).into_any_element(),
             crate::app::NavSection::ModelSearch => {
                 super::search::search_panel(self, &theme, cx).into_any_element()
             }
+            crate::app::NavSection::Engines => engines_panel(self, &theme, cx).into_any_element(),
             crate::app::NavSection::Skills => {
                 super::skills_view::skills_panel(self, &theme, cx).into_any_element()
             }
@@ -1687,7 +1702,7 @@ impl Render for RootView {
             banner
         });
 
-        let confirm_dialog = self.state.confirm_delete.map(|subject| {
+        let confirm_dialog = self.state.confirm_delete.clone().map(|subject| {
             let (what, detail) = match subject {
                 crate::app::DeleteSubject::Chat(id) => {
                     let title = self
@@ -1713,6 +1728,19 @@ impl Render for RootView {
                     (
                         format!("Delete project “{name}”?"),
                         "Its chats will be moved out of the group.".to_string(),
+                    )
+                }
+                crate::app::DeleteSubject::Model(path) => {
+                    let name = self
+                        .state
+                        .models
+                        .iter()
+                        .find(|model| model.path == path)
+                        .map(|model| model.name.clone())
+                        .unwrap_or_else(|| "this model".to_string());
+                    (
+                        format!("Delete model “{name}”?"),
+                        "The model file will be removed from disk.".to_string(),
                     )
                 }
             };

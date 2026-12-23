@@ -15,12 +15,14 @@ pub enum RenameSubject {
 }
 
 /// A deletion waiting for the user's confirmation in the modal dialog.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeleteSubject {
     /// A conversation (deletes all of its messages with it).
     Chat(ChatId),
     /// A project (its chats become ungrouped).
     Project(ProjectId),
+    /// A model file on disk (its absolute path).
+    Model(String),
 }
 
 /// One model from the online catalog (Hugging Face search result).
@@ -140,12 +142,20 @@ pub struct AppState {
     pub engine_label: Option<String>,
     /// Sidebar navigation.
     pub nav: NavSection,
-    /// Discovered models (models view).
+    /// Discovered models (library view).
     pub models: Vec<crate::views::ModelListItem>,
     /// Models discovered at least once.
     pub models_loaded: bool,
     /// Path of the model being loaded, if any.
     pub loading_model: Option<String>,
+    /// Library rows whose details are expanded.
+    pub expanded_models: HashSet<String>,
+    /// Whether the active-model select menu is open.
+    pub model_menu_open: bool,
+    /// Whether the context-size select menu is open.
+    pub context_menu_open: bool,
+    /// Whether the custom context input is the active choice.
+    pub context_custom_mode: bool,
     /// Context window of the active engine, when known (top bar capacity).
     pub context_window: Option<u64>,
     /// Last usage report (prompt, completion) for the top bar context figure.
@@ -296,12 +306,16 @@ pub enum NavSection {
     /// Conversations.
     #[default]
     Chats,
-    /// Model loading.
-    Models,
+    /// Model library: browse, inspect and remove discovered models.
+    Library,
+    /// Active model: choose, launch, watch and stop the running model.
+    ActiveModel,
     /// Live system resources and model state.
     Monitor,
     /// Online model catalog: search and download.
     ModelSearch,
+    /// Third-party engines: install, update, remove.
+    Engines,
     /// Skills registry (system / installed / custom).
     Skills,
 }

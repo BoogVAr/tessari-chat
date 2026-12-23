@@ -1,5 +1,5 @@
-//! Models view: the model page (current model, load/unload, context) with
-//! downloaded and found-on-this-computer lists.
+//! Model views: the Library (discovered models — inspect, remove) and the
+//! Active model page (choose, launch, watch, stop).
 
 use gpui::{
     div, px, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
@@ -7,14 +7,11 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::Input;
-use gpui_component::{h_flex, v_flex, Disableable};
+use gpui_component::{h_flex, v_flex};
 
-use crate::app::Message;
+use crate::app::{DeleteSubject, Message};
 
 use super::RootView;
-
-/// Engine row identity for the known third-party engines.
-const LLAMACPP_ID: &str = "llama.cpp";
 
 /// A model discovered on this machine.
 #[derive(Debug, Clone)]
@@ -74,6 +71,31 @@ impl RootView {
         })
         .detach();
     }
+
+    /// Removes a model file from disk, then refreshes the discovered list.
+    pub(super) fn delete_model(&mut self, path: String, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        let deleted = path.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.delete_model(path).await {
+                Ok(()) => match store.discover_models().await {
+                    Ok(models) => Message::ModelsLoaded(models),
+                    Err(error) => Message::Error(error),
+                },
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| {
+                // A deleted model must not stay selected for loading.
+                if matches!(message, Message::ModelsLoaded(_))
+                    && this.selected_model_path.as_deref() == Some(deleted.as_str())
+                {
+                    this.selected_model_path = None;
+                }
+                this.dispatch(message, cx);
+            });
+        })
+        .detach();
+    }
 }
 
 /// Effective context size in thousands of tokens: a valid custom value from
@@ -89,7 +111,58 @@ pub(super) fn effective_context_k(this: &RootView, cx: &gpui::App) -> u32 {
     typed.unwrap_or(this.context_k)
 }
 
-pub(super) fn models_panel(
+/// The library page: discovered models with expandable details and a
+/// per-row delete button. Nothing loads from here.
+pub(super) fn library_panel(
+    this: &RootView,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let t = theme.colors;
+    let mut panel = v_flex()
+        .id("library-scroll")
+        .flex_1()
+        .h_full()
+        .overflow_y_scroll()
+        .p_6()
+        .gap(px(theme.space_4))
+        .child(
+            div()
+                .text_base()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.text_primary)
+                .child("Library"),
+        );
+
+    let (downloaded, found): (Vec<&ModelListItem>, Vec<&ModelListItem>) = this
+        .state
+        .models
+        .iter()
+        .partition(|model| model.source == DOWNLOADED_SOURCE);
+    panel = panel
+        .child(model_section_label("Downloaded", downloaded.len(), theme))
+        .children(
+            downloaded
+                .iter()
+                .map(|model| library_row(this, model, theme, cx)),
+        );
+    panel = panel
+        .child(model_section_label(
+            "Found on this computer",
+            found.len(),
+            theme,
+        ))
+        .children(
+            found
+                .iter()
+                .map(|model| library_row(this, model, theme, cx)),
+        );
+    panel
+}
+
+/// The active-model page: current model status with stop, the model select
+/// dropdown, context size, placement presets and the launch button.
+pub(super) fn active_model_panel(
     this: &RootView,
     theme: &crate::theme::Theme,
     cx: &mut Context<RootView>,
@@ -113,7 +186,7 @@ pub(super) fn models_panel(
         .is_ok();
 
     let mut panel = v_flex()
-        .id("models-scroll")
+        .id("active-model-scroll")
         .flex_1()
         .h_full()
         .overflow_y_scroll()
@@ -124,7 +197,7 @@ pub(super) fn models_panel(
                 .text_base()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.text_primary)
-                .child("Model"),
+                .child("Active model"),
         )
         .child(
             h_flex()
@@ -156,9 +229,9 @@ pub(super) fn models_panel(
                         .child(div().text_xs().text_color(t.text_secondary).child(status)),
                 )
                 .child(if loaded {
-                    Button::new("unload-model")
+                    Button::new("stop-model")
                         .outline()
-                        .child(super::icon_lead("\u{23fb}", "Unload"))
+                        .child(super::icon_lead("\u{23fb}", "Stop"))
                         .on_click(cx.listener(|this, _event, _window, cx| {
                             super::RootView::unload_model(this, cx);
                         }))
@@ -166,7 +239,46 @@ pub(super) fn models_panel(
                 } else {
                     div().into_any_element()
                 }),
-        )
+        );
+
+    if let Some(name) = loading {
+        panel = panel.child(
+            div()
+                .text_xs()
+                .text_color(t.text_secondary)
+                .child(format!("Loading {name}…")),
+        );
+    }
+
+    // The select row is a positioning context: its menu drops upward as an
+    // overlay above the rows that follow.
+    let mut model_row = div().id("model-select-wrap").relative().child(
+        h_flex()
+            .gap(px(theme.space_2))
+            .items_center()
+            .child(div().text_xs().text_color(t.text_secondary).child("Model"))
+            .child(model_select_button(this, theme, cx)),
+    );
+    if this.state.model_menu_open {
+        model_row = model_row.child(model_menu(this, theme, cx));
+    }
+    let mut context_row = div().id("context-select-wrap").relative().child(
+        h_flex()
+            .gap(px(theme.space_2))
+            .items_center()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(t.text_secondary)
+                    .child("Context"),
+            )
+            .child(context_select_button(this, theme, cx)),
+    );
+    if this.state.context_menu_open {
+        context_row = context_row.child(context_menu(this, theme, cx));
+    }
+    panel = panel
+        .child(model_row)
         .child(
             h_flex()
                 .gap(px(theme.space_2))
@@ -202,20 +314,12 @@ pub(super) fn models_panel(
                     cx,
                 )),
         )
-        .child(
+        .child(context_row);
+    if this.state.context_custom_mode {
+        panel = panel.child(
             h_flex()
                 .gap(px(theme.space_2))
                 .items_center()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(t.text_secondary)
-                        .child("Context"),
-                )
-                .children([2_u32, 4, 8, 16, 32].into_iter().map(|k| {
-                    let selected = !custom_valid && this.context_k == k;
-                    context_chip(this, k, selected, theme, cx)
-                }))
                 .child(Input::new(&this.context_custom).w(px(110.0)))
                 .child(
                     div()
@@ -227,8 +331,10 @@ pub(super) fn models_panel(
                         })
                         .child("Custom (K tokens)"),
                 ),
-        )
-        .child(
+        );
+    }
+    panel = panel.child(
+        h_flex().justify_start().child(
             Button::new("load-selected")
                 .primary()
                 .child(super::icon_lead("\u{25b6}", "Load selected model"))
@@ -240,150 +346,172 @@ pub(super) fn models_panel(
                         super::RootView::load_model(this, path, this.preset, cx);
                     }
                 })),
-        );
-
-    let (downloaded, found): (Vec<&ModelListItem>, Vec<&ModelListItem>) = this
-        .state
-        .models
-        .iter()
-        .partition(|model| model.source == DOWNLOADED_SOURCE);
-    panel = panel
-        .child(model_section_label("Downloaded", downloaded.len(), theme))
-        .children(
-            downloaded
-                .iter()
-                .map(|model| model_row(this, model, loading.as_deref(), theme, cx)),
-        );
-    panel = panel
-        .child(model_section_label(
-            "Found on this computer",
-            found.len(),
-            theme,
-        ))
-        .children(
-            found
-                .iter()
-                .map(|model| model_row(this, model, loading.as_deref(), theme, cx)),
-        );
-    panel = panel.child(engines_block(this, theme, cx));
+        ),
+    );
     panel
 }
 
-/// The engines block: known third-party engines with install state and the
-/// check / install / update / remove actions.
-fn engines_block(
+/// The model select: a chip showing the chosen model (or a placeholder);
+/// clicking it opens the menu of every discovered model.
+fn model_select_button(
     this: &RootView,
     theme: &crate::theme::Theme,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let t = theme.colors;
-    let installed = this
-        .state
-        .engines
-        .iter()
-        .find(|engine| engine.id == LLAMACPP_ID);
-    let busy = this.state.engine_busy;
-    let latest = this.state.engine_latest.clone();
-    let update_available = match (&installed, &latest) {
-        (Some(engine), Some(tag)) => engine.version != *tag,
-        (None, Some(_)) => true,
-        _ => false,
-    };
-    let status = match installed {
-        Some(engine) => format!("Installed · {}", engine.version),
-        None => "Not installed".to_string(),
-    };
-    let detail = installed.map_or_else(
-        || "Prebuilt builds from ggml-org/llama.cpp".to_string(),
-        |engine| engine.install_path.clone(),
+    let label = this.selected_model_path.as_deref().map_or_else(
+        || "Select a model".to_string(),
+        |path| {
+            this.state
+                .models
+                .iter()
+                .find(|model| model.path == path)
+                .map_or_else(|| path.to_string(), |model| model.name.clone())
+        },
     );
-    let install_tag = latest.clone().unwrap_or_default();
-
-    let mut actions = h_flex().gap(px(theme.space_2)).items_center().child(
-        Button::new("engine-check")
-            .outline()
-            .child(super::icon_lead("\u{27f3}", "Check for updates"))
-            .disabled(busy)
-            .on_click(cx.listener(|this, _event, _window, cx| {
-                super::RootView::check_engine_updates(this, cx);
-            })),
-    );
-    if installed.is_none() {
-        actions = actions.child(
-            Button::new("engine-install")
-                .primary()
-                .child(super::icon_lead("\u{2b07}", "Install"))
-                .disabled(busy)
-                .on_click(cx.listener(move |this, _event, _window, cx| {
-                    super::RootView::install_engine(this, install_tag.clone(), cx);
-                })),
-        );
-    }
-    if update_available {
-        let tag = latest.clone().unwrap_or_default();
-        let label = match installed {
-            Some(_) => format!("Update to {tag}"),
-            None => format!("Install {tag}"),
-        };
-        actions = actions.child(
-            Button::new("engine-update")
-                .primary()
-                .child(super::icon_lead("\u{2b07}", label))
-                .disabled(busy)
-                .on_click(cx.listener(move |this, _event, _window, cx| {
-                    super::RootView::install_engine(this, tag.clone(), cx);
-                })),
-        );
-    }
-    if let Some(engine) = installed {
-        let id = engine.id.clone();
-        actions = actions.child(
-            Button::new("engine-remove")
-                .outline()
-                .child(super::icon_lead("\u{23fb}", "Remove"))
-                .disabled(busy)
-                .on_click(cx.listener(move |this, _event, _window, cx| {
-                    super::RootView::remove_engine(this, id.clone(), cx);
-                })),
-        );
-    }
-
-    v_flex()
-        .gap(px(theme.space_2))
-        .child(model_section_label(
-            "Engines",
-            this.state.engines.len(),
-            theme,
-        ))
-        .child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .gap(px(theme.space_3))
-                .rounded(px(theme.radius_card))
-                .border_1()
-                .border_color(t.border)
-                .px_4()
-                .py_3()
-                .bg(t.surface_raised)
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(t.text_primary)
-                                .child(status),
-                        )
-                        .child(div().text_xs().text_color(t.text_secondary).child(detail)),
-                )
-                .child(actions),
-        )
+    div()
+        .id("model-select")
+        .role(Role::Button)
+        .cursor_pointer()
+        .rounded(px(theme.radius_interactive))
+        .px_3()
+        .py_1p5()
+        .text_sm()
+        .bg(t.surface_raised)
+        .border_1()
+        .border_color(t.border)
+        .text_color(t.text_primary)
+        .child(label)
+        .on_click(cx.listener(|this, _event, _window, cx| {
+            this.state.model_menu_open = !this.state.model_menu_open;
+            cx.notify();
+        }))
 }
 
-fn model_section_label(
+/// The dropdown of the model select: every discovered model, click to choose.
+/// Bounded to ~5 rows; the rest scrolls inside the menu.
+fn model_menu(
+    this: &RootView,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let t = theme.colors;
+    v_flex()
+        .id("model-menu")
+        // Overlay popover: drops upward from the select chip and sits above
+        // the rows around it.
+        .absolute()
+        .bottom(px(32.0))
+        .left(px(0.0))
+        .max_h(px(190.0))
+        .overflow_y_scroll()
+        .rounded(px(theme.radius_card))
+        .border_1()
+        .border_color(t.border)
+        .bg(t.surface_raised)
+        .p_1()
+        .gap(px(2.0))
+        .children(this.state.models.iter().map(|model| {
+            let path = model.path.clone();
+            let selected = this.selected_model_path.as_deref() == Some(model.path.as_str());
+            div()
+                .id(SharedString::from(format!("menu-model-{}", model.path)))
+                .role(Role::Button)
+                .cursor_pointer()
+                .rounded(px(theme.radius_interactive))
+                .px_2p5()
+                .py_1p5()
+                .text_sm()
+                .bg(if selected {
+                    t.surface_hover
+                } else {
+                    gpui::transparent_black()
+                })
+                .text_color(t.text_primary)
+                .child(model.name.clone())
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.selected_model_path = Some(path.clone());
+                    this.state.model_menu_open = false;
+                    cx.notify();
+                }))
+        }))
+}
+
+/// One library row: the info area expands on click; the trailing icon
+/// button deletes the model file. No click handler on the row itself —
+/// the two children own their clicks (no bubbling between them).
+fn library_row(
+    this: &RootView,
+    model: &ModelListItem,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let t = theme.colors;
+    let expanded = this.state.expanded_models.contains(&model.path);
+    let path = model.path.clone();
+    let size_gb = model.size_mb as f64 / 1024.0;
+
+    let mut info = v_flex()
+        .id(SharedString::from(format!("model-row-{}", model.path)))
+        .role(Role::Button)
+        .cursor_pointer()
+        .flex_1()
+        .gap(px(2.0))
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.text_primary)
+                .child(model.name.clone()),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(t.text_secondary)
+                .child(format!("{} · {:.1} GB", model.source, size_gb)),
+        );
+    if expanded {
+        info = info.child(
+            div()
+                .text_xs()
+                .text_color(t.text_secondary)
+                .child(model.path.clone()),
+        );
+    }
+    let info_path = path.clone();
+    info = info.on_click(cx.listener(move |this, _event, _window, cx| {
+        if !this.state.expanded_models.remove(&info_path) {
+            this.state.expanded_models.insert(info_path.clone());
+        }
+        cx.notify();
+    }));
+
+    let delete = Button::new(SharedString::from(format!("model-delete-{}", model.path)))
+        .outline()
+        .child(div().text_xl().flex_none().child("\u{232b}"))
+        .on_click(cx.listener(move |this, _event, _window, cx| {
+            // Deletion goes through the same confirmation dialog as chats.
+            this.dispatch(
+                Message::ConfirmDelete(DeleteSubject::Model(path.clone())),
+                cx,
+            );
+        }));
+
+    h_flex()
+        .w_full()
+        .items_center()
+        .gap(px(theme.space_3))
+        .rounded(px(theme.radius_card))
+        .border_1()
+        .border_color(t.border)
+        .px_4()
+        .py_3()
+        .bg(t.surface_raised)
+        .child(info)
+        .child(delete)
+}
+
+pub(super) fn model_section_label(
     title: &'static str,
     count: usize,
     theme: &crate::theme::Theme,
@@ -397,96 +525,119 @@ fn model_section_label(
     )
 }
 
-/// One selectable model row; clicking selects it for the Load button.
-fn model_row(
+/// Display label of a context size in thousands of tokens.
+fn context_label(k: u32) -> String {
+    if k >= 1024 {
+        format!("{}M", k / 1024)
+    } else {
+        format!("{k}K")
+    }
+}
+
+/// The context-size select: a chip showing the current size (or "Custom");
+/// clicking it opens the preset dropdown.
+fn context_select_button(
     this: &RootView,
-    model: &ModelListItem,
-    loading: Option<&str>,
     theme: &crate::theme::Theme,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let t = theme.colors;
-    let is_loading = loading == Some(model.name.as_str());
-    let selected = this.selected_model_path.as_deref() == Some(model.path.as_str());
-    let size_gb = model.size_mb as f64 / 1024.0;
-    let path = model.path.clone();
-    let mut row = h_flex()
-        .w_full()
-        .items_center()
-        .gap(px(theme.space_3))
-        .rounded(px(theme.radius_card))
-        .border_1()
-        .px_4()
-        .py_3()
-        .bg(if selected {
-            t.surface_hover
-        } else {
-            t.surface_raised
-        })
-        .border_color(if selected { t.accent } else { t.border })
-        .child(
-            v_flex()
-                .flex_1()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(t.text_primary)
-                        .child(model.name.clone()),
-                )
-                .child(div().text_xs().text_color(t.text_secondary).child(format!(
-                    "{} · {:.1} GB · {}",
-                    model.source, size_gb, model.path
-                ))),
-        );
-    if is_loading {
-        row = row.child(
-            div()
-                .text_xs()
-                .text_color(t.text_secondary)
-                .child("Loading…"),
-        );
-    }
-    row.id(SharedString::from(format!("model-row-{}", model.path)))
+    let label = if this.state.context_custom_mode {
+        "Custom".to_string()
+    } else {
+        context_label(this.context_k)
+    };
+    div()
+        .id("context-select")
         .role(Role::Button)
         .cursor_pointer()
-        .on_click(cx.listener(move |this, _event, _window, cx| {
-            this.selected_model_path = Some(path.clone());
+        .rounded(px(theme.radius_interactive))
+        .px_3()
+        .py_1p5()
+        .text_sm()
+        .bg(t.surface_raised)
+        .border_1()
+        .border_color(t.border)
+        .text_color(t.text_primary)
+        .child(label)
+        .on_click(cx.listener(|this, _event, _window, cx| {
+            this.state.context_menu_open = !this.state.context_menu_open;
             cx.notify();
         }))
 }
 
-fn context_chip(
-    _this: &RootView,
-    k: u32,
-    selected: bool,
+/// The context-size dropdown: the preset ladder plus Custom.
+fn context_menu(
+    this: &RootView,
     theme: &crate::theme::Theme,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let t = theme.colors;
-    div()
-        .id(SharedString::from(format!("context-{k}k")))
-        .role(Role::Button)
-        .rounded(px(theme.radius_interactive))
-        .px_2p5()
-        .py_1()
-        .cursor_pointer()
-        .text_xs()
-        .bg(if selected { t.accent } else { t.surface_raised })
-        .text_color(if selected {
-            t.text_on_accent
-        } else {
-            t.text_primary
-        })
-        .child(format!("{k}K"))
-        .on_click(cx.listener(move |this, _event, window, cx| {
-            this.context_k = k;
-            // A chip choice overrides the custom input.
-            this.context_custom
-                .update(cx, |input, cx| input.set_value("", window, cx));
-            cx.notify();
-        }))
+    const PRESETS: [u32; 8] = [16, 32, 64, 128, 256, 384, 512, 1024];
+    let mut menu = v_flex()
+        .id("context-menu")
+        // Overlay popover: drops upward from the select chip.
+        .absolute()
+        .bottom(px(32.0))
+        .left(px(0.0))
+        .max_h(px(190.0))
+        .overflow_y_scroll()
+        .rounded(px(theme.radius_card))
+        .border_1()
+        .border_color(t.border)
+        .bg(t.surface_raised)
+        .p_1()
+        .gap(px(2.0))
+        .children(PRESETS.into_iter().map(|k| {
+            let selected = !this.state.context_custom_mode && this.context_k == k;
+            div()
+                .id(SharedString::from(format!("menu-context-{k}")))
+                .role(Role::Button)
+                .cursor_pointer()
+                .rounded(px(theme.radius_interactive))
+                .px_2p5()
+                .py_1p5()
+                .text_sm()
+                .bg(if selected {
+                    t.surface_hover
+                } else {
+                    gpui::transparent_black()
+                })
+                .text_color(t.text_primary)
+                .child(context_label(k))
+                .on_click(cx.listener(move |this, _event, window, cx| {
+                    this.context_k = k;
+                    // A preset choice overrides the custom input.
+                    this.context_custom
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    this.state.context_custom_mode = false;
+                    this.state.context_menu_open = false;
+                    cx.notify();
+                }))
+        }));
+    menu = menu.child(
+        div()
+            .id("menu-context-custom")
+            .role(Role::Button)
+            .cursor_pointer()
+            .rounded(px(theme.radius_interactive))
+            .px_2p5()
+            .py_1p5()
+            .text_sm()
+            .bg(if this.state.context_custom_mode {
+                t.surface_hover
+            } else {
+                gpui::transparent_black()
+            })
+            .text_color(t.text_primary)
+            .child("Custom")
+            .on_click(cx.listener(|this, _event, _window, cx| {
+                this.state.context_custom_mode = true;
+                this.state.context_menu_open = false;
+                cx.notify();
+            })),
+    );
+    menu
 }
 
 fn preset_button(

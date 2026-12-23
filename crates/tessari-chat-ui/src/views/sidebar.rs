@@ -54,7 +54,15 @@ pub(super) fn sidebar(
                         .child(tessari_chat_constants::APP_VERSION),
                 ),
         )
-        // Chats live at the top of the panel and scroll when there are many.
+        // New chat sits above the chat list.
+        .child(
+            Button::new("new-chat")
+                .primary()
+                .child(super::icon_lead("\u{ff0b}", "New chat"))
+                .w_full()
+                .on_click(cx.listener(|this, event, window, cx| this.new_chat(event, window, cx))),
+        )
+        // Chats scroll when there are many.
         .child(
             div()
                 .id("chat-list-scroll")
@@ -63,7 +71,7 @@ pub(super) fn sidebar(
                 .overflow_y_scroll()
                 .child(super::chat_tree::chat_tree(this, theme, cx)),
         )
-        // Everything else (navigation, new chat, active model) sits below.
+        // Everything else (navigation, active model) sits below.
         .child(
             v_flex()
                 .gap(px(theme.space_1))
@@ -78,10 +86,10 @@ pub(super) fn sidebar(
                 ))
                 .child(nav_entry(
                     this,
-                    "nav-models",
+                    "nav-library",
                     "\u{2b21}",
-                    "Models",
-                    crate::app::NavSection::Models,
+                    "Library",
+                    crate::app::NavSection::Library,
                     theme,
                     cx,
                 ))
@@ -91,6 +99,15 @@ pub(super) fn sidebar(
                     "\u{2315}",
                     "Model Search",
                     crate::app::NavSection::ModelSearch,
+                    theme,
+                    cx,
+                ))
+                .child(nav_entry(
+                    this,
+                    "nav-engines",
+                    "\u{2699}",
+                    "Engines",
+                    crate::app::NavSection::Engines,
                     theme,
                     cx,
                 ))
@@ -112,13 +129,6 @@ pub(super) fn sidebar(
                     theme,
                     cx,
                 )),
-        )
-        .child(
-            Button::new("new-chat")
-                .primary()
-                .child(super::icon_lead("\u{ff0b}", "New chat"))
-                .w_full()
-                .on_click(cx.listener(|this, event, window, cx| this.new_chat(event, window, cx))),
         )
         .child(loaded_model_block(this, theme, cx))
 }
@@ -213,6 +223,6 @@ fn loaded_model_block(
         );
     }
     block.on_click(cx.listener(|this, _event, _window, cx| {
-        this.dispatch(Message::Nav(crate::app::NavSection::Models), cx);
+        this.dispatch(Message::Nav(crate::app::NavSection::ActiveModel), cx);
     }))
 }

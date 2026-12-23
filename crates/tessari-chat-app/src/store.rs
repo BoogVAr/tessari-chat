@@ -619,6 +619,12 @@ impl ChatStore for StorageStore {
             .collect())
     }
 
+    async fn delete_model(&self, path: String) -> std::result::Result<(), String> {
+        // A single local file unlink; fast enough to run inline like the
+        // other storage-service calls (no engine bridging needed).
+        std::fs::remove_file(std::path::PathBuf::from(path)).map_err(|error| error.to_string())
+    }
+
     async fn load_model(
         &self,
         path: String,
