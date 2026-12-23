@@ -139,6 +139,11 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             parameters_json: object(""),
         },
         ToolSpec {
+            name: "run_command".to_string(),
+            description: "Runs a shell command inside the working directory; always asks the user for approval first.".to_string(),
+            parameters_json: object("\"command\":{\"type\":\"string\",\"description\":\"Shell command to run\"}"),
+        },
+        ToolSpec {
             name: "todo_write".to_string(),
             description: "Publishes the task checklist for the current work: an array of {content, status} items (status: pending or done). The user sees it as a live checklist.".to_string(),
             parameters_json: object(
@@ -220,6 +225,30 @@ pub fn execute_tool(
         "dir_size" => fs::dir_size(&arg_path("path")?),
         "diff_files" => search::diff_files(&arg_path("path_a")?, &arg_path("to")?),
         "get_working_dir" => Ok(root.display().to_string()),
+        "run_command" => {
+            let command = arg_str("command");
+            if command.trim().is_empty() {
+                return Err("command must not be empty".to_string());
+            }
+            let output = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(&command)
+                .current_dir(&root)
+                .output()
+                .map_err(|error| error.to_string())?;
+            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+            if !output.stderr.is_empty() {
+                text.push_str("\n[stderr]\n");
+                text.push_str(&String::from_utf8_lossy(&output.stderr));
+            }
+            let code = output
+                .status
+                .code()
+                .map(|code| code.to_string())
+                .unwrap_or_else(|| "signal".to_string());
+            text.push_str(&format!("\n[exit {code}]"));
+            Ok(text)
+        }
         // The agent loop intercepts todo_write before dispatching here; the
         // arm exists so a direct call still answers instead of erroring.
         "todo_write" => Ok("ok".to_string()),
@@ -492,6 +521,25 @@ mod tests {
     }
 
     #[test]
+    fn run_command_executes_inside_working_dir() {
+        let root = root("runcmd");
+        let root_str = root.to_str().unwrap().to_string();
+        execute_tool(
+            "write_file",
+            r#"{"path":"a.txt","content":"hi"}"#,
+            Some(&root_str),
+        )
+        .unwrap();
+        let output =
+            execute_tool("run_command", r#"{"command":"cat a.txt"}"#, Some(&root_str)).unwrap();
+        assert!(output.contains("hi"), "output: {output}");
+        assert!(output.contains("[exit 0]"), "output: {output}");
+        let refused = execute_tool("run_command", r#"{"command":""}"#, Some(&root_str));
+        assert!(refused.is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn read_only_classification_matches_specs() {
         let write_tools = [
             "write_file",
@@ -501,6 +549,7 @@ mod tests {
             "delete_file",
             "move_file",
             "copy_file",
+            "run_command",
         ];
         for spec in tool_specs() {
             let write_tool = write_tools.contains(&spec.name.as_str());
@@ -514,5 +563,6 @@ mod tests {
         assert!(is_read_only("read_file"));
         assert!(is_read_only("todo_write"));
         assert!(!is_read_only("write_file"));
+        assert!(!is_read_only("run_command"));
     }
 }
