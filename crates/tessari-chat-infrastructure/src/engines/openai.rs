@@ -233,6 +233,10 @@ impl Engine for OpenAiCompatibleEngine {
                 /// "just stops" otherwise; user log 2026-12-23 showed
                 /// `reply finished: last prompt 0 tokens` with no error).
                 saw_output: bool,
+                /// Raw body head (first ~2 KiB), attached to the empty-stream
+                /// error so the next occurrence carries ground truth instead
+                /// of a guess.
+                raw_head: String,
             },
             Failed,
         }
@@ -268,6 +272,7 @@ impl Engine for OpenAiCompatibleEngine {
                                                 done_reading: false,
                                                 tool_calls: std::collections::BTreeMap::new(),
                                                 saw_output: false,
+                                                raw_head: String::new(),
                                             },
                                             None,
                                         ),
@@ -286,6 +291,7 @@ impl Engine for OpenAiCompatibleEngine {
                             mut done_reading,
                             mut tool_calls,
                             mut saw_output,
+                            mut raw_head,
                         } => {
                             while pending.is_empty() {
                                 if done_reading {
@@ -293,6 +299,10 @@ impl Engine for OpenAiCompatibleEngine {
                                 }
                                 match bytes.next().await {
                                     Some(Ok(chunk)) => {
+                                        if raw_head.len() < 2048 {
+                                            raw_head.push_str(&String::from_utf8_lossy(&chunk));
+                                            raw_head.truncate(2048);
+                                        }
                                         for event in parser.feed(&chunk) {
                                             saw_output |= push_event(
                                                 &id,
@@ -339,12 +349,19 @@ impl Engine for OpenAiCompatibleEngine {
                                         }
                                         if !saw_output && tool_calls.is_empty() {
                                             // HTTP 200, body ended, nothing
-                                            // emitted: surface it instead of
-                                            // letting the reply end silently.
+                                            // emitted: surface it with the raw
+                                            // body head so the cause is
+                                            // visible instead of guessed.
+                                            let head = if raw_head.trim().is_empty() {
+                                                "(body empty)".to_string()
+                                            } else {
+                                                format!("raw body head: {}", raw_head.trim())
+                                            };
                                             pending.push_back(Err(
                                                 tessari_chat_core::Error::Engine(
-                                                    "engine returned an empty stream (HTTP 200, no content, no usage) — the server accepted the request but produced nothing"
-                                                        .to_string(),
+                                                    format!(
+                                                        "engine returned an empty stream (HTTP 200, no content, no usage) — the server accepted the request but produced nothing; {head}"
+                                                    ),
                                                 ),
                                             ));
                                         }
@@ -368,6 +385,7 @@ impl Engine for OpenAiCompatibleEngine {
                                         done_reading,
                                         tool_calls,
                                         saw_output,
+                                        raw_head,
                                     },
                                     None,
                                 ),
@@ -511,6 +529,26 @@ mod tests {
         let folded = fold_system_messages(&messages);
         assert_eq!(folded.len(), 2);
         assert!(folded.iter().all(|message| message.role != "system"));
+    }
+
+    #[test]
+    fn tool_call_fragments_reassemble_across_chunks() {
+        // The user's suspicion (2026-12-23): a tool call must survive the
+        // fragment stream — id/name in the first chunk, argument pieces in
+        // the following ones — and surface as ONE ToolCall event.
+        let first = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"run_command","arguments":"{\"command\": \""}}]}}]}"#;
+        let second = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"rm -rf x\"}"}}]}}]}"#;
+        let mut output = std::collections::VecDeque::new();
+        let mut tool_calls = std::collections::BTreeMap::new();
+        let saw1 = push_event(&EngineId::new("test"), &mut output, &mut tool_calls, first);
+        let saw2 = push_event(&EngineId::new("test"), &mut output, &mut tool_calls, second);
+        assert!(saw1 && saw2, "tool fragments count as output");
+        assert_eq!(tool_calls.len(), 1);
+        let flushed = tool_calls.remove(&0).expect("one buffered call");
+        assert_eq!(flushed.0.as_deref(), Some("call_1"));
+        assert_eq!(flushed.1.as_deref(), Some("run_command"));
+        assert_eq!(flushed.2, "{\"command\": \"rm -rf x\"}");
+        assert!(output.is_empty(), "no event before the stream ends");
     }
 
     #[test]
