@@ -2542,38 +2542,26 @@ impl RootView {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .items_center()
-                .justify_center()
-                .gap(px(theme.space_6))
+                .p_6()
+                .gap(px(theme.space_4))
                 .child(
-                    div()
-                        .text_2xl()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.text_primary)
-                        .child("What do we start with?"),
-                )
-                .child(
-                    div()
-                        .max_w(px(560.0))
-                        .w_full()
-                        .rounded(px(theme.radius_composer))
-                        .bg(t.surface_raised)
-                        .border_1()
-                        .border_color(t.border)
-                        .p_4()
+                    v_flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(theme.space_6))
                         .child(
-                            Textarea::new(&self.composer)
-                                .appearance(false)
+                            div()
+                                .text_2xl()
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_primary)
-                                .h(px(64.0))
-                                .w_full(),
-                        )
-                        .child(h_flex().mt_2().justify_end().child(
-                            Button::new("send").primary().label("Send").on_click(
-                                cx.listener(|this, event, window, cx| this.send(event, window, cx)),
-                            ),
-                        )),
+                                .child("What do we start with?"),
+                        ),
                 )
+                // The same composer as in a chat: effort/mode chips,
+                // attachments and send — the first window is a ready chat
+                // window, not a bare stub (user directive).
+                .child(composer_bar(self, &theme, cx))
                 .into_any_element(),
         };
         let conversation: gpui::AnyElement = match self.state.nav {
