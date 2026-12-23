@@ -154,6 +154,12 @@ fn main() -> Result<()> {
 
     gpui_platform::application().run(move |cx: &mut gpui::App| {
         gpui_component::init(cx);
+        // Input caret color: the component theme's default caret is tuned for
+        // its own editor background and turns invisible on our dark surfaces
+        // (the app is dark-primary; revisit when a light switch ships).
+        gpui_component::Theme::update(cx, |theme| {
+            theme.colors.caret = gpui::white();
+        });
         // Graceful shutdown: unload the active engine (kills the llama.cpp /
         // MLX server child process) before the process exits. The
         // subscription must stay alive for the whole run; dropping it would
