@@ -995,6 +995,7 @@ impl ChatStore for StorageStore {
         chat_id: ChatId,
         content: String,
         attachments: Vec<String>,
+        mode: tessari_chat_ui::ComposerMode,
     ) -> futures::stream::BoxStream<'static, std::result::Result<StreamEvent, String>> {
         let chats = self.services.chats.clone();
         let skills_service = self.services.skills.clone();
@@ -1161,45 +1162,57 @@ impl ChatStore for StorageStore {
                         .lock()
                         .map(|set| set.contains(&name))
                         .unwrap_or(false);
-                    let allowed = if read_only || remembered {
-                        true
+                    // Composer mode policy (strata-style access menu): Chat
+                    // only refuses every tool; Read only refuses write tools;
+                    // Ask first confirms even reads; Auto keeps the default
+                    // (reads run, writes ask unless remembered).
+                    let allowed = if mode == tessari_chat_ui::ComposerMode::ChatOnly {
+                        false
+                    } else if mode == tessari_chat_ui::ComposerMode::ReadOnly {
+                        read_only
                     } else {
-                        let id = format!("ap-{round}-{index}");
-                        let (tx, mut rx) = tokio::sync::oneshot::channel();
-                        *tool_approval_slot.lock().await = Some((id.clone(), tx));
-                        send(Ok(StreamEvent::ToolApproval {
-                            id: id.clone(),
-                            name: name.clone(),
-                            arguments: arguments.clone(),
-                        }));
-                        let mut allowed = false;
-                        loop {
-                            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                                break;
-                            }
-                            match tokio::time::timeout(
-                                std::time::Duration::from_millis(100),
-                                &mut rx,
-                            )
-                            .await
-                            {
-                                Ok(Ok(decision)) => {
-                                    allowed = decision;
+                        let auto_pass =
+                            mode == tessari_chat_ui::ComposerMode::Auto && read_only || remembered;
+                        if auto_pass {
+                            true
+                        } else {
+                            let id = format!("ap-{round}-{index}");
+                            let (tx, mut rx) = tokio::sync::oneshot::channel();
+                            *tool_approval_slot.lock().await = Some((id.clone(), tx));
+                            send(Ok(StreamEvent::ToolApproval {
+                                id: id.clone(),
+                                name: name.clone(),
+                                arguments: arguments.clone(),
+                            }));
+                            let mut allowed = false;
+                            loop {
+                                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                                     break;
                                 }
-                                Ok(Err(_)) => break,
-                                Err(_) => continue,
+                                match tokio::time::timeout(
+                                    std::time::Duration::from_millis(100),
+                                    &mut rx,
+                                )
+                                .await
+                                {
+                                    Ok(Ok(decision)) => {
+                                        allowed = decision;
+                                        break;
+                                    }
+                                    Ok(Err(_)) => break,
+                                    Err(_) => continue,
+                                }
                             }
+                            let mut slot = tool_approval_slot.lock().await;
+                            if slot
+                                .as_ref()
+                                .map(|(pending, _)| pending == &id)
+                                .unwrap_or(false)
+                            {
+                                *slot = None;
+                            }
+                            allowed
                         }
-                        let mut slot = tool_approval_slot.lock().await;
-                        if slot
-                            .as_ref()
-                            .map(|(pending, _)| pending == &id)
-                            .unwrap_or(false)
-                        {
-                            *slot = None;
-                        }
-                        allowed
                     };
                     let output = if allowed {
                         let result = {
@@ -1223,7 +1236,15 @@ impl ChatStore for StorageStore {
                             Err(error) => format!("error: {error}"),
                         }
                     } else {
-                        "error: not approved by the user".to_string()
+                        match mode {
+                            tessari_chat_ui::ComposerMode::ChatOnly => {
+                                "error: tools are disabled in Chat only mode".to_string()
+                            }
+                            tessari_chat_ui::ComposerMode::ReadOnly => {
+                                "error: write tools are disabled in Read only mode".to_string()
+                            }
+                            _ => "error: not approved by the user".to_string(),
+                        }
                     };
                     if let Err(error) = chats
                         .append_message(
