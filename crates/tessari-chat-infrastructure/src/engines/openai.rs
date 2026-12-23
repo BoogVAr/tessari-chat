@@ -90,6 +90,7 @@ struct ApiRequest<'a> {
 
 #[derive(Serialize)]
 struct ApiTool<'a> {
+    #[serde(rename = "type")]
     tool_type: &'a str,
     function: ApiToolFunction<'a>,
 }
@@ -212,8 +213,20 @@ impl Engine for OpenAiCompatibleEngine {
                         SseState::Start => {
                             let builder = builder.expect("start state carries the request");
                             match builder.send().await {
-                                Ok(response) => match response.error_for_status() {
-                                    Ok(response) => Some((
+                                Ok(response) => {
+                                    let status = response.status();
+                                    if !status.is_success() {
+                                        // Surface the server's error body —
+                                        // a bare "HTTP 400" hides the cause.
+                                        let body = response.text().await.unwrap_or_default();
+                                        return Some((
+                                            Some(Err(tessari_chat_core::Error::Engine(format!(
+                                                "{status}: {body}"
+                                            )))),
+                                            (SseState::Failed, None),
+                                        ));
+                                    }
+                                    Some((
                                         None,
                                         (
                                             SseState::Reading {
@@ -225,14 +238,8 @@ impl Engine for OpenAiCompatibleEngine {
                                             },
                                             None,
                                         ),
-                                    )),
-                                    Err(error) => Some((
-                                        Some(Err(tessari_chat_core::Error::Engine(
-                                            error.to_string(),
-                                        ))),
-                                        (SseState::Failed, None),
-                                    )),
-                                },
+                                    ))
+                                }
                                 Err(error) => Some((
                                     Some(Err(tessari_chat_core::Error::Engine(error.to_string()))),
                                     (SseState::Failed, None),
@@ -383,5 +390,29 @@ fn push_event(
         Err(error) => output.push_back(Err(tessari_chat_core::Error::Engine(format!(
             "malformed chunk: {error}"
         )))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_serializes_with_openai_type_key() {
+        // Regression: the wire format requires "type":"function"; with the
+        // default serde field naming the request carried "tool_type" and
+        // the server rejected every chat request that included tools.
+        let tool = ApiTool {
+            tool_type: "function",
+            function: ApiToolFunction {
+                name: "list_files",
+                description: "Lists files",
+                parameters: serde_json::json!({"type": "object"}),
+            },
+        };
+        let json = serde_json::to_value(&tool).expect("tool serializes");
+        assert_eq!(json["type"], "function");
+        assert_eq!(json["function"]["name"], "list_files");
+        assert!(json.get("tool_type").is_none());
     }
 }

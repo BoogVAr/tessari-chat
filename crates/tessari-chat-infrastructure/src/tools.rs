@@ -202,8 +202,10 @@ fn collect_listing(
 mod tests {
     use super::*;
 
-    fn root() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("chat-tools-{}", std::process::id()));
+    fn root(name: &str) -> PathBuf {
+        // Unique dir per test: tests run in parallel within one process and
+        // a shared dir lets one test's cleanup delete another's fixture.
+        let dir = std::env::temp_dir().join(format!("chat-tools-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -211,7 +213,7 @@ mod tests {
 
     #[test]
     fn write_read_and_list_round_trip() {
-        let root = root();
+        let root = root("roundtrip");
         execute_tool(
             "write_file",
             r#"{"path":"notes/today.md","content":"hello"}"#,
@@ -233,7 +235,7 @@ mod tests {
 
     #[test]
     fn path_escape_is_refused() {
-        let root = root();
+        let root = root("escape");
         let result = execute_tool(
             "read_file",
             r#"{"path":"../../etc/passwd"}"#,
@@ -245,7 +247,7 @@ mod tests {
 
     #[test]
     fn move_and_delete() {
-        let root = root();
+        let root = root("movedelete");
         let root_str = root.to_str().unwrap().to_string();
         execute_tool(
             "write_file",

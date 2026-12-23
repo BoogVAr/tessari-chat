@@ -885,11 +885,15 @@ mod tests {
             key: "a/m.gguf".to_string(),
             downloaded: 1_000,
         });
+        // Pin the clock: DownloadStarted stamps real wall time, which would
+        // make the speed assertion below depend on the machine's date.
         let item = state
             .downloads
-            .iter()
+            .iter_mut()
             .find(|d| d.key == "a/m.gguf")
-            .unwrap();
+            .expect("download tracked");
+        item.started_millis = 1_000;
+        let item = &*item;
         assert_eq!(item.total, Some(2_000));
         assert!((item.ratio().unwrap() - 0.5).abs() < f64::EPSILON);
         // 1000 bytes over 1 second.
