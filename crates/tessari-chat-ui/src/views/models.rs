@@ -153,7 +153,7 @@ pub(super) fn models_panel(
                 .child(if loaded {
                     Button::new("unload-model")
                         .outline()
-                        .label("Unload")
+                        .label("\u{23fb} Unload")
                         .on_click(cx.listener(|this, _event, _window, cx| {
                             super::RootView::unload_model(this, cx);
                         }))
@@ -226,7 +226,7 @@ pub(super) fn models_panel(
         .child(
             Button::new("load-selected")
                 .primary()
-                .label("Load selected model")
+                .label("\u{25b6}\u{fe0f} Load selected model")
                 .on_click(cx.listener(|this, _event, _window, cx| {
                     if this.state.loading_model.is_some() {
                         return;
