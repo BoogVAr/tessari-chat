@@ -298,7 +298,7 @@ pub async fn smoke_version(server: &Path) -> Result<String> {
     Ok(line.to_string())
 }
 
-async fn download_file(url: &str, dest: &Path) -> Result<()> {
+pub(crate) async fn download_file(url: &str, dest: &Path) -> Result<()> {
     let response = reqwest::Client::new()
         .get(url)
         .header(reqwest::header::USER_AGENT, "tessari-chat")
@@ -328,9 +328,11 @@ async fn download_file(url: &str, dest: &Path) -> Result<()> {
 /// wild (verified against the b13638 asset): the historical
 /// `build/bin/<name>` and the current flat `<root>/<name>`. The rule is:
 /// every regular file directly under a `bin/` directory, or directly under
-/// the archive's top-level directory (depth 2), except licence text.
+/// the archive's top-level directory (depth 2), or directly under a single
+/// versioned leading directory (the Prism builds ship
+/// `<llama-prism-…>/llama-server`), except licence text.
 /// Returns the written file paths.
-fn extract_build_bin_tar(archive_path: &Path, bin_dir: &Path) -> Result<Vec<PathBuf>> {
+pub(crate) fn extract_build_bin_tar(archive_path: &Path, bin_dir: &Path) -> Result<Vec<PathBuf>> {
     let file = std::fs::File::open(archive_path).map_err(|error| Error::Io(error.to_string()))?;
     let decoder = flate2::read::GzDecoder::new(file);
     let mut archive = tar::Archive::new(decoder);
@@ -351,13 +353,28 @@ fn extract_build_bin_tar(archive_path: &Path, bin_dir: &Path) -> Result<Vec<Path
         if file_name.starts_with("LICENSE") {
             continue;
         }
-        let depth_two = path.components().count() == 2;
-        let in_bin_dir = path
-            .parent()
-            .and_then(|parent| parent.file_name())
-            .map(|name| name == "bin")
-            .unwrap_or(false);
-        if !depth_two && !in_bin_dir {
+        // Normalized components without the leading `./` tar entries carry.
+        let normal: Vec<_> = path
+            .components()
+            .filter(|component| matches!(component, std::path::Component::Normal(_)))
+            .collect();
+        let shallow = match normal.len() {
+            // Flat root: `<binary>` / `<lib>.dylib`.
+            1 => true,
+            // `<bin>/<binary>` or `<versioned-dir>/<binary>`.
+            2 => {
+                let first = normal[0].as_os_str().to_str().unwrap_or_default();
+                first == "bin" || first.starts_with("llama-")
+            }
+            // `build/bin/<binary>`.
+            3 => normal[1]
+                .as_os_str()
+                .to_str()
+                .map(|second| second == "bin")
+                .unwrap_or(false),
+            _ => false,
+        };
+        if !shallow {
             continue;
         }
         let dest = bin_dir.join(file_name);
@@ -379,7 +396,7 @@ fn extract_build_bin_tar(archive_path: &Path, bin_dir: &Path) -> Result<Vec<Path
 /// Zip variant of [`extract_build_bin_tar`] for the Windows archives
 /// (`llama-<tag>-bin-win-cpu-x64.zip`). Windows archives carry plain files
 /// (DLL chains are copies, not symlinks), so no symlink recreation is needed.
-fn extract_build_bin_zip(archive_path: &Path, bin_dir: &Path) -> Result<Vec<PathBuf>> {
+pub(crate) fn extract_build_bin_zip(archive_path: &Path, bin_dir: &Path) -> Result<Vec<PathBuf>> {
     let file = std::fs::File::open(archive_path).map_err(|error| Error::Io(error.to_string()))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|error| Error::Io(error.to_string()))?;
     let mut written = Vec::new();
@@ -444,7 +461,7 @@ fn recreate_symlink(entry: &mut tar::Entry<'_, impl std::io::Read>, dest: &Path)
     }
 }
 
-fn make_executable(path: &Path) -> Result<()> {
+pub(crate) fn make_executable(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -462,7 +479,7 @@ fn make_executable(path: &Path) -> Result<()> {
 /// Ad-hoc sign and un-quarantine a binary this app just downloaded so
 /// Gatekeeper lets it launch without a right-click Open dance.
 #[cfg(target_os = "macos")]
-fn prepare_gatekeeper(path: &Path) -> Result<()> {
+pub(crate) fn prepare_gatekeeper(path: &Path) -> Result<()> {
     let sign = std::process::Command::new("codesign")
         .args(["--sign", "-", "--force"])
         .arg(path)

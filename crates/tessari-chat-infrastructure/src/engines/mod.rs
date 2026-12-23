@@ -3,6 +3,7 @@
 mod echo;
 mod install;
 mod llamacpp;
+pub mod manifest;
 mod mlx;
 mod openai;
 mod registry;

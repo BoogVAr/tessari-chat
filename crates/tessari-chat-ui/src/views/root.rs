@@ -114,6 +114,16 @@ pub trait ChatStore: Send + Sync {
         &self,
         id: String,
     ) -> std::result::Result<Vec<crate::app::EngineItem>, String>;
+    /// Installs or updates a manifest-driven provider (`turboquant`,
+    /// `prism`, `atomic-engine`) and returns the refreshed registry.
+    async fn install_provider_engine(
+        &self,
+        id: String,
+    ) -> std::result::Result<Vec<crate::app::EngineItem>, String>;
+    /// The newest installable version of a manifest provider.
+    async fn provider_latest_tag(&self, id: String) -> std::result::Result<String, String>;
+    /// Installs the MLX runtime (pip, user site) and returns the registry.
+    async fn install_mlx(&self) -> std::result::Result<Vec<crate::app::EngineItem>, String>;
     /// Registers a remote OpenAI-compatible endpoint (Ollama, LM Studio):
     /// `url` is the base URL, `model` the served model name.
     async fn save_remote_engine(
@@ -464,7 +474,9 @@ impl RootView {
     }
 
     /// Runs the engine update check and stores the newest build tag plus
-    /// the visible tag list the user installs from (versions stay pinned).
+    /// the visible tag list the user installs from (versions stay pinned);
+    /// also fetches the manifest providers' newest versions (TurboQuant,
+    /// Prism, Atomic Engine).
     pub(crate) fn check_engine_updates(&mut self, cx: &mut Context<Self>) {
         self.dispatch(Message::EngineBusy(true), cx);
         let store = self.store.clone();
@@ -477,8 +489,63 @@ impl RootView {
                 Err(error) => Message::Error(error),
             };
             let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+            let mut tags = Vec::new();
+            for id in ["turboquant", "prism", "atomic-engine"] {
+                if let Ok(tag) = store.provider_latest_tag(id.to_string()).await {
+                    tags.push((id.to_string(), tag));
+                }
+            }
+            let _ = this.update(&mut *cx, |this, cx| {
+                this.dispatch(Message::ProviderTagsLoaded(tags), cx)
+            });
+            let _ = this.update(&mut *cx, |this, cx| {
+                this.dispatch(Message::EngineBusy(false), cx)
+            });
         })
         .detach();
+    }
+
+    /// Installs or updates a manifest-driven provider (turboquant, prism,
+    /// atomic-engine); the registry reloads on completion.
+    pub(crate) fn install_provider_engine(&mut self, id: String, cx: &mut Context<Self>) {
+        self.dispatch(Message::EngineBusy(true), cx);
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.install_provider_engine(id).await {
+                Ok(engines) => Message::EnginesLoaded(engines),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+            let _ = this.update(&mut *cx, |this, cx| {
+                this.dispatch(Message::EngineBusy(false), cx)
+            });
+        })
+        .detach();
+    }
+
+    /// Installs the MLX runtime (pip user site); the registry reloads on
+    /// completion.
+    pub(crate) fn install_mlx_engine(&mut self, cx: &mut Context<Self>) {
+        self.dispatch(Message::EngineBusy(true), cx);
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.install_mlx().await {
+                Ok(engines) => Message::EnginesLoaded(engines),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+            let _ = this.update(&mut *cx, |this, cx| {
+                this.dispatch(Message::EngineBusy(false), cx)
+            });
+        })
+        .detach();
+    }
+
+    /// Makes the engine the default GGUF runner (Engines page radio).
+    pub(crate) fn set_gguf_engine(&mut self, id: String, cx: &mut Context<Self>) {
+        let mut settings = self.state.app_settings.clone();
+        settings.gguf_engine = id;
+        self.dispatch(Message::AppSettingsChanged(settings), cx);
     }
 
     /// Installs (or updates to) a build; the registry reloads on completion.

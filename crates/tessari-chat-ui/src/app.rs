@@ -127,6 +127,9 @@ pub struct AppState {
     pub engine_latest: Option<String>,
     /// Visible installable build tags (newest first) from the last check.
     pub engine_releases: Vec<(String, u64)>,
+    /// Newest manifest-provider versions (provider id -> tag), fetched by
+    /// the Engines page check.
+    pub provider_tags: Vec<(String, String)>,
     /// An engine install/update/remove/check is running.
     pub engine_busy: bool,
     /// Sidebar search filter (ephemeral).
@@ -572,6 +575,8 @@ pub enum Message {
         /// Newest installable tags with sizes, newest first.
         releases: Vec<(String, u64)>,
     },
+    /// Newest manifest-provider versions (provider id -> tag).
+    ProviderTagsLoaded(Vec<(String, String)>),
     /// An engine action started or finished (buttons follow this).
     EngineBusy(bool),
     /// Toggles the downloads queue window.
@@ -686,6 +691,9 @@ impl AppState {
             }
             Message::AppSettingsChanged(settings) => {
                 self.app_settings = settings;
+            }
+            Message::ProviderTagsLoaded(tags) => {
+                self.provider_tags = tags;
             }
             Message::SupportedEfforts(levels) => {
                 // Learned from the engine's rejection: offer exactly these.

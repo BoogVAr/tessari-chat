@@ -28,6 +28,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tar = "0.4"
 flate2 = "1"
+sha2 = "0.10"
 tessarikv = "=0.2.0"
 tessari-chat-constants = { path = "crates/tessari-chat-constants" }
 tessari-chat-types = { path = "crates/tessari-chat-types" }

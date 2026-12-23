@@ -9,7 +9,7 @@ Desktop application for running local LLM models. Built with Rust + GPUI; macOS 
 ## Vision
 
 - Fast local chats with real tokens/sec metrics (inspired by strata)
-- Pluggable inference engines — easy to install and update (mlx, llama.cpp, strata, atomic-chat; full catalog TBD)
+- Pluggable inference engines — easy to install and update: llama.cpp (pinned tags), TurboQuant, Prism (Bonsai GGUF), Atomic Engine, MLX, Strata; GGUF default engine is user-selectable
 - Connections to servers and popular agents
 - Video, image, audio and speech generation models
 - HuggingFace model downloads

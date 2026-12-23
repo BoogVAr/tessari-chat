@@ -143,7 +143,15 @@ async fn stream_round(
 /// Highest-tag llama-server installed in our engines registry
 /// (`<engines_root>/llama.cpp/<tag>/bin/llama-server`), if any.
 fn registry_llama_server(engines_root: &std::path::Path) -> Option<PathBuf> {
-    let tags = std::fs::read_dir(engines_root.join("llama.cpp")).ok()?;
+    newest_registry_binary(engines_root, "llama.cpp")
+}
+
+/// The newest installed binary of a registry engine family
+/// (`<engines_root>/<id>/<tag>/bin/<server binary>`), picked by the numeric
+/// part of the tag. Manifest providers (turboquant, prism) install into the
+/// same layout, so one scanner serves them all.
+fn newest_registry_binary(engines_root: &std::path::Path, id: &str) -> Option<PathBuf> {
+    let tags = std::fs::read_dir(engines_root.join(id)).ok()?;
     let mut best: Option<(u32, PathBuf)> = None;
     for entry in tags.flatten() {
         let bin = entry
@@ -154,9 +162,16 @@ fn registry_llama_server(engines_root: &std::path::Path) -> Option<PathBuf> {
             continue;
         }
         let tag = entry.file_name().to_string_lossy().into_owned();
-        let number = tag
-            .strip_prefix('b')
-            .and_then(|rest| rest.parse::<u32>().ok());
+        // Tags are `b13638` (llama.cpp), `b10269-1.7.0` (TurboQuant) and
+        // `prism-b12387-38ae4ab` (Prism): the build number is the first
+        // digit run after a `b`.
+        let number = tag.find('b').map(|at| &tag[at + 1..]).and_then(|rest| {
+            rest.chars()
+                .take_while(|ch| ch.is_ascii_digit())
+                .collect::<String>()
+                .parse::<u32>()
+                .ok()
+        });
         let Some(number) = number else { continue };
         if best
             .as_ref()
@@ -166,6 +181,23 @@ fn registry_llama_server(engines_root: &std::path::Path) -> Option<PathBuf> {
         }
     }
     best.map(|(_, bin)| bin)
+}
+
+/// Picks the llama-server binary for a GGUF load: the user's preferred
+/// provider (Engines page) wins, then stock llama.cpp, then the other
+/// llama-server-compatible manifest providers, then the dev fallback
+/// bundle. Only llama-server-compatible ids are honoured — Atomic Engine
+/// (strata-poly) installs but its serve protocol is not wired yet (Q-008).
+fn pick_gguf_binary(engines_root: &std::path::Path, preferred: &str) -> Option<PathBuf> {
+    for id in [preferred, "llama.cpp", "turboquant", "prism"] {
+        if id.is_empty() {
+            continue;
+        }
+        if let Some(binary) = newest_registry_binary(engines_root, id) {
+            return Some(binary);
+        }
+    }
+    registry_llama_server(engines_root).or_else(llama_server_binary)
 }
 
 /// The active engine slot; `load_model` replaces it.
@@ -784,6 +816,108 @@ impl ChatStore for StorageStore {
         .map(|rows| rows.into_iter().map(to_engine_item).collect())
     }
 
+    /// Installs (or updates) a manifest-driven engine provider —
+    /// `turboquant`, `prism` or `atomic-engine` (research/2026-12-23
+    /// -atomic-chat-engines.md) — and returns the refreshed registry.
+    async fn install_provider_engine(
+        &self,
+        id: String,
+    ) -> std::result::Result<Vec<tessari_chat_ui::EngineItem>, String> {
+        let engines = self.services.engines.clone();
+        let engines_root = self.engines_root.clone();
+        bridge(async move {
+            let release = tessari_chat_infrastructure::engines::manifest::provider_release(&id)
+                .await
+                .map_err(|error| error.to_string())?;
+            let installed =
+                tessari_chat_infrastructure::engines::manifest::install_manifest_engine(
+                    &id,
+                    &release,
+                    &engines_root,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            let previous = engines.get(&id).await.map_err(|error| error.to_string())?;
+            engines
+                .register(
+                    id,
+                    tessari_chat_storage::engines::EngineKind::Language,
+                    installed.tag.clone(),
+                    installed.install_path.to_string_lossy().into_owned(),
+                    release.asset_url.clone(),
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            // The new build smoke-ran: only now drop the previous install.
+            if let Some(previous) = previous {
+                if previous.install_path != installed.install_path {
+                    let old = std::path::PathBuf::from(&previous.install_path);
+                    if old.exists() {
+                        tessari_chat_infrastructure::engines::remove_install(&old)
+                            .await
+                            .map_err(|error| error.to_string())?;
+                    }
+                }
+            }
+            engines.list().await.map_err(|error| error.to_string())
+        })
+        .await
+        .map(|rows| rows.into_iter().map(to_engine_item).collect())
+    }
+
+    /// The newest installable version of a manifest provider — the label the
+    /// Engines page shows next to its Install button.
+    async fn provider_latest_tag(&self, id: String) -> std::result::Result<String, String> {
+        bridge(async move {
+            tessari_chat_infrastructure::engines::manifest::provider_release(&id)
+                .await
+                .map(|release| release.tag)
+                .map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    /// Installs the MLX runtime (`mlx-lm`, user site) so the MLX sidecar
+    /// engine can spawn `mlx_lm.server`; returns the refreshed registry.
+    async fn install_mlx(&self) -> std::result::Result<Vec<tessari_chat_ui::EngineItem>, String> {
+        let engines = self.services.engines.clone();
+        bridge(async move {
+            let status = tokio::process::Command::new("python3")
+                .args(["-m", "pip", "install", "--user", "-U", "mlx-lm"])
+                .status()
+                .await
+                .map_err(|error| format!("pip launch: {error}"))?;
+            if !status.success() {
+                return Err(format!("pip install mlx-lm exited with {status}"));
+            }
+            let version = tokio::process::Command::new("python3")
+                .args([
+                    "-c",
+                    "import importlib.metadata as m; print(m.version('mlx-lm'))",
+                ])
+                .output()
+                .await
+                .map_err(|error| format!("mlx-lm version probe: {error}"))?;
+            let version = String::from_utf8_lossy(&version.stdout).trim().to_string();
+            if version.is_empty() {
+                return Err("mlx-lm installed but its version did not probe".to_string());
+            }
+            engines
+                .register(
+                    "mlx".to_string(),
+                    tessari_chat_storage::engines::EngineKind::Language,
+                    format!("mlx-lm {version}"),
+                    String::new(),
+                    "pip (python3 -m pip install --user mlx-lm)".to_string(),
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            engines.list().await.map_err(|error| error.to_string())
+        })
+        .await
+        .map(|rows| rows.into_iter().map(to_engine_item).collect())
+    }
+
     async fn save_remote_engine(
         &self,
         id: String,
@@ -989,6 +1123,7 @@ impl ChatStore for StorageStore {
         let active = self.active.clone();
         let engines_root = self.engines_root.clone();
         let engines_service = self.services.engines.clone();
+        let settings_service = self.services.settings.clone();
         bridge(async move {
             let route = route_load(std::path::Path::new(&path))?;
             let port: u16 = std::env::var("TESSARI_CHAT_PORT")
@@ -1001,12 +1136,19 @@ impl ChatStore for StorageStore {
                 .unwrap_or_else(|| "model".to_string());
             match route {
                 LoadRoute::LlamaCpp => {
-                    // Our own engines-registry install wins over the dev
-                    // fallback bundle (W-X3); with neither present, the
-                    // newest known prebuilt is downloaded and installed
-                    // automatically, then used for this load.
-                    let mut binary =
-                        registry_llama_server(&engines_root).or_else(llama_server_binary);
+                    // The engines-registry install wins over the dev fallback
+                    // bundle; the user's preferred provider (Engines page)
+                    // wins over the stock llama.cpp install. With nothing
+                    // installed, the newest known prebuilt llama.cpp is
+                    // downloaded and installed automatically.
+                    let preferred = settings_service
+                        .get::<tessari_chat_ui::AppSettings>("app_settings")
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default()
+                        .gguf_engine;
+                    let mut binary = pick_gguf_binary(&engines_root, &preferred);
                     if binary.is_none() {
                         let release = tessari_chat_infrastructure::engines::latest_release()
                             .await

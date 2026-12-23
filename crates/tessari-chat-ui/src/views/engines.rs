@@ -51,6 +51,8 @@ pub(super) fn engines_panel(
         ))
         .child(engine_card(this, theme, cx))
         .child(build_tag_list(this, theme, cx))
+        .child(model_section_label("Providers", 4, theme))
+        .children(provider_rows(this, theme, cx))
         .child(model_section_label("Remote", remotes.len(), theme))
         .child(
             h_flex()
@@ -133,6 +135,174 @@ pub(super) fn engines_panel(
                     )),
                 )
         }))
+}
+
+/// Manifest-driven providers (research/2026-12-23-atomic-chat-engines.md):
+/// TurboQuant, Prism, Atomic Engine and the MLX runtime. Each row shows the
+/// installed state or the newest manifest version, plus a default-GGUF
+/// marker on the llama-server-compatible ones.
+fn provider_rows(
+    this: &RootView,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> Vec<impl IntoElement> {
+    let t = theme.colors;
+    let busy = this.state.engine_busy;
+    let preferred = this.state.app_settings.gguf_engine.clone();
+    let providers = [
+        (
+            "turboquant",
+            "TurboQuant",
+            "llama.cpp fork, TurboQuant KV cache (AtomicBot-ai)",
+            true,
+        ),
+        (
+            "prism",
+            "Prism",
+            "PrismML llama.cpp fork — Bonsai GGUF tensor types",
+            true,
+        ),
+        (
+            "atomic-engine",
+            "Atomic Engine",
+            "strata-poly (Qwen4 Metal fast); install works, launch pending",
+            false,
+        ),
+    ];
+    let mut rows: Vec<gpui::AnyElement> = Vec::new();
+    for (id, name, detail, gguf_capable) in providers {
+        let installed = this.state.engines.iter().find(|engine| engine.id == *id);
+        let latest = this
+            .state
+            .provider_tags
+            .iter()
+            .find(|(tag_id, _)| tag_id == id)
+            .map(|(_, tag)| tag.clone());
+        let status = match (&installed, &latest) {
+            (Some(engine), _) => format!("Installed · {}", engine.version),
+            (None, Some(tag)) => format!("Latest · {tag}"),
+            (None, None) => "Check for updates to see the version".to_string(),
+        };
+        let is_default = gguf_capable && preferred == *id;
+        let install_id = id.to_string();
+        let row = h_flex()
+            .w_full()
+            .items_center()
+            .gap(px(theme.space_3))
+            .rounded(px(theme.radius_card))
+            .border_1()
+            .border_color(t.border)
+            .px_4()
+            .py_3()
+            .bg(t.surface_raised)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text_primary)
+                            .child(format!("{name} — {status}")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(t.text_secondary)
+                            .child(detail.to_string()),
+                    ),
+            );
+        let row = if gguf_capable && installed.is_some() {
+            let default_id = id.to_string();
+            row.child(
+                Button::new(gpui::SharedString::from(format!("gguf-default-{id}")))
+                    .outline()
+                    .child(super::icon_lead(
+                        "\u{25c9}",
+                        if is_default {
+                            "Default GGUF engine"
+                        } else {
+                            "Make the default GGUF engine"
+                        },
+                    ))
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        super::RootView::set_gguf_engine(this, default_id.clone(), cx);
+                    })),
+            )
+        } else {
+            row
+        };
+        let row = if installed.is_none() {
+            row.child(
+                Button::new(gpui::SharedString::from(format!("provider-install-{id}")))
+                    .primary()
+                    .child(super::icon_lead("\u{2b07}", "Install"))
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        super::RootView::install_provider_engine(this, install_id.clone(), cx);
+                    })),
+            )
+        } else {
+            let remove_id = id.to_string();
+            row.child(
+                Button::new(gpui::SharedString::from(format!("provider-remove-{id}")))
+                    .outline()
+                    .child(super::icon_lead("\u{23fb}", "Remove"))
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        super::RootView::remove_engine(this, remove_id.clone(), cx);
+                    })),
+            )
+        };
+        rows.push(row.into_any_element());
+    }
+    // MLX row: runtime install via pip, or the installed state.
+    let mlx_installed = this.state.engines.iter().find(|engine| engine.id == "mlx");
+    let mlx_status = mlx_installed.map_or_else(
+        || "Runtime not registered — Install runs pip (user site)".to_string(),
+        |engine| format!("Installed · {}", engine.version),
+    );
+    let mlx_row = h_flex()
+        .w_full()
+        .items_center()
+        .gap(px(theme.space_3))
+        .rounded(px(theme.radius_card))
+        .border_1()
+        .border_color(t.border)
+        .px_4()
+        .py_3()
+        .bg(t.surface_raised)
+        .child(
+            v_flex()
+                .flex_1()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.text_primary)
+                        .child(format!("MLX — {mlx_status}")),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.text_secondary)
+                        .child("Apple Silicon runtime for MLX model folders (mlx_lm.server)"),
+                ),
+        )
+        .child(
+            Button::new("mlx-install")
+                .primary()
+                .child(super::icon_lead("\u{2b07}", "Install"))
+                .disabled(busy)
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    super::RootView::install_mlx_engine(this, cx);
+                })),
+        );
+    rows.push(mlx_row.into_any_element());
+    rows
 }
 
 /// The visible build tags after a check: each row is a pinned version the

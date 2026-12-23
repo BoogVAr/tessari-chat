@@ -87,6 +87,9 @@ pub struct AppSettings {
     pub system_prompt: String,
     /// Composer/load defaults.
     pub defaults: ComposerDefaults,
+    /// Registry id of the preferred GGUF engine (`""` = auto: newest stock
+    /// llama.cpp, manifest providers as fallback). Set from the Engines page.
+    pub gguf_engine: String,
 }
 
 #[cfg(test)]
