@@ -90,6 +90,9 @@ pub struct AppSettings {
     /// Registry id of the preferred GGUF engine (`""` = auto: newest stock
     /// llama.cpp, manifest providers as fallback). Set from the Engines page.
     pub gguf_engine: String,
+    /// Reasoning levels learned per model path (engine rejections), so a
+    /// model switch doesn't flicker the effort menu back to "everything".
+    pub effort_levels: std::collections::HashMap<String, Vec<String>>,
 }
 
 #[cfg(test)]

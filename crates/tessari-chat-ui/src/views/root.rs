@@ -437,6 +437,23 @@ impl RootView {
                 })
                 .detach();
             }
+            Message::SupportedEfforts(levels) => {
+                // Persist the learned levels under this model's path so the
+                // menu survives app restarts and model switches.
+                let key = self
+                    .state
+                    .loaded_model_path
+                    .clone()
+                    .unwrap_or_else(|| "default".to_string());
+                let mut settings = self.state.app_settings.clone();
+                settings.effort_levels.insert(key, levels.clone());
+                self.state.app_settings = settings.clone();
+                let store = self.store.clone();
+                cx.spawn(async move |_this, _cx| {
+                    let _ = store.save_app_settings(&settings).await;
+                })
+                .detach();
+            }
             Message::AppSettingsLoaded(settings) => {
                 // Apply the saved composer/load defaults on launch. The
                 // prompt Textarea is filled at render time (window lives there).
@@ -2386,6 +2403,7 @@ impl RootView {
                                 let retry_id =
                                     gpui::SharedString::from(format!("retry-{message_id}"));
                                 let mut actions = h_flex()
+                                    .w_full()
                                     .gap(px(theme.space_3))
                                     .items_center()
                                     .text_sm()
@@ -2402,6 +2420,12 @@ impl RootView {
                                                 },
                                             )),
                                     );
+                                if !is_assistant {
+                                    // The user bubble hugs the right edge —
+                                    // its actions must sit under it, not on
+                                    // the far left of the window.
+                                    actions = actions.justify_end();
+                                }
                                 if is_assistant {
                                     actions = actions.child(
                                         div()
@@ -2516,8 +2540,8 @@ impl RootView {
                                         .text_xs()
                                         .text_color(t.text_secondary)
                                         .child(format!(
-                                            "{marker} Reasoning · {} chars",
-                                            reply.reasoning.chars().count()
+                                            "{marker} Reasoning · ≈{} tokens",
+                                            reply.reasoning.chars().count() / 4
                                         ))
                                         .on_click(cx.listener(|this, _event, _window, cx| {
                                             this.dispatch(Message::ToggleReasoning, cx);

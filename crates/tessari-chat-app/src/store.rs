@@ -2023,17 +2023,20 @@ impl ChatStore for StorageStore {
                         .lock()
                         .map(|set| set.contains(&name))
                         .unwrap_or(false);
-                    // Composer mode policy (strata-style access menu): Chat
-                    // only refuses every tool; Read only refuses write tools;
-                    // Ask first confirms even reads; Auto keeps the default
-                    // (reads run, writes ask unless remembered).
+                    // Composer mode policy: Chat only refuses every tool;
+                    // Read only refuses write tools; Ask first confirms each
+                    // call; Auto runs everything unattended.
                     let allowed = if mode == tessari_chat_ui::ComposerMode::ChatOnly {
                         false
                     } else if mode == tessari_chat_ui::ComposerMode::ReadOnly {
                         read_only
+                    } else if mode == tessari_chat_ui::ComposerMode::Auto {
+                        // Auto runs the agent unattended: every tool passes
+                        // (the user's expectation; AskFirst is the mode that
+                        // confirms each call).
+                        true
                     } else {
-                        let auto_pass =
-                            mode == tessari_chat_ui::ComposerMode::Auto && read_only || remembered;
+                        let auto_pass = remembered;
                         if auto_pass {
                             true
                         } else {

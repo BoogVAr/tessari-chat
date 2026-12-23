@@ -675,6 +675,36 @@ pub enum Message {
     ToggleErrorExpanded,
 }
 
+/// The supported level closest to the current choice on the effort ladder
+/// (Off=0..XHigh=4); ties prefer the higher level. Unknown server names are
+/// ignored; nothing supported yields Off.
+fn nearest_effort(current: ComposerEffort, levels: &[String]) -> ComposerEffort {
+    fn ladder(effort: ComposerEffort) -> i8 {
+        match effort {
+            ComposerEffort::Off => 0,
+            ComposerEffort::Low => 1,
+            ComposerEffort::Medium => 2,
+            ComposerEffort::High => 3,
+            ComposerEffort::XHigh => 4,
+        }
+    }
+    levels
+        .iter()
+        .filter_map(|level| match level.as_str() {
+            "low" => Some(ComposerEffort::Low),
+            "medium" => Some(ComposerEffort::Medium),
+            "high" => Some(ComposerEffort::High),
+            "xhigh" => Some(ComposerEffort::XHigh),
+            _ => None,
+        })
+        .min_by_key(|effort| {
+            let distance = (ladder(*effort) - ladder(current)).abs();
+            // Tie-break toward the higher level: distance, then inverted rung.
+            (distance, -(ladder(*effort)))
+        })
+        .unwrap_or(ComposerEffort::Off)
+}
+
 impl AppState {
     /// Applies a transition (deterministic, testable without a renderer).
     pub fn update(&mut self, message: Message) {
@@ -722,7 +752,10 @@ impl AppState {
                 self.supported_efforts = Some(levels);
                 if let Some(levels) = &self.supported_efforts {
                     if !levels.contains(&self.effort.wire_value().to_string()) {
-                        self.effort = ComposerEffort::Off;
+                        // Fall to the NEAREST supported level, not Off —
+                        // the user's choice stays meaningful (a High user
+                        // lands on X-High or Medium, not "no effort").
+                        self.effort = nearest_effort(self.effort, levels);
                     }
                 }
             }
@@ -761,6 +794,16 @@ impl AppState {
             Message::ModelLoadFinished(label) => {
                 self.loading_model = None;
                 self.engine_label = Some(label);
+                // Restore what THIS model taught us earlier (persisted), so
+                // the menu doesn't flip between "everything" and "learned".
+                if let Some(path) = &self.loaded_model_path {
+                    self.supported_efforts = self.app_settings.effort_levels.get(path).cloned();
+                    if let Some(levels) = &self.supported_efforts {
+                        if !levels.contains(&self.effort.wire_value().to_string()) {
+                            self.effort = nearest_effort(self.effort, levels);
+                        }
+                    }
+                }
             }
             Message::ModelUnloaded => {
                 self.engine_label = None;
@@ -916,7 +959,10 @@ impl AppState {
                 self.streaming = Some(StreamingReply {
                     text: String::new(),
                     reasoning: String::new(),
-                    reasoning_shown: false,
+                    // The thinking streams live under the marker — the user
+                    // watches what the model writes while it thinks (the
+                    // toggle still collapses it on click).
+                    reasoning_shown: true,
                     tokens: 0,
                     prompt_tokens: 0,
                     started_millis: now_millis(),
