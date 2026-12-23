@@ -186,69 +186,77 @@ pub struct AppState {
     pub show_downloads: bool,
 }
 
-/// Composer effort selector (strata-style tools row). Not wired to engine
-/// parameters yet — the value is kept in state for the upcoming engine
-/// settings wave.
+/// Composer effort selector (strata-style reasoning effort). Not wired to
+/// engine parameters yet — the value is kept in state for the upcoming
+/// engine settings wave.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ComposerEffort {
+    /// Reasoning disabled.
+    Off,
     /// Fewer reasoning resources.
     Low,
-    /// Default.
-    #[default]
-    Balanced,
     /// Maximum effort.
+    #[default]
     High,
+    /// Above High.
+    XHigh,
 }
 
 impl ComposerEffort {
-    /// Cycles Low → Balanced → High → Low.
+    /// Cycles Off → Low → High → X-High → Off.
     pub fn next(self) -> Self {
         match self {
-            Self::Low => Self::Balanced,
-            Self::Balanced => Self::High,
-            Self::High => Self::Low,
+            Self::Off => Self::Low,
+            Self::Low => Self::High,
+            Self::High => Self::XHigh,
+            Self::XHigh => Self::Off,
         }
     }
 
     /// Display label.
     pub fn label(self) -> &'static str {
         match self {
+            Self::Off => "Off",
             Self::Low => "Low",
-            Self::Balanced => "Balanced",
             Self::High => "High",
+            Self::XHigh => "X-High",
         }
     }
 }
 
-/// Composer mode selector (strata-style tools row). Not wired to the engine
-/// yet — kept in state for the upcoming engine settings wave.
+/// Composer mode selector (strata-style agent access policy). Kept in state
+/// for the agent-loop policy wave.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ComposerMode {
-    /// Engine decides.
+    /// Just talk — no file reads, no commands.
+    ChatOnly,
+    /// Confirm before commands or edits.
+    AskFirst,
+    /// Read and plan, never change anything.
+    ReadOnly,
+    /// Full access: reads, edits, runs commands.
     #[default]
     Auto,
-    /// Plain conversation.
-    Chat,
-    /// Coding-oriented behavior.
-    Code,
 }
 
 impl ComposerMode {
-    /// Cycles Auto → Chat → Code → Auto.
+    /// Cycles Chat only → Ask first → Read only → Auto → Chat only.
     pub fn next(self) -> Self {
         match self {
-            Self::Auto => Self::Chat,
-            Self::Chat => Self::Code,
-            Self::Code => Self::Auto,
+            Self::ChatOnly => Self::AskFirst,
+            Self::AskFirst => Self::ReadOnly,
+            Self::ReadOnly => Self::Auto,
+            Self::Auto => Self::ChatOnly,
         }
     }
 
     /// Display label.
     pub fn label(self) -> &'static str {
         match self {
+            Self::ChatOnly => "Chat only",
+            Self::AskFirst => "Ask first",
+            Self::ReadOnly => "Read only",
             Self::Auto => "Auto",
-            Self::Chat => "Chat",
-            Self::Code => "Code",
         }
     }
 }

@@ -12,9 +12,7 @@ use gpui_component::{h_flex, v_flex};
 use tessari_chat_core::chats::{Chat, ChatProject};
 use tessari_chat_types::{ChatId, ProjectId};
 
-use crate::app::{
-    AppState, ComposerEffort, ComposerMenu, ComposerMode, DeleteSubject, Message, RenameSubject,
-};
+use crate::app::{AppState, ComposerMenu, DeleteSubject, Message, RenameSubject};
 
 use super::engines::engines_panel;
 use super::models::{active_model_panel, library_panel, Accelerators, LoadPreset, ModelListItem};
@@ -227,6 +225,8 @@ pub struct RootView {
     pub(crate) threads: u32,
     /// Pin the loaded model in RAM for the next load (W-X2).
     pub(crate) mlock: bool,
+    /// Whether the effort-menu TOKEN LIMIT section is expanded.
+    pub(crate) token_limit_open: bool,
     /// Draft model path for speculative decoding; None = off (W-X1).
     pub(crate) draft_model_path: Option<String>,
     /// How many tokens the drafter proposes per step (W-X1).
@@ -270,6 +270,7 @@ impl RootView {
             gpu_layers: tessari_chat_core::engines::GpuLayers::All,
             threads: 0,
             mlock: false,
+            token_limit_open: false,
             draft_model_path: None,
             draft_max_tokens: 3,
             context_custom,
@@ -607,6 +608,35 @@ impl RootView {
         .detach();
     }
 
+    /// Opens the native directory picker and stages the picked folder as a
+    /// composer attachment.
+    pub(crate) fn pick_attachment_folder(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Add folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let picked = match receiver.await {
+                Ok(Ok(Some(paths))) => paths,
+                _ => Vec::new(),
+            };
+            for path in picked {
+                let path = path.to_string_lossy().into_owned();
+                let _ = this.update(&mut *cx, |this, cx| {
+                    this.dispatch(Message::AddDraftAttachment(path), cx)
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Reveals the chat's working folder in the system file manager.
+    pub(crate) fn open_working_folder(&mut self, dir: String, cx: &mut Context<Self>) {
+        cx.open_url(&format!("file://{dir}"));
+    }
+
     /// Re-scans the skill folders and reloads the registry.
     pub(crate) fn refresh_skills(&mut self, cx: &mut Context<Self>) {
         let store = self.store.clone();
@@ -941,67 +971,61 @@ fn composer_bar(
         .border_color(t.border)
         .p_3()
         .gap(px(theme.space_2))
-        .child(folder_chip(this, current_chat.as_ref(), theme, cx))
+        .child(folder_bar(this, current_chat.as_ref(), theme, cx))
+        .children((!this.state.draft_attachments.is_empty()).then(|| {
+            h_flex()
+                .id("draft-attachments")
+                .w_full()
+                .gap(px(theme.space_2))
+                .overflow_x_scroll()
+                .children(
+                    this.state
+                        .draft_attachments
+                        .iter()
+                        .map(|path| staged_attachment_card(path, theme, cx).into_any_element()),
+                )
+        }))
         .child(
             h_flex()
                 .relative()
                 .gap(px(theme.space_2))
                 .items_center()
-                .child(tools_chip(
-                    this,
-                    theme,
-                    cx,
-                    "attach-chip",
-                    ComposerMenu::Attach,
-                    "\u{ff0b}".to_string(),
-                ))
-                .child(tools_chip(
+                .child(
+                    div()
+                        .id("attach-chip")
+                        .role(gpui::Role::Button)
+                        .cursor_pointer()
+                        .rounded(px(theme.radius_interactive))
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_xl()
+                        .text_color(t.text_secondary)
+                        .child("\u{ff0b}")
+                        .on_click(cx.listener(|this, _event, _window, cx| {
+                            this.dispatch(Message::ToggleComposerMenu(ComposerMenu::Attach), cx);
+                        })),
+                )
+                .child(composer_chip(
                     this,
                     theme,
                     cx,
                     "effort-chip",
                     ComposerMenu::Effort,
-                    format!("{} ⌄", this.state.effort.label()),
+                    "\u{25cd}",
+                    this.state.effort.label(),
                 ))
-                .child(tools_chip(
+                .child(composer_chip(
                     this,
                     theme,
                     cx,
                     "mode-chip",
                     ComposerMenu::Mode,
-                    format!("{} ⌄", this.state.mode.label()),
-                ))
-                .children(this.state.draft_attachments.iter().map(|path| {
-                    let file_name = std::path::Path::new(path)
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.clone());
-                    let staged = path.clone();
-                    h_flex()
-                        .items_center()
-                        .gap(px(theme.space_1))
-                        .rounded(px(theme.radius_interactive))
-                        .px_2p5()
-                        .py_1()
-                        .text_xs()
-                        .bg(t.surface_hover)
-                        .text_color(t.text_secondary)
-                        .child(format!("\u{2261} {file_name}"))
-                        .child(
-                            div()
-                                .id(gpui::SharedString::from(format!("clear-{staged}")))
-                                .role(gpui::Role::Button)
-                                .cursor_pointer()
-                                .child("\u{2715}")
-                                .on_click(cx.listener(move |this, _event, _window, cx| {
-                                    this.dispatch(
-                                        Message::RemoveDraftAttachment(staged.clone()),
-                                        cx,
-                                    );
-                                })),
-                        )
-                        .into_any_element()
-                })),
+                    "\u{3df}",
+                    this.state.mode.label(),
+                )),
         )
         .child(
             h_flex()
@@ -1017,24 +1041,32 @@ fn composer_bar(
                         this.send_draft(window, cx);
                     }
                 }))
-                .child(Input::new(&this.composer).w_full())
+                .child(Input::new(&this.composer).flex_1())
                 .child(if this.state.streaming.is_some() {
-                    Button::new("stop-conversation")
-                        .outline()
-                        .label("\u{25a0} Stop")
-                        .on_click(cx.listener(|this, _event, _window, cx| {
-                            // Truly interrupts the engine request; the worker
-                            // persists whatever text already arrived.
-                            this.store.cancel_reply();
-                            this.dispatch(Message::ReplyFinished, cx);
-                        }))
+                    round_action_button(
+                        theme,
+                        "stop-conversation",
+                        t.surface_raised,
+                        t.text_secondary,
+                        "\u{25a0}",
+                    )
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        // Truly interrupts the engine request; the worker
+                        // persists whatever text already arrived.
+                        this.store.cancel_reply();
+                        this.dispatch(Message::ReplyFinished, cx);
+                    }))
+                    .into_any_element()
                 } else {
-                    Button::new("send-conversation")
-                        .primary()
-                        .child(super::icon_trail("Send", "\u{27a4}"))
-                        .on_click(
-                            cx.listener(|this, event, window, cx| this.send(event, window, cx)),
-                        )
+                    round_action_button(
+                        theme,
+                        "send-conversation",
+                        t.accent,
+                        t.text_on_accent,
+                        "\u{27a4}",
+                    )
+                    .on_click(cx.listener(|this, event, window, cx| this.send(event, window, cx)))
+                    .into_any_element()
                 }),
         )
         .children(
@@ -1044,41 +1076,189 @@ fn composer_bar(
         )
 }
 
-/// Per-chat working-directory chip above the composer (strata style).
-fn folder_chip(
+/// The round send/stop button of the input row.
+fn round_action_button(
+    _theme: &crate::theme::Theme,
+    id: &'static str,
+    bg: gpui::Hsla,
+    fg: gpui::Hsla,
+    glyph: &'static str,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .role(gpui::Role::Button)
+        .cursor_pointer()
+        .flex_none()
+        .w(px(32.0))
+        .h(px(32.0))
+        .rounded(px(16.0))
+        .bg(bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(fg)
+        .child(glyph)
+}
+
+/// One staged-attachment card above the tools row: image thumbnail or file
+/// glyph, truncated name, trailing ✕ to remove.
+fn staged_attachment_card(
+    path: &str,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let t = theme.colors;
+    let file_name = std::path::Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string());
+    let shown: String = file_name.chars().take(22).collect();
+    let shown = if file_name.chars().count() > 22 {
+        format!("{shown}…")
+    } else {
+        shown
+    };
+    let is_image = matches!(
+        std::path::Path::new(path)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_lowercase)
+            .as_deref(),
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp")
+    );
+    let staged = path.to_string();
+    h_flex()
+        .flex_none()
+        .items_center()
+        .gap(px(theme.space_2))
+        .rounded(px(theme.radius_interactive))
+        .px_2()
+        .py_1()
+        .bg(t.surface_hover)
+        .child(if is_image {
+            gpui::img(path.to_string())
+                .w(px(28.0))
+                .h(px(28.0))
+                .rounded(px(theme.radius_interactive))
+                .into_any_element()
+        } else {
+            div()
+                .text_xl()
+                .text_color(t.text_secondary)
+                .child("\u{25a4}")
+                .into_any_element()
+        })
+        .child(div().text_xs().text_color(t.text_secondary).child(shown))
+        .child(
+            div()
+                .id(gpui::SharedString::from(format!("clear-{staged}")))
+                .role(gpui::Role::Button)
+                .cursor_pointer()
+                .text_xs()
+                .text_color(t.text_secondary)
+                .child("\u{2715}")
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.dispatch(Message::RemoveDraftAttachment(staged.clone()), cx);
+                })),
+        )
+}
+
+/// One strata-style composer selector chip with a flat icon lead; clicking
+/// opens its dropdown menu.
+fn composer_chip(
+    _this: &RootView,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+    id: &'static str,
+    menu: crate::app::ComposerMenu,
+    icon: &'static str,
+    label: &'static str,
+) -> impl IntoElement {
+    let t = theme.colors;
+    div()
+        .id(id)
+        .role(gpui::Role::Button)
+        .cursor_pointer()
+        .rounded(px(theme.radius_interactive))
+        .px_2p5()
+        .py_1()
+        .bg(t.surface_hover)
+        .text_color(t.text_secondary)
+        .child(super::icon_lead(icon, label))
+        .on_click(cx.listener(move |this, _event, _window, cx| {
+            this.dispatch(Message::ToggleComposerMenu(menu), cx);
+        }))
+}
+
+/// Working-folder bar above the tools row (strata style): icon, label,
+/// bold folder name; clicking picks a folder, "Open" reveals it in Finder.
+fn folder_bar(
     _this: &RootView,
     chat: Option<&tessari_chat_core::chats::Chat>,
     theme: &crate::theme::Theme,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let t = theme.colors;
-    let (label, has_dir) = match chat.and_then(|chat| chat.working_dir()) {
+    let (name, dir) = match chat.and_then(|chat| chat.working_dir()) {
         Some(dir) => {
             let name = std::path::Path::new(dir)
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| dir.to_string());
-            (format!("\u{25a4} {name}"), true)
+            (name, Some(dir.to_string()))
         }
-        None => ("\u{25a4} Select a folder".to_string(), false),
+        None => ("Select a folder".to_string(), None),
     };
-    div()
-        .id("working-folder-chip")
-        .role(gpui::Role::Button)
-        .cursor_pointer()
-        .rounded(px(theme.radius_interactive))
-        .px_2p5()
-        .py_1()
-        .text_xs()
-        .bg(if has_dir {
-            t.surface_hover
-        } else {
-            gpui::transparent_black()
-        })
-        .text_color(t.text_secondary)
-        .child(label)
-        .on_click(cx.listener(move |this, _event, _window, cx| {
-            this.pick_working_folder(cx);
+    h_flex()
+        .w_full()
+        .items_center()
+        .gap(px(theme.space_2))
+        .child(
+            div()
+                .id("working-folder-bar")
+                .role(gpui::Role::Button)
+                .cursor_pointer()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(theme.space_2))
+                .py_1()
+                .child(
+                    div()
+                        .text_xl()
+                        .text_color(t.text_secondary)
+                        .child("\u{25a4}"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.text_secondary)
+                        .child("Working folder"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.text_primary)
+                        .child(name),
+                )
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.pick_working_folder(cx);
+                })),
+        )
+        .children(dir.map(|dir| {
+            div()
+                .id("working-folder-open")
+                .role(gpui::Role::Button)
+                .cursor_pointer()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .text_color(t.text_secondary)
+                .child("Open")
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.open_working_folder(dir.clone(), cx);
+                }))
         }))
 }
 
@@ -1134,15 +1314,71 @@ pub(crate) fn engine_for_file(file: &str) -> String {
     }
 }
 
-/// One strata-style composer selector chip; clicking opens its dropdown menu.
-fn tools_chip(
-    _this: &RootView,
+/// The dropdown menu of a composer selector, rendered above the tools row.
+fn composer_menu(
+    this: &RootView,
+    menu: crate::app::ComposerMenu,
     theme: &crate::theme::Theme,
     cx: &mut Context<RootView>,
+) -> gpui::AnyElement {
+    match menu {
+        ComposerMenu::Attach => attach_menu(theme, cx),
+        ComposerMenu::Effort => effort_menu(this, theme, cx),
+        ComposerMenu::Mode => mode_menu(this, theme, cx),
+    }
+}
+
+/// The attach menu: files/photos, folder, slash commands.
+fn attach_menu(theme: &crate::theme::Theme, cx: &mut Context<RootView>) -> gpui::AnyElement {
+    let t = theme.colors;
+    let card = v_flex()
+        .id("attach-menu")
+        .absolute()
+        .bottom(px(84.0))
+        .left(px(12.0))
+        .min_w(px(240.0))
+        .rounded(px(theme.radius_card))
+        .border_1()
+        .border_color(t.border)
+        .bg(t.surface_raised)
+        .p_1()
+        .gap(px(2.0))
+        .child(
+            menu_row(theme, "attach-files", "\u{2261}", "Add files or photos").on_click(
+                cx.listener(|this, _event, window, cx| {
+                    this.dispatch(Message::ToggleComposerMenu(ComposerMenu::Attach), cx);
+                    this.pick_attachments(window, cx);
+                }),
+            ),
+        )
+        .child(
+            menu_row(theme, "attach-folder", "\u{25a4}", "Add folder").on_click(cx.listener(
+                |this, _event, window, cx| {
+                    this.dispatch(Message::ToggleComposerMenu(ComposerMenu::Attach), cx);
+                    this.pick_attachment_folder(window, cx);
+                },
+            )),
+        )
+        .child(
+            menu_row(theme, "attach-slash", "/", "Slash commands").on_click(cx.listener(
+                |this, _event, window, cx| {
+                    this.dispatch(Message::ToggleComposerMenu(ComposerMenu::Attach), cx);
+                    this.composer.update(cx, |input, cx| {
+                        input.set_value("/", window, cx);
+                    });
+                },
+            )),
+        );
+    card.into_any_element()
+}
+
+/// One attach-menu row: flat icon lead + label.
+fn menu_row(
+    theme: &crate::theme::Theme,
     id: &'static str,
-    menu: crate::app::ComposerMenu,
-    label: String,
-) -> impl IntoElement {
+    icon: &'static str,
+    label: &'static str,
+) -> gpui::Stateful<gpui::Div> {
     let t = theme.colors;
     div()
         .id(id)
@@ -1150,104 +1386,290 @@ fn tools_chip(
         .cursor_pointer()
         .rounded(px(theme.radius_interactive))
         .px_2p5()
-        .py_1()
-        .text_xs()
-        .bg(t.surface_hover)
-        .text_color(t.text_secondary)
+        .py_1p5()
+        .items_center()
+        .gap(px(theme.space_2))
+        .text_sm()
+        .text_color(t.text_primary)
+        .child(
+            div()
+                .text_xl()
+                .flex_none()
+                .text_color(t.text_secondary)
+                .child(icon),
+        )
         .child(label)
-        .on_click(cx.listener(move |this, _event, _window, cx| {
-            this.dispatch(Message::ToggleComposerMenu(menu), cx);
-        }))
 }
 
-/// The dropdown menu of a composer selector, rendered under the tools row.
-fn composer_menu(
+/// The effort menu: model header, reasoning-effort items with a check mark,
+/// collapsible token-limit section over the context presets.
+fn effort_menu(
     this: &RootView,
-    menu: crate::app::ComposerMenu,
     theme: &crate::theme::Theme,
     cx: &mut Context<RootView>,
 ) -> gpui::AnyElement {
     let t = theme.colors;
-    if menu == ComposerMenu::Attach {
-        return div()
-            .absolute()
-            .bottom(px(72.0))
-            .left(px(12.0))
-            .min_w(px(180.0))
-            .rounded(px(theme.radius_card))
-            .border_1()
-            .border_color(t.border)
-            .bg(t.surface_raised)
-            .p_1()
-            .child(
-                div()
-                    .id("attach-files")
-                    .role(gpui::Role::Button)
-                    .cursor_pointer()
-                    .rounded(px(theme.radius_interactive))
-                    .px_2p5()
-                    .py_1p5()
-                    .text_sm()
-                    .text_color(t.text_primary)
-                    .child("Add files or photos…")
-                    .on_click(cx.listener(|this, _event, window, cx| {
-                        this.dispatch(Message::ToggleComposerMenu(ComposerMenu::Attach), cx);
-                        this.pick_attachments(window, cx);
-                    })),
-            )
-            .into_any_element();
-    }
-    let (options, selected): (Vec<&str>, &str) = match menu {
-        ComposerMenu::Effort => (vec!["Low", "Balanced", "High"], this.state.effort.label()),
-        ComposerMenu::Mode => (vec!["Auto", "Chat", "Code"], this.state.mode.label()),
-        ComposerMenu::Attach => unreachable!("handled above"),
-    };
-    div()
+    const EFFORTS: [(&str, crate::app::ComposerEffort); 4] = [
+        ("Off", crate::app::ComposerEffort::Off),
+        ("Low", crate::app::ComposerEffort::Low),
+        ("High", crate::app::ComposerEffort::High),
+        ("X-High", crate::app::ComposerEffort::XHigh),
+    ];
+    const CONTEXT_PRESETS: [u32; 8] = [16, 32, 64, 128, 256, 384, 512, 1024];
+    let model_label = this
+        .state
+        .engine_label
+        .clone()
+        .unwrap_or_else(|| "No model loaded".to_string());
+    let mut card = v_flex()
+        .id("effort-menu")
         .absolute()
-        .bottom(px(72.0))
+        .bottom(px(84.0))
         .left(px(12.0))
-        .min_w(px(140.0))
+        .w(px(280.0))
         .rounded(px(theme.radius_card))
         .border_1()
         .border_color(t.border)
         .bg(t.surface_raised)
         .p_1()
-        .children(options.iter().map(|value| {
-            let is_selected = *value == selected;
-            let value = *value;
+        .gap(px(2.0))
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(theme.space_2))
+                .px_2p5()
+                .py_2()
+                .child(
+                    div()
+                        .text_xl()
+                        .flex_none()
+                        .text_color(t.text_secondary)
+                        .child("\u{25a3}"),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child(model_label),
+                ),
+        )
+        .child(
             div()
-                .id(gpui::SharedString::from(format!("menu-{value}")))
+                .px_2p5()
+                .py_1()
+                .text_xs()
+                .text_color(t.text_secondary)
+                .child("REASONING EFFORT"),
+        )
+        .children(EFFORTS.into_iter().map(|(label, effort)| {
+            let selected = this.state.effort == effort;
+            let check = selected.then(|| {
+                div()
+                    .flex_none()
+                    .text_sm()
+                    .text_color(t.text_primary)
+                    .child("\u{2713}")
+            });
+            div()
+                .id(gpui::SharedString::from(format!("effort-{label}")))
                 .role(gpui::Role::Button)
                 .cursor_pointer()
                 .rounded(px(theme.radius_interactive))
                 .px_2p5()
                 .py_1p5()
+                .items_center()
+                .justify_between()
                 .text_sm()
-                .bg(if is_selected {
+                .bg(if selected {
                     t.surface_hover
                 } else {
                     gpui::transparent_black()
                 })
                 .text_color(t.text_primary)
-                .child(value)
-                .on_click(cx.listener(move |this, _event, _window, cx| match menu {
-                    ComposerMenu::Effort => {
-                        let effort = match value {
-                            "Low" => ComposerEffort::Low,
-                            "High" => ComposerEffort::High,
-                            _ => ComposerEffort::Balanced,
-                        };
-                        this.dispatch(Message::SetEffort(effort), cx);
-                    }
-                    ComposerMenu::Mode => {
-                        let mode = match value {
-                            "Chat" => ComposerMode::Chat,
-                            "Code" => ComposerMode::Code,
-                            _ => ComposerMode::Auto,
-                        };
-                        this.dispatch(Message::SetMode(mode), cx);
-                    }
-                    ComposerMenu::Attach => unreachable!("handled above"),
+                .child(label)
+                .children(check)
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.dispatch(Message::SetEffort(effort), cx);
+                }))
+        }))
+        .child(
+            div()
+                .id("token-limit-toggle")
+                .role(gpui::Role::Button)
+                .cursor_pointer()
+                .rounded(px(theme.radius_interactive))
+                .px_2p5()
+                .py_1p5()
+                .items_center()
+                .gap(px(theme.space_1))
+                .text_xs()
+                .text_color(t.text_secondary)
+                .child(if this.token_limit_open {
+                    "\u{25be}"
+                } else {
+                    "\u{25b8}"
+                })
+                .child("TOKEN LIMIT")
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.token_limit_open = !this.token_limit_open;
+                    cx.notify();
+                })),
+        );
+    if this.token_limit_open {
+        card = card.child(
+            h_flex()
+                .flex_wrap()
+                .gap(px(theme.space_1))
+                .px_2p5()
+                .pb_2()
+                .children(CONTEXT_PRESETS.into_iter().map(|k| {
+                    let selected = !this.state.context_custom_mode && this.context_k == k;
+                    let label = if k >= 1024 {
+                        "1M".to_string()
+                    } else {
+                        format!("{k}K")
+                    };
+                    div()
+                        .id(gpui::SharedString::from(format!("menu-toklimit-{k}")))
+                        .role(gpui::Role::Button)
+                        .cursor_pointer()
+                        .rounded(px(theme.radius_interactive))
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .bg(if selected { t.accent } else { t.surface_hover })
+                        .text_color(if selected {
+                            t.text_on_accent
+                        } else {
+                            t.text_secondary
+                        })
+                        .child(label)
+                        .on_click(cx.listener(move |this, _event, window, cx| {
+                            this.context_k = k;
+                            this.context_custom
+                                .update(cx, |input, cx| input.set_value("", window, cx));
+                            this.state.context_custom_mode = false;
+                            cx.notify();
+                        }))
+                })),
+        );
+    }
+    card.into_any_element()
+}
+
+/// The mode menu: titled rows with an icon, a subtitle and a shortcut-style
+/// number; Auto reads/edits/runs, Chat only talks, Ask first confirms,
+/// Read only never writes.
+fn mode_menu(
+    this: &RootView,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> gpui::AnyElement {
+    let t = theme.colors;
+    const MODES: [(&str, &str, &str, crate::app::ComposerMode); 4] = [
+        (
+            "\u{270e}",
+            "Chat only",
+            "Just talk — cannot read your files or run commands",
+            crate::app::ComposerMode::ChatOnly,
+        ),
+        (
+            "?",
+            "Ask first",
+            "Asks your permission before running commands or editing files",
+            crate::app::ComposerMode::AskFirst,
+        ),
+        (
+            "\u{2315}",
+            "Read only",
+            "Reads files and plans steps without changing anything",
+            crate::app::ComposerMode::ReadOnly,
+        ),
+        (
+            "\u{3df}",
+            "Auto",
+            "Reads, edits files, and runs commands automatically",
+            crate::app::ComposerMode::Auto,
+        ),
+    ];
+    v_flex()
+        .id("mode-menu")
+        .absolute()
+        .bottom(px(84.0))
+        .left(px(12.0))
+        .w(px(340.0))
+        .rounded(px(theme.radius_card))
+        .border_1()
+        .border_color(t.border)
+        .bg(t.surface_raised)
+        .p_1()
+        .gap(px(2.0))
+        .children(MODES.into_iter().map(|(icon, title, subtitle, mode)| {
+            let selected = this.state.mode == mode;
+            div()
+                .id(gpui::SharedString::from(format!("mode-{title}")))
+                .role(gpui::Role::Button)
+                .cursor_pointer()
+                .rounded(px(theme.radius_interactive))
+                .px_2p5()
+                .py_2()
+                .items_center()
+                .gap(px(theme.space_2))
+                .bg(if selected {
+                    t.surface_hover
+                } else {
+                    gpui::transparent_black()
+                })
+                .child(
+                    div()
+                        .w(px(24.0))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_xl()
+                        .text_color(if selected { t.accent } else { t.text_secondary })
+                        .child(icon),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(1.0))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child(title),
+                        )
+                        .child(div().text_xs().text_color(t.text_secondary).child(subtitle)),
+                )
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(theme.space_2))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(t.text_secondary)
+                                .child(match mode {
+                                    crate::app::ComposerMode::ChatOnly => "1",
+                                    crate::app::ComposerMode::AskFirst => "2",
+                                    crate::app::ComposerMode::ReadOnly => "3",
+                                    crate::app::ComposerMode::Auto => "4",
+                                }),
+                        )
+                        .children(
+                            selected.then(|| {
+                                div().text_sm().text_color(t.text_primary).child("\u{2713}")
+                            }),
+                        ),
+                )
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.dispatch(Message::SetMode(mode), cx);
                 }))
         }))
         .into_any_element()
@@ -1994,6 +2416,20 @@ impl Render for RootView {
             self.seen_message_count = message_count;
         }
 
+        // Transparent layer under the open composer menu: clicking anywhere
+        // outside the menu dismisses it (the menu itself paints above).
+        let menu_dismiss = self.state.composer_menu.map(|menu| {
+            div()
+                .id("composer-menu-dismiss")
+                .absolute()
+                .inset_0()
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    if this.state.composer_menu == Some(menu) {
+                        this.dispatch(Message::ToggleComposerMenu(menu), cx);
+                    }
+                }))
+        });
+
         div()
             .size_full()
             .bg(t.surface_base)
@@ -2006,6 +2442,8 @@ impl Render for RootView {
                         v_flex()
                             .flex_1()
                             .h_full()
+                            .relative()
+                            .children(menu_dismiss)
                             .child(
                                 h_flex()
                                     .w_full()
