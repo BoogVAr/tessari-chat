@@ -821,7 +821,7 @@ fn composer_bar(
                 .child(if this.state.streaming.is_some() {
                     Button::new("stop-conversation")
                         .outline()
-                        .label("\u{23f9}\u{fe0f} Stop")
+                        .label("\u{25a0} Stop")
                         .on_click(cx.listener(|this, _event, _window, cx| {
                             // Truly interrupts the engine request; the worker
                             // persists whatever text already arrived.
@@ -831,7 +831,7 @@ fn composer_bar(
                 } else {
                     Button::new("send-conversation")
                         .primary()
-                        .label("Send \u{25b6}")
+                        .label("Send \u{27a4}")
                         .on_click(
                             cx.listener(|this, event, window, cx| this.send(event, window, cx)),
                         )

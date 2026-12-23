@@ -60,7 +60,7 @@ pub(super) fn sidebar(
                 .child(nav_entry(
                     this,
                     "nav-chats",
-                    "\u{1f4ac}",
+                    "\u{25a4}",
                     "Chats",
                     crate::app::NavSection::Chats,
                     theme,
@@ -69,7 +69,7 @@ pub(super) fn sidebar(
                 .child(nav_entry(
                     this,
                     "nav-models",
-                    "\u{1f9e0}",
+                    "\u{2b21}",
                     "Models",
                     crate::app::NavSection::Models,
                     theme,
@@ -78,7 +78,7 @@ pub(super) fn sidebar(
                 .child(nav_entry(
                     this,
                     "nav-search",
-                    "\u{1f50d}",
+                    "\u{2315}",
                     "Model Search",
                     crate::app::NavSection::ModelSearch,
                     theme,
@@ -87,7 +87,7 @@ pub(super) fn sidebar(
                 .child(nav_entry(
                     this,
                     "nav-skills",
-                    "\u{1f9f0}",
+                    "\u{2692}",
                     "Skills",
                     crate::app::NavSection::Skills,
                     theme,
@@ -96,7 +96,7 @@ pub(super) fn sidebar(
                 .child(nav_entry(
                     this,
                     "nav-monitor",
-                    "\u{1f4ca}",
+                    "\u{25f7}",
                     "Monitor",
                     crate::app::NavSection::Monitor,
                     theme,

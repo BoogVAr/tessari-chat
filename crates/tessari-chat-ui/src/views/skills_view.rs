@@ -48,7 +48,7 @@ pub(super) fn skills_panel(
                         .child(
                             Button::new("refresh-skills")
                                 .outline()
-                                .label("\u{1f504} Refresh")
+                                .label("\u{27f3} Refresh")
                                 .on_click(cx.listener(|this, _event, _window, cx| {
                                     this.refresh_skills(cx);
                                 })),
@@ -56,7 +56,7 @@ pub(super) fn skills_panel(
                         .child(
                             Button::new("import-skill")
                                 .outline()
-                                .label("⬇️ Import…")
+                                .label("⬇ Import…")
                                 .on_click(cx.listener(|this, _event, _window, cx| {
                                     this.import_skill(cx);
                                 })),
@@ -64,7 +64,7 @@ pub(super) fn skills_panel(
                         .child(
                             Button::new("register-skill")
                                 .outline()
-                                .label("📁 Register folder…")
+                                .label("⧉ Register folder…")
                                 .on_click(cx.listener(|this, _event, _window, cx| {
                                     this.register_custom_skill(cx);
                                 })),
