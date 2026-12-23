@@ -699,11 +699,8 @@ fn model_menu(
     let t = theme.colors;
     v_flex()
         .id("model-menu")
-        // Overlay popover: drops upward from the select chip and sits above
-        // the rows around it.
-        .absolute()
-        .bottom(px(32.0))
-        .left(px(0.0))
+        // Inline expansion under the select (bounded, scrollable): an
+        // upward overlay ran off the window when the select sat high.
         .max_h(px(190.0))
         .overflow_y_scroll()
         .rounded(px(theme.radius_card))
@@ -787,9 +784,7 @@ fn draft_menu(
     let off_selected = this.draft_model_path.is_none();
     v_flex()
         .id("draft-menu")
-        .absolute()
-        .bottom(px(32.0))
-        .left(px(0.0))
+        // Inline expansion under the select (bounded, scrollable).
         .max_h(px(190.0))
         .overflow_y_scroll()
         .rounded(px(theme.radius_card))
@@ -985,10 +980,7 @@ fn context_menu(
     const PRESETS: [u32; 8] = [16, 32, 64, 128, 256, 384, 512, 1024];
     let mut menu = v_flex()
         .id("context-menu")
-        // Overlay popover: drops upward from the select chip.
-        .absolute()
-        .bottom(px(32.0))
-        .left(px(0.0))
+        // Inline expansion under the select (bounded, scrollable).
         .max_h(px(190.0))
         .overflow_y_scroll()
         .rounded(px(theme.radius_card))
