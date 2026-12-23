@@ -84,10 +84,18 @@ struct ApiRequest<'a> {
     model: &'a str,
     messages: Vec<ApiMessage<'a>>,
     stream: bool,
+    /// llama-server does not send usage in streaming chunks without this
+    /// (the 0-token stats); OpenAI-compatible servers ignore it safely.
+    stream_options: StreamOptions,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<ApiTool<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct StreamOptions {
+    include_usage: bool,
 }
 
 #[derive(Serialize)]
@@ -204,6 +212,9 @@ impl Engine for OpenAiCompatibleEngine {
             model: &model,
             messages: api_messages,
             stream: true,
+            stream_options: StreamOptions {
+                include_usage: true,
+            },
             tools,
             reasoning_effort: request.effort.map(|effort| effort.as_str()),
         };
@@ -330,7 +341,16 @@ impl Engine for OpenAiCompatibleEngine {
                                                 event.data.as_str(),
                                             );
                                         }
-                                        // Buffered tool calls surface before Done.
+                                        // Buffered tool calls MUST surface
+                                        // before Done: the round ends at Done,
+                                        // and servers send [DONE] right after
+                                        // the last fragment — a Done-first
+                                        // order dropped every tool call into
+                                        // an empty reply (the 2026-12-23 bug:
+                                        // "Отчисти рабочую папку" → nothing).
+                                        pending.retain(|event| {
+                                            !matches!(event, Ok(EngineEvent::Done))
+                                        });
                                         let indexes =
                                             tool_calls.keys().copied().collect::<Vec<_>>();
                                         for index in indexes {
@@ -365,12 +385,8 @@ impl Engine for OpenAiCompatibleEngine {
                                                 ),
                                             ));
                                         }
-                                        let saw_done = pending
-                                            .iter()
-                                            .any(|event| matches!(event, Ok(EngineEvent::Done)));
-                                        if !saw_done {
-                                            pending.push_back(Ok(EngineEvent::Done));
-                                        }
+                                        // Exactly one Done, at the very end.
+                                        pending.push_back(Ok(EngineEvent::Done));
                                     }
                                 }
                             }
@@ -580,6 +596,9 @@ mod tests {
             model: "m",
             messages: vec![message],
             stream: true,
+            stream_options: StreamOptions {
+                include_usage: true,
+            },
             tools: Vec::new(),
             reasoning_effort: None,
         };
