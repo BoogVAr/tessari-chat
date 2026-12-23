@@ -183,14 +183,21 @@ impl LlamaCppEngine {
         (!detail.trim().is_empty()).then_some(detail)
     }
 
-    /// Appends the captured stderr tail to a launch error.
+    /// Appends the captured stderr tail to a launch error. The incoming
+    /// error is already `Error::Engine` from the readiness paths — wrapping
+    /// it again would display the "engine error:" prefix twice.
     fn with_stderr(
         error: tessari_chat_core::Error,
         detail: Option<String>,
     ) -> tessari_chat_core::Error {
-        match detail {
-            Some(detail) => tessari_chat_core::Error::Engine(format!("{error}: {detail}")),
-            None => error,
+        let Some(detail) = detail else {
+            return error;
+        };
+        match error {
+            tessari_chat_core::Error::Engine(message) => {
+                tessari_chat_core::Error::Engine(format!("{message}: {detail}"))
+            }
+            other => other,
         }
     }
 

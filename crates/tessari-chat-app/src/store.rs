@@ -221,12 +221,6 @@ async fn stream_round(
     Ok((text, tool_calls, prompt_tokens, completion_tokens))
 }
 
-/// Highest-tag llama-server installed in our engines registry
-/// (`<engines_root>/llama.cpp/<tag>/bin/llama-server`), if any.
-fn registry_llama_server(engines_root: &std::path::Path) -> Option<PathBuf> {
-    newest_registry_binary(engines_root, "llama.cpp")
-}
-
 /// The newest installed binary of a registry engine family
 /// (`<engines_root>/<id>/<tag>/bin/<server binary>`), picked by the numeric
 /// part of the tag. Manifest providers (turboquant, prism) install into the
@@ -262,23 +256,6 @@ fn newest_registry_binary(engines_root: &std::path::Path, id: &str) -> Option<Pa
         }
     }
     best.map(|(_, bin)| bin)
-}
-
-/// Picks the llama-server binary for a GGUF load: the user's preferred
-/// provider (Engines page) wins, then stock llama.cpp, then the other
-/// llama-server-compatible manifest providers, then the dev fallback
-/// bundle. Only llama-server-compatible ids are honoured — Atomic Engine
-/// (strata-poly) installs but its serve protocol is not wired yet (Q-008).
-fn pick_gguf_binary(engines_root: &std::path::Path, preferred: &str) -> Option<PathBuf> {
-    for id in [preferred, "llama.cpp", "turboquant", "prism"] {
-        if id.is_empty() {
-            continue;
-        }
-        if let Some(binary) = newest_registry_binary(engines_root, id) {
-            return Some(binary);
-        }
-    }
-    registry_llama_server(engines_root).or_else(llama_server_binary)
 }
 
 /// The active engine slot; `load_model` replaces it.
@@ -1415,11 +1392,14 @@ impl ChatStore for StorageStore {
                 .unwrap_or_else(|| "model".to_string());
             match route {
                 LoadRoute::LlamaCpp => {
-                    // The engines-registry install wins over the dev fallback
-                    // bundle; the user's preferred provider (Engines page)
-                    // wins over the stock llama.cpp install. With nothing
-                    // installed, the newest known prebuilt llama.cpp is
-                    // downloaded and installed automatically.
+                    // Candidate llama-server builds in priority order: the
+                    // user's preferred provider, then stock llama.cpp, then
+                    // the other llama-server-compatible providers, then the
+                    // dev fallback bundle. A model the first build cannot
+                    // load — e.g. a Bonsai GGUF (Ternary-Bonsai quant) that
+                    // only Prism understands, which the user hit on Atomic's
+                    // build — falls through to the next candidate instead of
+                    // failing the whole launch.
                     let preferred = settings_service
                         .get::<tessari_chat_ui::AppSettings>("app_settings")
                         .await
@@ -1427,20 +1407,39 @@ impl ChatStore for StorageStore {
                         .flatten()
                         .unwrap_or_default()
                         .gguf_engine;
-                    let mut binary = pick_gguf_binary(&engines_root, &preferred);
-                    if binary.is_none() {
-                        let release = tessari_chat_infrastructure::engines::latest_release()
+                    let mut candidates: Vec<PathBuf> = Vec::new();
+                    for id in [preferred.as_str(), "llama.cpp", "turboquant", "prism"] {
+                        if id.is_empty() {
+                            continue;
+                        }
+                        if let Some(binary) = newest_registry_binary(&engines_root, id) {
+                            if !candidates.contains(&binary) {
+                                candidates.push(binary);
+                            }
+                        }
+                    }
+                    if let Some(fallback) = llama_server_binary() {
+                        if !candidates.contains(&fallback) {
+                            candidates.push(fallback);
+                        }
+                    }
+                    if candidates.is_empty() {
+                        // Nothing installed anywhere: the newest known
+                        // prebuilt stock llama.cpp is installed automatically.
+                        let release =
+                            tessari_chat_infrastructure::engines::latest_release()
+                                .await
+                                .map_err(|error| error.to_string())?
+                                .ok_or_else(|| {
+                                    "no prebuilt llama.cpp build for this platform".to_string()
+                                })?;
+                        let installed =
+                            tessari_chat_infrastructure::engines::install_llamacpp(
+                                &release,
+                                &engines_root,
+                            )
                             .await
-                            .map_err(|error| error.to_string())?
-                            .ok_or_else(|| {
-                                "no prebuilt llama.cpp build for this platform".to_string()
-                            })?;
-                        let installed = tessari_chat_infrastructure::engines::install_llamacpp(
-                            &release,
-                            &engines_root,
-                        )
-                        .await
-                        .map_err(|error| error.to_string())?;
+                            .map_err(|error| error.to_string())?;
                         engines_service
                             .register(
                                 "llama.cpp".to_string(),
@@ -1451,68 +1450,167 @@ impl ChatStore for StorageStore {
                             )
                             .await
                             .map_err(|error| error.to_string())?;
-                        binary = Some(
-                            installed
-                                .install_path
-                                .join("bin")
-                                .join(tessari_chat_infrastructure::engines::server_binary_name()),
+                        candidates.push(
+                            installed.install_path.join("bin").join(
+                                tessari_chat_infrastructure::engines::server_binary_name(),
+                            ),
                         );
                     }
-                    let binary =
-                        binary.ok_or_else(|| "llama-server binary unavailable".to_string())?;
-                    record_event(
-                        &event_log,
-                        &log_file,
-                        "load",
-                        &format!("GGUF via {}", binary.display()),
-                    );
-                    let mut placement = match preset {
-                        LoadPreset::Balanced => {
-                            tessari_chat_core::engines::MemoryPlacement::balanced()
-                        }
-                        LoadPreset::FullPerformance => {
-                            tessari_chat_core::engines::MemoryPlacement::full_performance()
-                        }
-                        LoadPreset::LeaveRoom => {
-                            tessari_chat_core::engines::MemoryPlacement::leave_room_for_my_work()
-                        }
-                    };
-                    placement.context_tokens = u32::try_from(context_tokens / 1024)
-                        .map(|k| k.saturating_mul(1024))
-                        .unwrap_or(u32::MAX);
-                    // Explicit accelerator choices (W-X2) override the preset's
-                    // defaults: GPU offload always, threads when set, mlock as an OR.
-                    placement.gpu_layers = accelerators.gpu_layers;
-                    if accelerators.threads > 0 {
-                        placement.threads = accelerators.threads;
-                    }
-                    placement.keep_in_ram = placement.keep_in_ram || accelerators.mlock;
-                    // W-X4: KV-cache quantization and flash attention.
-                    placement.cache_type_k = accelerators.kv_cache;
-                    placement.cache_type_v = accelerators.kv_cache;
-                    placement.flash_attention = accelerators.flash_attn;
-                    // W-X4 tiering: Full RAM defeats the memory-map so the
-                    // whole model stays resident (no SSD paging).
-                    placement.allow_ssd_spill = accelerators.ssd_spill;
-                    placement.moe_cache_mib = accelerators.moe_cache_mib;
-                    placement.experts_in_ram = accelerators.experts_in_ram;
-                    // The drafter rides the same launch; a missing file fails here
-                    // rather than inside the server start.
-                    let mut engine = tessari_chat_infrastructure::engines::LlamaCppEngine::new(
-                        EngineId::new("embedded"),
-                        binary,
-                        &path,
-                        port,
-                    )
-                    .map_err(|error| error.to_string())?
-                    .with_placement(placement);
-                    if let Some(drafter) = accelerators.drafter {
+                    // The drafter rides the same launch; a missing file fails
+                    // here rather than inside the server start.
+                    if let Some(drafter) = &accelerators.drafter {
                         if !PathBuf::from(&drafter.model).exists() {
                             return Err("draft model file does not exist".to_string());
                         }
-                        engine = engine.with_drafter(drafter);
                     }
-                    engine.start().await.map_err(|error| error.to_string())?;
+                    let build_engine = |binary: &PathBuf| {
+                        let mut placement = match preset {
+                            LoadPreset::Balanced => {
+                                tessari_chat_core::engines::MemoryPlacement::balanced()
+                            }
+                            LoadPreset::FullPerformance => {
+                                tessari_chat_core::engines::MemoryPlacement::full_performance()
+                            }
+                            LoadPreset::LeaveRoom => {
+                                tessari_chat_core::engines::MemoryPlacement::leave_room_for_my_work()
+                            }
+                        };
+                        placement.context_tokens = u32::try_from(context_tokens / 1024)
+                            .map(|k| k.saturating_mul(1024))
+                            .unwrap_or(u32::MAX);
+                        // Explicit accelerator choices (W-X2) override the
+                        // preset's defaults: GPU offload always, threads when
+                        // set, mlock as an OR.
+                        placement.gpu_layers = accelerators.gpu_layers;
+                        if accelerators.threads > 0 {
+                            placement.threads = accelerators.threads;
+                        }
+                        placement.keep_in_ram = placement.keep_in_ram || accelerators.mlock;
+                        // W-X4: KV-cache quantization and flash attention.
+                        placement.cache_type_k = accelerators.kv_cache;
+                        placement.cache_type_v = accelerators.kv_cache;
+                        placement.flash_attention = accelerators.flash_attn;
+                        // W-X4 tiering: Full RAM defeats the memory-map so the
+                        // whole model stays resident (no SSD paging).
+                        placement.allow_ssd_spill = accelerators.ssd_spill;
+                        placement.moe_cache_mib = accelerators.moe_cache_mib;
+                        placement.experts_in_ram = accelerators.experts_in_ram;
+                        let mut engine =
+                            tessari_chat_infrastructure::engines::LlamaCppEngine::new(
+                                EngineId::new("embedded"),
+                                binary,
+                                &path,
+                                port,
+                            )
+                            .map_err(|error| error.to_string())?
+                            .with_placement(placement);
+                        if let Some(drafter) = accelerators.drafter.clone() {
+                            engine = engine.with_drafter(drafter);
+                        }
+                        Ok(engine)
+                    };
+                    let mut last_error = "no llama-server candidate available".to_string();
+                    let mut engine = None;
+                    for binary in &candidates {
+                        record_event(
+                            &event_log,
+                            &log_file,
+                            "load",
+                            &format!("GGUF attempt via {}", binary.display()),
+                        );
+                        // A construction error (validation) is identical for
+                        // every build — abort instead of retrying.
+                        let candidate = match build_engine(binary) {
+                            Ok(candidate) => candidate,
+                            Err(error) => {
+                                last_error = error;
+                                break;
+                            }
+                        };
+                        match candidate.start().await {
+                            Ok(()) => {
+                                engine = Some(candidate);
+                                break;
+                            }
+                            Err(error) => {
+                                last_error = error.to_string();
+                                record_event(
+                                    &event_log,
+                                    &log_file,
+                                    "error",
+                                    &format!(
+                                        "GGUF via {} failed: {last_error}",
+                                        binary.display()
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    // Every installed build rejected the model file itself —
+                    // the signature of tensor types only Prism loads (Bonsai).
+                    // Prism is small: install it and try once, so an unknown
+                    // quant "just works" without a trip to the Engines page.
+                    if engine.is_none() && last_error.contains("failed to load model") {
+                        let prism_tried = candidates
+                            .iter()
+                            .any(|binary| binary.to_string_lossy().contains("prism"));
+                        if !prism_tried {
+                            record_event(
+                                &event_log,
+                                &log_file,
+                                "load",
+                                "auto-installing prism: the model was rejected by every installed build",
+                            );
+                            let attempt = async {
+                                let release = tessari_chat_infrastructure::engines::manifest::prism_release()
+                                    .await
+                                    .map_err(|error| error.to_string())?;
+                                let installed = tessari_chat_infrastructure::engines::manifest::install_manifest_engine(
+                                    "prism", &release, &engines_root,
+                                )
+                                .await
+                                .map_err(|error| error.to_string())?;
+                                engines_service
+                                    .register(
+                                        "prism".to_string(),
+                                        tessari_chat_storage::engines::EngineKind::Language,
+                                        installed.tag.clone(),
+                                        installed.install_path.to_string_lossy().into_owned(),
+                                        release.asset_url.clone(),
+                                    )
+                                    .await
+                                    .map_err(|error| error.to_string())?;
+                                Ok::<PathBuf, String>(
+                                    installed.install_path.join("bin").join(
+                                        tessari_chat_infrastructure::engines::server_binary_name(),
+                                    ),
+                                )
+                            };
+                            match attempt.await {
+                                Ok(binary) => {
+                                    if let Ok(candidate) = build_engine(&binary) {
+                                        if let Err(error) = candidate.start().await {
+                                            last_error = error.to_string();
+                                        } else {
+                                            engine = Some(candidate);
+                                        }
+                                    }
+                                }
+                                Err(error) => {
+                                    last_error =
+                                        format!("{last_error} (prism auto-install failed: {error})");
+                                }
+                            }
+                        }
+                    }
+                    let Some(engine) = engine else {
+                        let hint = if last_error.contains("failed to load model") {
+                            " — this build cannot read the model's tensor types; install Prism (Engines page) for Bonsai models"
+                        } else {
+                            ""
+                        };
+                        return Err(format!("{last_error}{hint}"));
+                    };
                     let mut slot = active.write().await;
                     slot.engine = Some(Arc::new(engine));
                     slot.id = EngineId::new("embedded");
@@ -2159,7 +2257,7 @@ mod todo_tests {
 
 #[cfg(test)]
 mod load_routing_tests {
-    use super::{parse_supported_efforts, registry_llama_server, route_load, LoadRoute};
+    use super::{newest_registry_binary, parse_supported_efforts, route_load, LoadRoute};
 
     #[test]
     fn parses_supported_effort_levels_from_rejection() {
@@ -2225,7 +2323,7 @@ mod load_routing_tests {
         std::fs::create_dir_all(&bin_b).unwrap();
         std::fs::write(bin_a.join("llama-server"), b"").unwrap();
         std::fs::write(bin_b.join("llama-server"), b"").unwrap();
-        let picked = registry_llama_server(&root).unwrap();
+        let picked = newest_registry_binary(&root, "llama.cpp").unwrap();
         assert!(picked.ends_with("b13638/bin/llama-server"));
         std::fs::remove_dir_all(&root).unwrap();
     }

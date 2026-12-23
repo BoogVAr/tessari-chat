@@ -228,6 +228,11 @@ impl Engine for OpenAiCompatibleEngine {
                 done_reading: bool,
                 /// Tool-call fragments keyed by stream index, buffered until Done.
                 tool_calls: std::collections::BTreeMap<u64, BufferedToolCall>,
+                /// What the stream actually produced — an HTTP 200 with an
+                /// empty body must not pass for a finished reply (the chat
+                /// "just stops" otherwise; user log 2026-12-23 showed
+                /// `reply finished: last prompt 0 tokens` with no error).
+                saw_output: bool,
             },
             Failed,
         }
@@ -262,6 +267,7 @@ impl Engine for OpenAiCompatibleEngine {
                                                 pending: std::collections::VecDeque::new(),
                                                 done_reading: false,
                                                 tool_calls: std::collections::BTreeMap::new(),
+                                                saw_output: false,
                                             },
                                             None,
                                         ),
@@ -279,6 +285,7 @@ impl Engine for OpenAiCompatibleEngine {
                             mut pending,
                             mut done_reading,
                             mut tool_calls,
+                            mut saw_output,
                         } => {
                             while pending.is_empty() {
                                 if done_reading {
@@ -287,7 +294,7 @@ impl Engine for OpenAiCompatibleEngine {
                                 match bytes.next().await {
                                     Some(Ok(chunk)) => {
                                         for event in parser.feed(&chunk) {
-                                            push_event(
+                                            saw_output |= push_event(
                                                 &id,
                                                 &mut pending,
                                                 &mut tool_calls,
@@ -306,7 +313,7 @@ impl Engine for OpenAiCompatibleEngine {
                                     None => {
                                         done_reading = true;
                                         for event in parser.finish() {
-                                            push_event(
+                                            saw_output |= push_event(
                                                 &id,
                                                 &mut pending,
                                                 &mut tool_calls,
@@ -330,6 +337,17 @@ impl Engine for OpenAiCompatibleEngine {
                                                 }));
                                             }
                                         }
+                                        if !saw_output && tool_calls.is_empty() {
+                                            // HTTP 200, body ended, nothing
+                                            // emitted: surface it instead of
+                                            // letting the reply end silently.
+                                            pending.push_back(Err(
+                                                tessari_chat_core::Error::Engine(
+                                                    "engine returned an empty stream (HTTP 200, no content, no usage) — the server accepted the request but produced nothing"
+                                                        .to_string(),
+                                                ),
+                                            ));
+                                        }
                                         let saw_done = pending
                                             .iter()
                                             .any(|event| matches!(event, Ok(EngineEvent::Done)));
@@ -349,6 +367,7 @@ impl Engine for OpenAiCompatibleEngine {
                                         pending,
                                         done_reading,
                                         tool_calls,
+                                        saw_output,
                                     },
                                     None,
                                 ),
@@ -369,19 +388,24 @@ impl Engine for OpenAiCompatibleEngine {
 /// Buffered fragments of one streamed tool call: (id, name, arguments).
 type BufferedToolCall = (Option<String>, Option<String>, String);
 
+/// Returns true when the chunk carried content (a token, a reasoning
+/// delta, a usage block or a tool-call fragment) — used to tell an empty
+/// 200-stream from a real reply.
 fn push_event(
     _id: &EngineId,
     output: &mut std::collections::VecDeque<CoreResult<EngineEvent>>,
     tool_calls: &mut std::collections::BTreeMap<u64, BufferedToolCall>,
     data: &str,
-) {
+) -> bool {
     if data.trim() == "[DONE]" {
         output.push_back(Ok(EngineEvent::Done));
-        return;
+        return false;
     }
+    let mut saw_output = false;
     match serde_json::from_str::<ApiChunk>(data) {
         Ok(chunk) => {
             if let Some(usage) = chunk.usage {
+                saw_output = true;
                 output.push_back(Ok(EngineEvent::Usage {
                     prompt_tokens: usage.prompt_tokens,
                     completion_tokens: usage.completion_tokens,
@@ -394,14 +418,17 @@ fn push_event(
                         .or(delta.reasoning)
                         .filter(|text| !text.is_empty())
                     {
+                        saw_output = true;
                         output.push_back(Ok(EngineEvent::Reasoning { delta: reasoning }));
                     }
                     if let Some(content) = delta.content {
                         if !content.is_empty() {
+                            saw_output = true;
                             output.push_back(Ok(EngineEvent::Token { delta: content }));
                         }
                     }
                     for fragment in delta.tool_calls {
+                        saw_output = true;
                         let index = fragment.index.unwrap_or(0);
                         let entry = tool_calls
                             .entry(index)
@@ -425,6 +452,7 @@ fn push_event(
             "malformed chunk: {error}"
         )))),
     }
+    saw_output
 }
 
 #[cfg(test)]
@@ -536,7 +564,8 @@ mod tests {
             let chunk = format!(r#"{{"choices":[{{"delta":{{"{field}":"let me think"}}}}]}}"#);
             let mut output = std::collections::VecDeque::new();
             let mut tool_calls = std::collections::BTreeMap::new();
-            push_event(&EngineId::new("test"), &mut output, &mut tool_calls, &chunk);
+            let saw = push_event(&EngineId::new("test"), &mut output, &mut tool_calls, &chunk);
+            assert!(saw, "reasoning delta counts as output");
             match output.pop_front() {
                 Some(Ok(EngineEvent::Reasoning { delta })) => {
                     assert_eq!(delta, "let me think");
