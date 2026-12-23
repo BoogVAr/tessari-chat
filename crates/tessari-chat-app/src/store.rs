@@ -1721,12 +1721,22 @@ impl ChatStore for StorageStore {
                         .ok_or_else(|| {
                             "strata CLI not found (set TESSARI_CHAT_STRATA)".to_string()
                         })?;
-                    // Installed Strata model (`strata://<size>`): launch by the
-                    // feed size token; when the feed renamed the model since
-                    // the install, the CLI's "Did you mean" suggestion gives
-                    // the current token — follow it once.
-                    let installed_size = path.strip_prefix("strata://").map(str::to_string);
-                    let mut size_for_launch = installed_size.clone();
+                    // Installed Strata model (`strata://<name>`). The
+                    // preferred path is the install run-config served by
+                    // serve/server.py — exactly what the Strata app launches;
+                    // it never consults the feed, so a feed rename cannot
+                    // redirect the launch at a different model or start a
+                    // multi-GB download. Only when no install config exists
+                    // (files moved, non-standard layout) fall back to the
+                    // feed token with the CLI's "Did you mean" repair.
+                    let installed_name = path.strip_prefix("strata://").map(str::to_string);
+                    let install_config = installed_name
+                        .as_deref()
+                        .and_then(tessari_chat_infrastructure::engines::strata_models::install_config);
+                    let mut size_for_launch = install_config
+                        .is_none()
+                        .then(|| installed_name.clone())
+                        .flatten();
                     if size_for_launch.is_some() {
                         use tessari_chat_infrastructure::engines::strata_models::did_you_mean;
                         let probe = tokio::process::Command::new(&binary)
@@ -1774,9 +1784,10 @@ impl ChatStore for StorageStore {
                         options,
                     )
                     .map_err(|error| error.to_string())?;
-                    let engine = match size_for_launch {
-                        Some(size) => engine.with_model_size(size),
-                        None => engine,
+                    let engine = match (install_config, size_for_launch) {
+                        (Some(config), _) => engine.with_install_config(config),
+                        (None, Some(size)) => engine.with_model_size(size),
+                        (None, None) => engine,
                     };
                     engine.start().await.map_err(|error| error.to_string())?;
                     let mut slot = active.write().await;

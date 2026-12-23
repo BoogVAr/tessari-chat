@@ -56,6 +56,24 @@ pub fn did_you_mean(error: &str) -> Option<String> {
     (!tail[..end].is_empty()).then(|| tail[..end].to_string())
 }
 
+/// The install run-config of an installed model, e.g.
+/// `~/.local/share/strata/install/strata-<name>.json`. Launching through this
+/// file — the Strata app's own path (`serve/server.py --config ...`) — never
+/// consults the feed, so a feed rename cannot redirect the launch at a
+/// different model or start a multi-GB download (the did-you-mean token is
+/// just a hint about a MOVING feed, not about what is on disk).
+pub fn install_config(name: &str) -> Option<PathBuf> {
+    let name = name.trim();
+    if name.is_empty() || name.contains('/') || name.contains("..") {
+        return None;
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let config = home
+        .join(".local/share/strata/install")
+        .join(format!("strata-{name}.json"));
+    config.is_file().then_some(config)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,5 +110,14 @@ mod tests {
         let error = "strata: There is no model called 'qwen4-35b-a3b-compact'. Did you mean 'Compact'? Models: ...";
         assert_eq!(did_you_mean(error), Some("Compact".to_string()));
         assert_eq!(did_you_mean("no suggestion here"), None);
+    }
+
+    #[test]
+    fn install_config_rejects_traversal_and_missing() {
+        assert_eq!(install_config(""), None);
+        assert_eq!(install_config("../secrets"), None);
+        assert_eq!(install_config("a/b"), None);
+        // A model that is not installed on this machine has no config.
+        assert_eq!(install_config("definitely-not-installed-model-xyz"), None);
     }
 }

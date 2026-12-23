@@ -80,6 +80,16 @@ pub struct StrataEngine {
     /// Installed-model launch: the feed size token (`strata launch
     /// --model X`) instead of a raw model path.
     model_size: Option<String>,
+    /// The Strata app's own launch path for an installed model: its install
+    /// run-config served by `serve/server.py --config ...`. Never consults
+    /// the feed, so a feed rename cannot redirect the launch at a different
+    /// model or start a multi-GB download.
+    install_config: Option<PathBuf>,
+    /// The resident server child (install-config launches only, where the
+    /// spawned process IS the server): killed on stop, unlike the
+    /// `--no-tui` launcher which exits by itself and leaves the server.
+    // bgv-allow(tokio-mutex): the guard spans `.await` (child.kill().await).
+    child: Arc<tokio::sync::Mutex<Option<tokio::process::Child>>>,
 }
 
 /// Resolves the Strata control CLI: `TESSARI_CHAT_STRATA` first, then the
@@ -147,12 +157,21 @@ impl StrataEngine {
             attached: Arc::new(AtomicBool::new(false)),
             inner,
             model_size: None,
+            install_config: None,
+            child: Arc::new(tokio::sync::Mutex::new(None)),
         })
     }
 
     /// Launches an INSTALLED Strata model by its feed size token.
     pub fn with_model_size(mut self, size: impl Into<String>) -> Self {
         self.model_size = Some(size.into());
+        self
+    }
+
+    /// Launches an INSTALLED Strata model through its install run-config —
+    /// the same path the Strata app itself uses. No feed lookup, no download.
+    pub fn with_install_config(mut self, config: impl Into<PathBuf>) -> Self {
+        self.install_config = Some(config.into());
         self
     }
 
@@ -202,6 +221,9 @@ impl StrataEngine {
             self.attached.store(true, Ordering::Release);
             return Ok(());
         }
+        if let Some(config) = &self.install_config {
+            return self.start_from_config(config).await;
+        }
         let mut child = Command::new(&self.binary)
             .args(self.launch_args())
             .stdin(Stdio::null())
@@ -235,6 +257,17 @@ impl StrataEngine {
         if self.attached.load(Ordering::Acquire) {
             return;
         }
+        // Install-config launches: the spawned python server.py IS the
+        // resident server — kill it directly (`strata launch --stop` only
+        // knows feed launches).
+        let mut child = {
+            let mut slot = self.child.lock().await;
+            slot.take()
+        };
+        if let Some(process) = child.as_mut() {
+            let _ = process.kill().await;
+            return;
+        }
         let _ = timeout(
             STOP_TIMEOUT,
             Command::new(&self.binary)
@@ -246,6 +279,58 @@ impl StrataEngine {
                 .status(),
         )
         .await;
+    }
+
+    /// The Strata app's own launch path: `serve/server.py --config <run-
+    /// config>` from the desktop bundle next to the resolved CLI. The
+    /// run-config pins every weight/sidecar path, so readiness failure is a
+    /// real error, never a silent download.
+    async fn start_from_config(&self, config: &std::path::Path) -> tessari_chat_core::Result<()> {
+        let missing = |what: &str| {
+            tessari_chat_core::Error::Engine(format!(
+                "strata bundle incomplete: {what} not found beside {}",
+                self.binary.display()
+            ))
+        };
+        let Some(control) = self.binary.parent().and_then(|dir| dir.parent()) else {
+            return Err(missing("control dir"));
+        };
+        let server = control.join("serve/server.py");
+        if !server.is_file() {
+            return Err(missing("serve/server.py"));
+        }
+        let python_dir = control.join("python/bin");
+        let python = ["python3.12", "python3.11", "python3"]
+            .iter()
+            .map(|name| python_dir.join(name))
+            .find(|candidate| candidate.is_file())
+            .ok_or_else(|| missing("python interpreter"))?;
+        let mut child = Command::new(&python)
+            .arg(&server)
+            .args(["--engine", "strata", "--config"])
+            .arg(config)
+            .args(["--port", &self.port.to_string(), "--no-api-key"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| tessari_chat_core::Error::Engine(error.to_string()))?;
+        match timeout(START_TIMEOUT, self.wait_ready()).await {
+            Ok(Ok(())) => {
+                *self.child.lock().await = Some(child);
+                Ok(())
+            }
+            Ok(Err(error)) => {
+                let _ = child.kill().await;
+                Err(error)
+            }
+            Err(_) => {
+                let _ = child.kill().await;
+                Err(tessari_chat_core::Error::Engine(
+                    "strata server did not become ready in time".to_string(),
+                ))
+            }
+        }
     }
 
     async fn probe(&self) -> bool {
