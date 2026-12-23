@@ -119,7 +119,7 @@ fn is_model_file(path: &Path) -> bool {
     path.extension()
         .map(|ext| {
             let ext = ext.to_string_lossy().to_lowercase();
-            ext == "gguf" || ext == "safetensors"
+            ext == "gguf" || ext == "safetensors" || ext == "strata"
         })
         .unwrap_or(false)
 }
@@ -150,5 +150,6 @@ mod tests {
         assert!(!is_model_file(Path::new("readme.md")));
         assert!(is_model_file(Path::new("model.GGUF")));
         assert!(is_model_file(Path::new("weights.safetensors")));
+        assert!(is_model_file(Path::new("pack.strata")));
     }
 }

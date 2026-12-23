@@ -36,6 +36,8 @@ enum LoadRoute {
     LlamaCpp,
     /// Safetensors file or model directory → mlx_lm.server sidecar.
     Mlx,
+    /// `.strata` pack (or Strata-compatible GGUF) → Strata control CLI.
+    Strata,
 }
 
 /// Picks the engine family from the model path (W-X3 format routing).
@@ -45,6 +47,12 @@ fn route_load(path: &std::path::Path) -> Result<LoadRoute, String> {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
     {
         return Ok(LoadRoute::LlamaCpp);
+    }
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("strata"))
+    {
+        return Ok(LoadRoute::Strata);
     }
     if path.is_dir()
         || path
@@ -957,6 +965,26 @@ impl ChatStore for StorageStore {
                     slot.label = label.clone();
                     Ok(label)
                 }
+                LoadRoute::Strata => {
+                    let binary = tessari_chat_infrastructure::engines::resolve_strata()
+                        .ok_or_else(|| {
+                            "strata CLI not found (set TESSARI_CHAT_STRATA)".to_string()
+                        })?;
+                    let engine = tessari_chat_infrastructure::engines::StrataEngine::new(
+                        EngineId::new("strata"),
+                        binary,
+                        path.clone(),
+                        port,
+                        context_tokens,
+                    )
+                    .map_err(|error| error.to_string())?;
+                    engine.start().await.map_err(|error| error.to_string())?;
+                    let mut slot = active.write().await;
+                    slot.engine = Some(Arc::new(engine));
+                    slot.id = EngineId::new("strata");
+                    slot.label = label.clone();
+                    Ok(label)
+                }
             }
         })
         .await
@@ -1396,9 +1424,20 @@ mod load_routing_tests {
     }
 
     #[test]
+    fn routes_strata_packs_to_strata() {
+        assert_eq!(
+            route_load(std::path::Path::new("/models/pack.strata")).unwrap(),
+            LoadRoute::Strata
+        );
+        assert_eq!(
+            route_load(std::path::Path::new("/models/PACK.STRATA")).unwrap(),
+            LoadRoute::Strata
+        );
+    }
+
+    #[test]
     fn refuses_unknown_formats() {
         assert!(route_load(std::path::Path::new("/models/model.bin")).is_err());
-        assert!(route_load(std::path::Path::new("/models/model.strata")).is_err());
     }
 
     #[test]

@@ -7,6 +7,7 @@ mod mlx;
 mod openai;
 mod registry;
 mod sse;
+mod strata;
 
 pub use echo::EchoEngine;
 pub use install::{
@@ -17,3 +18,4 @@ pub use llamacpp::LlamaCppEngine;
 pub use mlx::{resolve_python, MlxEngine};
 pub use openai::OpenAiCompatibleEngine;
 pub use registry::EngineRegistry;
+pub use strata::{resolve_strata, StrataEngine};
