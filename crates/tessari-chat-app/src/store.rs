@@ -533,54 +533,128 @@ impl ChatStore for StorageStore {
                 }
             };
             let model = chat.title().to_string();
-            let request =
-                match ChatRequest::new(chat_id, engine_id, chat.messages().to_vec(), model)
-                    .map_err(|error| error.to_string())
-                {
-                    Ok(request) => request,
-                    Err(error) => {
-                        send(Err(error));
-                        return;
-                    }
-                };
+            // Agent loop: the model may call tools; each call is executed
+            // inside the chat's working directory and fed back as a system
+            // message, until a round produces no tool calls (bounded).
+            let working_dir = chat.working_dir().map(str::to_string);
             send(Ok(StreamEvent::Chat(chat)));
-            let mut text = String::new();
-            let mut stream = engine.stream_chat(request);
-            while let Some(event) = stream.next().await {
-                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                    // Stop pressed: dropping the engine stream cancels the
-                    // request; the partial text is persisted below.
-                    break;
-                }
-                match event {
-                    Ok(EngineEvent::Token { delta }) => {
-                        text.push_str(&delta);
-                        send(Ok(StreamEvent::Token(delta)));
-                    }
-                    Ok(EngineEvent::Usage {
-                        prompt_tokens,
-                        completion_tokens,
-                    }) => send(Ok(StreamEvent::Usage {
-                        prompt_tokens,
-                        completion_tokens,
-                    })),
-                    Ok(EngineEvent::Done) => break,
+            let mut final_text = String::new();
+            for _round in 0..6 {
+                let history = match chats.get_chat(chat_id).await {
+                    Ok(chat) => chat.messages().to_vec(),
                     Err(error) => {
                         send(Err(error.to_string()));
                         return;
                     }
+                };
+                let request =
+                    match ChatRequest::new(chat_id, engine_id.clone(), history, model.clone())
+                        .map(|request| {
+                            request.with_tools(tessari_chat_infrastructure::tools::tool_specs())
+                        })
+                        .map_err(|error| error.to_string())
+                    {
+                        Ok(request) => request,
+                        Err(error) => {
+                            send(Err(error));
+                            return;
+                        }
+                    };
+                let mut text = String::new();
+                let mut tool_calls: Vec<(String, String)> = Vec::new();
+                let mut stream = engine.stream_chat(request);
+                while let Some(event) = stream.next().await {
+                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        // Stop pressed: dropping the engine stream cancels the
+                        // request; the partial text is persisted below.
+                        break;
+                    }
+                    match event {
+                        Ok(EngineEvent::Token { delta }) => {
+                            text.push_str(&delta);
+                            send(Ok(StreamEvent::Token(delta)));
+                        }
+                        Ok(EngineEvent::ToolCall {
+                            name, arguments, ..
+                        }) => {
+                            send(Ok(StreamEvent::ToolCall { name: name.clone() }));
+                            tool_calls.push((name, arguments));
+                        }
+                        Ok(EngineEvent::Usage {
+                            prompt_tokens,
+                            completion_tokens,
+                        }) => send(Ok(StreamEvent::Usage {
+                            prompt_tokens,
+                            completion_tokens,
+                        })),
+                        Ok(EngineEvent::Done) => break,
+                        Err(error) => {
+                            send(Err(error.to_string()));
+                            return;
+                        }
+                    }
+                }
+                final_text.push_str(&text);
+                if tool_calls.is_empty() {
+                    if !text.trim().is_empty() {
+                        if let Err(error) = chats
+                            .append_message(chat_id, Role::Assistant, text, None)
+                            .await
+                            .map_err(|error| error.to_string())
+                        {
+                            send(Err(error));
+                            return;
+                        }
+                    }
+                    break;
+                }
+                // Execute the calls inside the working dir and feed results back.
+                for (name, arguments) in tool_calls {
+                    let result = {
+                        let name_for_call = name.clone();
+                        let arguments_for_call = arguments.clone();
+                        let working_dir = working_dir.clone();
+                        tokio::task::spawn_blocking(move || {
+                            tessari_chat_infrastructure::tools::execute_tool(
+                                &name_for_call,
+                                &arguments_for_call,
+                                working_dir.as_deref(),
+                            )
+                        })
+                        .await
+                    };
+                    let output = match result {
+                        Ok(Ok(output)) => output,
+                        Ok(Err(error)) => format!("error: {error}"),
+                        Err(error) => format!("error: {error}"),
+                    };
+                    if let Err(error) = chats
+                        .append_message(
+                            chat_id,
+                            Role::System,
+                            format!("[tool {name}] {output}"),
+                            None,
+                        )
+                        .await
+                        .map_err(|error| error.to_string())
+                    {
+                        send(Err(error));
+                        return;
+                    }
+                }
+                // Persist the round's assistant text so the history stays complete.
+                if !text.trim().is_empty() {
+                    if let Err(error) = chats
+                        .append_message(chat_id, Role::Assistant, text, None)
+                        .await
+                        .map_err(|error| error.to_string())
+                    {
+                        send(Err(error));
+                        return;
+                    }
                 }
             }
-            if !text.trim().is_empty() {
-                if let Err(error) = chats
-                    .append_message(chat_id, Role::Assistant, text, None)
-                    .await
-                    .map_err(|error| error.to_string())
-                {
-                    send(Err(error));
-                    return;
-                }
-            }
+            drop(final_text);
             match chats.get_chat(chat_id).await {
                 Ok(chat) => send(Ok(StreamEvent::Chat(chat))),
                 Err(error) => send(Err(error.to_string())),

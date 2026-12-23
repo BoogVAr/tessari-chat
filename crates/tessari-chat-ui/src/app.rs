@@ -294,6 +294,8 @@ pub struct StreamingReply {
     pub prompt_tokens: u64,
     /// Stream started at (for tok/s).
     pub started_millis: i64,
+    /// Tools the model called during this reply.
+    pub tools_used: Vec<String>,
 }
 
 impl StreamingReply {
@@ -425,6 +427,11 @@ pub enum Message {
         prompt_tokens: u64,
         /// Completion tokens.
         completion_tokens: u64,
+    },
+    /// The model called a tool during the reply.
+    ReplyTool {
+        /// Tool name.
+        name: String,
     },
     /// Assistant reply finished.
     ReplyFinished,
@@ -618,12 +625,20 @@ impl AppState {
                     tokens: 0,
                     prompt_tokens: 0,
                     started_millis: now_millis(),
+                    tools_used: Vec::new(),
                 });
             }
             Message::ReplyToken { delta } => {
                 if let Some(reply) = &mut self.streaming {
                     reply.text.push_str(&delta);
                     reply.tokens = reply.tokens.saturating_add(1);
+                }
+            }
+            Message::ReplyTool { name } => {
+                if let Some(reply) = &mut self.streaming {
+                    if !reply.tools_used.contains(&name) {
+                        reply.tools_used.push(name);
+                    }
                 }
             }
             Message::ReplyUsage {

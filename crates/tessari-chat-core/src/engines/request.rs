@@ -4,6 +4,17 @@ use tessari_chat_types::{ChatId, EngineId};
 
 use crate::chats::ChatMessage;
 
+/// A tool the model may call, in OpenAI tools schema shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolSpec {
+    /// Tool name.
+    pub name: String,
+    /// What the tool does (shown to the model).
+    pub description: String,
+    /// JSON-schema object string for the arguments.
+    pub parameters_json: String,
+}
+
 /// A streaming chat completion request.
 #[derive(Debug, Clone)]
 pub struct ChatRequest {
@@ -15,6 +26,8 @@ pub struct ChatRequest {
     pub messages: Vec<ChatMessage>,
     /// Model identifier within the engine (e.g. a GGUF filename or HF repo).
     pub model: String,
+    /// Tools offered to the model (empty = plain completion).
+    pub tools: Vec<ToolSpec>,
 }
 
 impl ChatRequest {
@@ -37,7 +50,14 @@ impl ChatRequest {
             engine,
             messages,
             model,
+            tools: Vec::new(),
         })
+    }
+
+    /// Attaches the tool list (builder style).
+    pub fn with_tools(mut self, tools: Vec<ToolSpec>) -> Self {
+        self.tools = tools;
+        self
     }
 }
 

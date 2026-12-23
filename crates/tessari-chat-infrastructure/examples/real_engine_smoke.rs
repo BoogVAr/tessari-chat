@@ -56,6 +56,9 @@ async fn main() {
             }) => {
                 eprintln!("\n[usage] completion_tokens={completion_tokens}");
             }
+            Ok(tessari_chat_core::engines::EngineEvent::ToolCall { name, .. }) => {
+                println!("\n[tool call: {name}]");
+            }
             Ok(tessari_chat_core::engines::EngineEvent::Done) => break,
             Err(error) => {
                 eprintln!("\n[error] {error}");

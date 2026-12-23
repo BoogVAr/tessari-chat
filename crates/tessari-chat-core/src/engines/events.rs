@@ -8,6 +8,15 @@ pub enum EngineEvent {
         /// Text delta.
         delta: String,
     },
+    /// The model asked for a tool to run (emitted when the call is complete).
+    ToolCall {
+        /// Engine-side call id (fed back with the result).
+        id: String,
+        /// Tool name.
+        name: String,
+        /// Arguments as a JSON object string.
+        arguments: String,
+    },
     /// Final usage statistics.
     Usage {
         /// Tokens in the prompt.

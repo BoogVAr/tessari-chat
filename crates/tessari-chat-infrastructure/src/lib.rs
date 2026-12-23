@@ -6,5 +6,6 @@ pub mod engines;
 pub mod hf;
 pub mod models_discovery;
 pub mod skills;
+pub mod tools;
 
 pub use error::{Error, Result};

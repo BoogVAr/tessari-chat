@@ -84,6 +84,21 @@ struct ApiRequest<'a> {
     model: &'a str,
     messages: Vec<ApiMessage<'a>>,
     stream: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<ApiTool<'a>>,
+}
+
+#[derive(Serialize)]
+struct ApiTool<'a> {
+    tool_type: &'a str,
+    function: ApiToolFunction<'a>,
+}
+
+#[derive(Serialize)]
+struct ApiToolFunction<'a> {
+    name: &'a str,
+    description: &'a str,
+    parameters: serde_json::Value,
 }
 
 #[derive(Serialize)]
@@ -106,6 +121,22 @@ struct ApiChoice {
 #[derive(serde::Deserialize)]
 struct ApiDelta {
     content: Option<String>,
+    #[serde(default)]
+    tool_calls: Vec<ApiToolCallFragment>,
+}
+
+#[derive(serde::Deserialize)]
+struct ApiToolCallFragment {
+    index: Option<u64>,
+    id: Option<String>,
+    #[serde(rename = "function")]
+    function: Option<ApiToolCallFunction>,
+}
+
+#[derive(serde::Deserialize)]
+struct ApiToolCallFunction {
+    name: Option<String>,
+    arguments: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -129,10 +160,24 @@ impl Engine for OpenAiCompatibleEngine {
                 content: message.content(),
             })
             .collect();
+        let tools: Vec<ApiTool<'_>> = request
+            .tools
+            .iter()
+            .map(|tool| ApiTool {
+                tool_type: "function",
+                function: ApiToolFunction {
+                    name: &tool.name,
+                    description: &tool.description,
+                    parameters: serde_json::from_str(&tool.parameters_json)
+                        .unwrap_or_else(|_| serde_json::json!({"type": "object"})),
+                },
+            })
+            .collect();
         let body = ApiRequest {
             model: &model,
             messages,
             stream: true,
+            tools,
         };
         let url = format!("{}/chat/completions", self.base_url);
         let mut builder = self.client.post(&url).json(&body);
@@ -153,6 +198,8 @@ impl Engine for OpenAiCompatibleEngine {
                 parser: SseParser,
                 pending: std::collections::VecDeque<CoreResult<EngineEvent>>,
                 done_reading: bool,
+                /// Tool-call fragments keyed by stream index, buffered until Done.
+                tool_calls: std::collections::BTreeMap<u64, BufferedToolCall>,
             },
             Failed,
         }
@@ -174,6 +221,7 @@ impl Engine for OpenAiCompatibleEngine {
                                                 parser: SseParser::new(),
                                                 pending: std::collections::VecDeque::new(),
                                                 done_reading: false,
+                                                tool_calls: std::collections::BTreeMap::new(),
                                             },
                                             None,
                                         ),
@@ -196,6 +244,7 @@ impl Engine for OpenAiCompatibleEngine {
                             mut parser,
                             mut pending,
                             mut done_reading,
+                            mut tool_calls,
                         } => {
                             while pending.is_empty() {
                                 if done_reading {
@@ -204,7 +253,12 @@ impl Engine for OpenAiCompatibleEngine {
                                 match bytes.next().await {
                                     Some(Ok(chunk)) => {
                                         for event in parser.feed(&chunk) {
-                                            push_event(&id, &mut pending, event.data.as_str());
+                                            push_event(
+                                                &id,
+                                                &mut pending,
+                                                &mut tool_calls,
+                                                event.data.as_str(),
+                                            );
                                         }
                                     }
                                     Some(Err(error)) => {
@@ -218,7 +272,29 @@ impl Engine for OpenAiCompatibleEngine {
                                     None => {
                                         done_reading = true;
                                         for event in parser.finish() {
-                                            push_event(&id, &mut pending, event.data.as_str());
+                                            push_event(
+                                                &id,
+                                                &mut pending,
+                                                &mut tool_calls,
+                                                event.data.as_str(),
+                                            );
+                                        }
+                                        // Buffered tool calls surface before Done.
+                                        let indexes =
+                                            tool_calls.keys().copied().collect::<Vec<_>>();
+                                        for index in indexes {
+                                            let call = tool_calls.remove(&index).unwrap_or((
+                                                None,
+                                                None,
+                                                String::new(),
+                                            ));
+                                            if let Some(name) = call.1 {
+                                                pending.push_back(Ok(EngineEvent::ToolCall {
+                                                    id: call.0.unwrap_or_default(),
+                                                    name,
+                                                    arguments: call.2,
+                                                }));
+                                            }
                                         }
                                         let saw_done = pending
                                             .iter()
@@ -238,6 +314,7 @@ impl Engine for OpenAiCompatibleEngine {
                                         parser,
                                         pending,
                                         done_reading,
+                                        tool_calls,
                                     },
                                     None,
                                 ),
@@ -255,9 +332,13 @@ impl Engine for OpenAiCompatibleEngine {
     }
 }
 
+/// Buffered fragments of one streamed tool call: (id, name, arguments).
+type BufferedToolCall = (Option<String>, Option<String>, String);
+
 fn push_event(
     _id: &EngineId,
     output: &mut std::collections::VecDeque<CoreResult<EngineEvent>>,
+    tool_calls: &mut std::collections::BTreeMap<u64, BufferedToolCall>,
     data: &str,
 ) {
     if data.trim() == "[DONE]" {
@@ -277,6 +358,23 @@ fn push_event(
                     if let Some(content) = delta.content {
                         if !content.is_empty() {
                             output.push_back(Ok(EngineEvent::Token { delta: content }));
+                        }
+                    }
+                    for fragment in delta.tool_calls {
+                        let index = fragment.index.unwrap_or(0);
+                        let entry = tool_calls
+                            .entry(index)
+                            .or_insert((None, None, String::new()));
+                        if let Some(id) = fragment.id {
+                            entry.0 = Some(id);
+                        }
+                        if let Some(function) = fragment.function {
+                            if let Some(name) = function.name {
+                                entry.1 = Some(name);
+                            }
+                            if let Some(arguments) = function.arguments {
+                                entry.2.push_str(&arguments);
+                            }
                         }
                     }
                 }

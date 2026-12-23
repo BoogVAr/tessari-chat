@@ -145,6 +145,11 @@ pub enum StreamEvent {
         /// Completion tokens.
         completion_tokens: u64,
     },
+    /// The model asked for a tool (it runs next, inside the working dir).
+    ToolCall {
+        /// Tool name.
+        name: String,
+    },
     /// Conversation state after persistence.
     Chat(Chat),
 }
@@ -654,6 +659,7 @@ impl RootView {
                             completion_tokens,
                         },
                         Ok(StreamEvent::Chat(chat)) => Message::ChatUpserted(chat),
+                        Ok(StreamEvent::ToolCall { name }) => Message::ReplyTool { name },
                         Err(error) => Message::Error(error),
                     };
                     let done = matches!(message, Message::ReplyFinished);
@@ -1077,6 +1083,22 @@ impl Render for RootView {
                                         ),
                                     )),
                             );
+                            if !reply.tools_used.is_empty() {
+                                column = column.child(
+                                    h_flex().gap(px(theme.space_2)).items_center().children(
+                                        reply.tools_used.iter().map(|tool| {
+                                            div()
+                                                .rounded(px(theme.radius_interactive))
+                                                .px_2p5()
+                                                .py_1()
+                                                .bg(t.surface_raised)
+                                                .text_color(t.text_secondary)
+                                                .text_xs()
+                                                .child(format!("\u{2692} {tool}"))
+                                        }),
+                                    ),
+                                );
+                            }
                             if !reply.text.is_empty() {
                                 column = column.child(
                                     div()
