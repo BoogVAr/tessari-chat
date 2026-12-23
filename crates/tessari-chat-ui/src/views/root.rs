@@ -2445,9 +2445,9 @@ impl Render for RootView {
         };
 
         let error_banner = self.state.last_error.as_ref().map(|error| {
-            // A raw engine error can be one huge JSON line; showing it whole
-            // stretches the window horizontally. Collapse all whitespace into
-            // a single-line preview and offer the full text on demand.
+            // A raw engine error can be one huge JSON line. The banner wraps
+            // at the container width (never stretches the window) and the
+            // full text unfolds downward in a bounded, scrollable box.
             let expanded = self.state.error_expanded;
             let preview: String = error
                 .chars()
@@ -2466,6 +2466,8 @@ impl Render for RootView {
             };
             let mut banner = v_flex()
                 .w_full()
+                .max_w_full()
+                .min_w(px(0.0))
                 .rounded(px(theme.radius_interactive))
                 .bg(t.error.opacity(0.15))
                 .px_3()
@@ -2474,13 +2476,15 @@ impl Render for RootView {
                 .child(
                     h_flex()
                         .w_full()
+                        .min_w(px(0.0))
                         .items_center()
                         .gap(px(theme.space_2))
                         .child(
                             div()
                                 .flex_1()
-                                .min_w_0()
+                                .min_w(px(0.0))
                                 .overflow_hidden()
+                                .whitespace_normal()
                                 .text_sm()
                                 .text_color(t.error)
                                 .child(if expanded { String::new() } else { preview }),
@@ -2505,7 +2509,11 @@ impl Render for RootView {
             if expanded {
                 banner = banner.child(
                     div()
+                        .id("error-full-text")
                         .w_full()
+                        .min_w(px(0.0))
+                        .max_h(px(240.0))
+                        .overflow_y_scroll()
                         .text_xs()
                         .text_color(t.error)
                         .whitespace_normal()
@@ -2661,6 +2669,7 @@ impl Render for RootView {
                     .child(
                         v_flex()
                             .flex_1()
+                            .min_w_0()
                             .h_full()
                             .relative()
                             .children(menu_dismiss)
