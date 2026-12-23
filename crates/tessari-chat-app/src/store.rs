@@ -29,6 +29,61 @@ pub fn llama_server_binary() -> Option<PathBuf> {
     candidate.exists().then_some(candidate)
 }
 
+/// Which engine family serves a model file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoadRoute {
+    /// GGUF single file → managed llama-server.
+    LlamaCpp,
+    /// Safetensors file or model directory → mlx_lm.server sidecar.
+    Mlx,
+}
+
+/// Picks the engine family from the model path (W-X3 format routing).
+fn route_load(path: &std::path::Path) -> Result<LoadRoute, String> {
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
+    {
+        return Ok(LoadRoute::LlamaCpp);
+    }
+    if path.is_dir()
+        || path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("safetensors"))
+    {
+        return Ok(LoadRoute::Mlx);
+    }
+    Err(format!(
+        "no engine available for model format: {}",
+        path.display()
+    ))
+}
+
+/// Highest-tag llama-server installed in our engines registry
+/// (`<engines_root>/llama.cpp/<tag>/bin/llama-server`), if any.
+fn registry_llama_server(engines_root: &std::path::Path) -> Option<PathBuf> {
+    let tags = std::fs::read_dir(engines_root.join("llama.cpp")).ok()?;
+    let mut best: Option<(u32, PathBuf)> = None;
+    for entry in tags.flatten() {
+        let bin = entry.path().join("bin").join("llama-server");
+        if !bin.is_file() {
+            continue;
+        }
+        let tag = entry.file_name().to_string_lossy().into_owned();
+        let number = tag
+            .strip_prefix('b')
+            .and_then(|rest| rest.parse::<u32>().ok());
+        let Some(number) = number else { continue };
+        if best
+            .as_ref()
+            .is_none_or(|(best_number, _)| number > *best_number)
+        {
+            best = Some((number, bin));
+        }
+    }
+    best.map(|(_, bin)| bin)
+}
+
 /// The active engine slot; `load_model` replaces it.
 pub struct ActiveEngine {
     /// Engine currently serving replies.
@@ -635,29 +690,9 @@ impl ChatStore for StorageStore {
         // The launch (child process + health wait) needs the tokio runtime;
         // the caller is the GPUI executor, so the work is bridged.
         let active = self.active.clone();
+        let engines_root = self.engines_root.clone();
         bridge(async move {
-            let binary = llama_server_binary().ok_or_else(|| {
-                "llama-server binary not found (set TESSARI_CHAT_LLAMA_SERVER)".to_string()
-            })?;
-            let mut placement = match preset {
-                LoadPreset::Balanced => tessari_chat_core::engines::MemoryPlacement::balanced(),
-                LoadPreset::FullPerformance => {
-                    tessari_chat_core::engines::MemoryPlacement::full_performance()
-                }
-                LoadPreset::LeaveRoom => {
-                    tessari_chat_core::engines::MemoryPlacement::leave_room_for_my_work()
-                }
-            };
-            placement.context_tokens = u32::try_from(context_tokens / 1024)
-                .map(|k| k.saturating_mul(1024))
-                .unwrap_or(u32::MAX);
-            // Explicit accelerator choices (W-X2) override the preset's
-            // defaults: GPU offload always, threads when set, mlock as an OR.
-            placement.gpu_layers = accelerators.gpu_layers;
-            if accelerators.threads > 0 {
-                placement.threads = accelerators.threads;
-            }
-            placement.keep_in_ram = placement.keep_in_ram || accelerators.mlock;
+            let route = route_load(std::path::Path::new(&path))?;
             let port: u16 = std::env::var("TESSARI_CHAT_PORT")
                 .ok()
                 .and_then(|value| value.parse().ok())
@@ -666,28 +701,93 @@ impl ChatStore for StorageStore {
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "model".to_string());
-            // The drafter rides the same launch; a missing file fails here
-            // rather than inside the server start.
-            let mut engine = tessari_chat_infrastructure::engines::LlamaCppEngine::new(
-                EngineId::new("embedded"),
-                binary,
-                &path,
-                port,
-            )
-            .map_err(|error| error.to_string())?
-            .with_placement(placement);
-            if let Some(drafter) = accelerators.drafter {
-                if !PathBuf::from(&drafter.model).exists() {
-                    return Err("draft model file does not exist".to_string());
+            match route {
+                LoadRoute::LlamaCpp => {
+                    // Our own engines-registry install wins over the dev
+                    // fallback bundle (W-X3).
+                    let binary = registry_llama_server(&engines_root)
+                        .or_else(llama_server_binary)
+                        .ok_or_else(|| {
+                            "llama-server binary not found (set TESSARI_CHAT_LLAMA_SERVER)"
+                                .to_string()
+                        })?;
+                    let mut placement = match preset {
+                        LoadPreset::Balanced => {
+                            tessari_chat_core::engines::MemoryPlacement::balanced()
+                        }
+                        LoadPreset::FullPerformance => {
+                            tessari_chat_core::engines::MemoryPlacement::full_performance()
+                        }
+                        LoadPreset::LeaveRoom => {
+                            tessari_chat_core::engines::MemoryPlacement::leave_room_for_my_work()
+                        }
+                    };
+                    placement.context_tokens = u32::try_from(context_tokens / 1024)
+                        .map(|k| k.saturating_mul(1024))
+                        .unwrap_or(u32::MAX);
+                    // Explicit accelerator choices (W-X2) override the preset's
+                    // defaults: GPU offload always, threads when set, mlock as an OR.
+                    placement.gpu_layers = accelerators.gpu_layers;
+                    if accelerators.threads > 0 {
+                        placement.threads = accelerators.threads;
+                    }
+                    placement.keep_in_ram = placement.keep_in_ram || accelerators.mlock;
+                    // The drafter rides the same launch; a missing file fails here
+                    // rather than inside the server start.
+                    let mut engine = tessari_chat_infrastructure::engines::LlamaCppEngine::new(
+                        EngineId::new("embedded"),
+                        binary,
+                        &path,
+                        port,
+                    )
+                    .map_err(|error| error.to_string())?
+                    .with_placement(placement);
+                    if let Some(drafter) = accelerators.drafter {
+                        if !PathBuf::from(&drafter.model).exists() {
+                            return Err("draft model file does not exist".to_string());
+                        }
+                        engine = engine.with_drafter(drafter);
+                    }
+                    engine.start().await.map_err(|error| error.to_string())?;
+                    let mut slot = active.write().await;
+                    slot.engine = Some(Arc::new(engine));
+                    slot.id = EngineId::new("embedded");
+                    slot.label = label.clone();
+                    Ok(label)
                 }
-                engine = engine.with_drafter(drafter);
+                LoadRoute::Mlx => {
+                    let python = tessari_chat_infrastructure::engines::resolve_python()
+                        .ok_or_else(|| {
+                            "python3 not found on PATH (set TESSARI_CHAT_PYTHON)".to_string()
+                        })?;
+                    // mlx_lm wants the model directory; a picked weights file
+                    // resolves to its parent.
+                    let model_arg = {
+                        let picked = PathBuf::from(&path);
+                        if picked.is_dir() {
+                            path.clone()
+                        } else {
+                            picked
+                                .parent()
+                                .map(|parent| parent.to_string_lossy().into_owned())
+                                .unwrap_or(path)
+                        }
+                    };
+                    let engine = tessari_chat_infrastructure::engines::MlxEngine::new(
+                        EngineId::new("mlx"),
+                        python,
+                        model_arg,
+                        port,
+                    )
+                    .map_err(|error| error.to_string())?;
+                    engine.start().await.map_err(|error| error.to_string())?;
+                    let mut slot = active.write().await;
+                    slot.engine = Some(Arc::new(engine));
+                    slot.id = EngineId::new("mlx");
+                    slot.label = label.clone();
+                    Ok(label)
+                }
             }
-            engine.start().await.map_err(|error| error.to_string())?;
-            let mut slot = active.write().await;
-            slot.engine = Some(Arc::new(engine));
-            slot.id = EngineId::new("embedded");
-            slot.label = label.clone();
-            Ok(label)
         })
         .await
     }
@@ -1035,5 +1135,51 @@ mod todo_tests {
         assert_eq!(tasks[1].content, "write summary");
         assert!(parse_todo_tasks("not json").is_empty());
         assert!(parse_todo_tasks(r#"{"tasks":"nope"}"#).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod load_routing_tests {
+    use super::{registry_llama_server, route_load, LoadRoute};
+
+    #[test]
+    fn routes_gguf_to_llamacpp() {
+        assert_eq!(
+            route_load(std::path::Path::new("/models/model.GGUF")).unwrap(),
+            LoadRoute::LlamaCpp
+        );
+    }
+
+    #[test]
+    fn routes_safetensors_and_dirs_to_mlx() {
+        assert_eq!(
+            route_load(std::path::Path::new("/models/weights.safetensors")).unwrap(),
+            LoadRoute::Mlx
+        );
+        // Directory detection asks the filesystem: use a real one.
+        let dir = std::env::temp_dir().join(format!("tessari-mlx-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(route_load(&dir).unwrap(), LoadRoute::Mlx);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_unknown_formats() {
+        assert!(route_load(std::path::Path::new("/models/model.bin")).is_err());
+        assert!(route_load(std::path::Path::new("/models/model.strata")).is_err());
+    }
+
+    #[test]
+    fn registry_picks_highest_tag() {
+        let root = std::env::temp_dir().join(format!("tessari-engines-{}", std::process::id()));
+        let bin_a = root.join("llama.cpp/b13494/bin");
+        let bin_b = root.join("llama.cpp/b13638/bin");
+        std::fs::create_dir_all(&bin_a).unwrap();
+        std::fs::create_dir_all(&bin_b).unwrap();
+        std::fs::write(bin_a.join("llama-server"), b"").unwrap();
+        std::fs::write(bin_b.join("llama-server"), b"").unwrap();
+        let picked = registry_llama_server(&root).unwrap();
+        assert!(picked.ends_with("b13638/bin/llama-server"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

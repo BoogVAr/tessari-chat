@@ -14,6 +14,6 @@ pub use install::{
     LlamaCppRelease, ReleaseAsset, ReleaseInfo,
 };
 pub use llamacpp::LlamaCppEngine;
-pub use mlx::MlxEngine;
+pub use mlx::{resolve_python, MlxEngine};
 pub use openai::OpenAiCompatibleEngine;
 pub use registry::EngineRegistry;

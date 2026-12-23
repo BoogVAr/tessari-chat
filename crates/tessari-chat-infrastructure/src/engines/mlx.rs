@@ -27,9 +27,31 @@ pub struct MlxEngine {
     inner: OpenAiCompatibleEngine,
 }
 
+/// Resolves a Python interpreter: `TESSARI_CHAT_PYTHON` first, then `python3`
+/// / `python` on `PATH`.
+pub fn resolve_python() -> Option<PathBuf> {
+    if let Ok(custom) = std::env::var("TESSARI_CHAT_PYTHON") {
+        let path = PathBuf::from(custom);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        for name in ["python3", "python"] {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
 impl MlxEngine {
-    /// Composes the engine around a Python interpreter, an MLX model repo
-    /// (e.g. `mlx-community/Qwen2.5-7B-Instruct-4bit`) and a loopback port.
+    /// Composes the engine around a Python interpreter and an MLX model —
+    /// a Hugging Face repo (e.g. `mlx-community/Qwen2.5-7B-Instruct-4bit`)
+    /// or a local directory with MLX weights — plus a loopback port.
     pub fn new(
         id: tessari_chat_types::EngineId,
         python: impl Into<PathBuf>,
@@ -122,6 +144,12 @@ impl tessari_chat_core::engines::Engine for MlxEngine {
         tessari_chat_core::Result<tessari_chat_core::engines::EngineEvent>,
     > {
         self.inner.stream_chat(request)
+    }
+
+    fn shutdown(&self) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.stop().await;
+        })
     }
 }
 
