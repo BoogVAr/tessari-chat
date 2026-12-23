@@ -17,7 +17,7 @@ use crate::app::{
 };
 
 use super::engines::engines_panel;
-use super::models::{active_model_panel, library_panel, LoadPreset, ModelListItem};
+use super::models::{active_model_panel, library_panel, Accelerators, LoadPreset, ModelListItem};
 use super::monitor::monitor_panel;
 use super::sidebar::sidebar;
 use super::stats::{format_count, format_elapsed, now_millis, top_bar_stats};
@@ -133,13 +133,15 @@ pub trait ChatStore: Send + Sync {
     /// Removes a discovered model file from disk.
     async fn delete_model(&self, path: String) -> std::result::Result<(), String>;
 
-    /// Starts a model on the embedded runtime with a memory placement preset.
+    /// Starts a model on the embedded runtime with a memory placement preset
+    /// and explicit accelerator choices (GPU offload / threads / mlock).
     /// Returns the engine label when the server is ready.
     async fn load_model(
         &self,
         path: String,
         preset: LoadPreset,
         context_tokens: u64,
+        accelerators: Accelerators,
     ) -> std::result::Result<String, String>;
 
     /// Stops the active engine and releases its resources.
@@ -219,6 +221,12 @@ pub struct RootView {
     pub(crate) preset: LoadPreset,
     /// Selected context window size in thousands of tokens (models view).
     pub(crate) context_k: u32,
+    /// GPU layer offload for the next load (W-X2).
+    pub(crate) gpu_layers: tessari_chat_core::engines::GpuLayers,
+    /// CPU threads for the next load; 0 = server default (W-X2).
+    pub(crate) threads: u32,
+    /// Pin the loaded model in RAM for the next load (W-X2).
+    pub(crate) mlock: bool,
     /// Custom context input; a valid value overrides the chips.
     pub(crate) context_custom: Entity<InputState>,
     /// Model row selected on the model page (drives the Load button).
@@ -255,6 +263,9 @@ impl RootView {
             rename_input,
             preset: LoadPreset::Balanced,
             context_k: 16,
+            gpu_layers: tessari_chat_core::engines::GpuLayers::All,
+            threads: 0,
+            mlock: false,
             context_custom,
             selected_model_path: None,
             catalog_search_input,

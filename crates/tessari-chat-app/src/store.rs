@@ -630,6 +630,7 @@ impl ChatStore for StorageStore {
         path: String,
         preset: LoadPreset,
         context_tokens: u64,
+        accelerators: tessari_chat_ui::views::Accelerators,
     ) -> std::result::Result<String, String> {
         // The launch (child process + health wait) needs the tokio runtime;
         // the caller is the GPUI executor, so the work is bridged.
@@ -650,6 +651,13 @@ impl ChatStore for StorageStore {
             placement.context_tokens = u32::try_from(context_tokens / 1024)
                 .map(|k| k.saturating_mul(1024))
                 .unwrap_or(u32::MAX);
+            // Explicit accelerator choices (W-X2) override the preset's
+            // defaults: GPU offload always, threads when set, mlock as an OR.
+            placement.gpu_layers = accelerators.gpu_layers;
+            if accelerators.threads > 0 {
+                placement.threads = accelerators.threads;
+            }
+            placement.keep_in_ram = placement.keep_in_ram || accelerators.mlock;
             let port: u16 = std::env::var("TESSARI_CHAT_PORT")
                 .ok()
                 .and_then(|value| value.parse().ok())

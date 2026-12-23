@@ -10,6 +10,7 @@ use gpui_component::input::Input;
 use gpui_component::{h_flex, v_flex};
 
 use crate::app::{DeleteSubject, Message};
+use tessari_chat_core::engines::GpuLayers;
 
 use super::RootView;
 
@@ -41,13 +42,50 @@ pub enum LoadPreset {
     LeaveRoom,
 }
 
+/// Explicit accelerator choices for the next load (W-X2): GPU offload,
+/// CPU threads and RAM pinning, on top of the placement preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Accelerators {
+    /// Layers on the GPU (`--n-gpu-layers`).
+    pub gpu_layers: tessari_chat_core::engines::GpuLayers,
+    /// CPU threads (`-t`); 0 leaves the server default.
+    pub threads: u32,
+    /// Pin the mapped model in RAM (`--mlock`).
+    pub mlock: bool,
+}
+
+impl Default for Accelerators {
+    fn default() -> Self {
+        Self {
+            gpu_layers: tessari_chat_core::engines::GpuLayers::All,
+            threads: 0,
+            mlock: false,
+        }
+    }
+}
+
+impl Accelerators {
+    /// Current choices from the view state.
+    pub(super) fn from_view(this: &RootView) -> Self {
+        Self {
+            gpu_layers: this.gpu_layers,
+            threads: this.threads,
+            mlock: this.mlock,
+        }
+    }
+}
+
 impl RootView {
     pub(super) fn load_model(&mut self, path: String, preset: LoadPreset, cx: &mut Context<Self>) {
         self.dispatch(Message::ModelLoadStarted(path.clone()), cx);
         let store = self.store.clone();
         let context_tokens = u64::from(effective_context_k(self, cx)) * 1024;
+        let accelerators = Accelerators::from_view(self);
         cx.spawn(async move |this, cx| {
-            let message = match store.load_model(path, preset, context_tokens).await {
+            let message = match store
+                .load_model(path, preset, context_tokens, accelerators)
+                .await
+            {
                 Ok(label) => Message::ModelLoadFinished(label),
                 Err(error) => Message::Error(error),
             };
@@ -314,7 +352,109 @@ pub(super) fn active_model_panel(
                     cx,
                 )),
         )
-        .child(context_row);
+        .child(context_row)
+        .child(
+            h_flex()
+                .gap(px(theme.space_2))
+                .items_center()
+                .child(div().text_xs().text_color(t.text_secondary).child("GPU"))
+                .child(accelerator_chip(
+                    this,
+                    "gpu-auto",
+                    "Auto",
+                    GpuLayers::All == this.gpu_layers,
+                    theme,
+                    cx,
+                    |this| this.gpu_layers = GpuLayers::All,
+                ))
+                .child(accelerator_chip(
+                    this,
+                    "gpu-cpu",
+                    "CPU",
+                    GpuLayers::None == this.gpu_layers,
+                    theme,
+                    cx,
+                    |this| this.gpu_layers = GpuLayers::None,
+                ))
+                .child(accelerator_chip(
+                    this,
+                    "gpu-20",
+                    "20",
+                    matches!(this.gpu_layers, GpuLayers::Count(20)),
+                    theme,
+                    cx,
+                    |this| this.gpu_layers = GpuLayers::Count(20),
+                ))
+                .child(accelerator_chip(
+                    this,
+                    "gpu-33",
+                    "33",
+                    matches!(this.gpu_layers, GpuLayers::Count(33)),
+                    theme,
+                    cx,
+                    |this| this.gpu_layers = GpuLayers::Count(33),
+                ))
+                .child(accelerator_chip(
+                    this,
+                    "gpu-50",
+                    "50",
+                    matches!(this.gpu_layers, GpuLayers::Count(50)),
+                    theme,
+                    cx,
+                    |this| this.gpu_layers = GpuLayers::Count(50),
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.text_secondary)
+                        .child("Threads"),
+                )
+                .child(accelerator_chip(
+                    this,
+                    "thr-auto",
+                    "Auto",
+                    this.threads == 0,
+                    theme,
+                    cx,
+                    |this| this.threads = 0,
+                ))
+                .child(accelerator_chip(
+                    this,
+                    "thr-4",
+                    "4",
+                    this.threads == 4,
+                    theme,
+                    cx,
+                    |this| this.threads = 4,
+                ))
+                .child(accelerator_chip(
+                    this,
+                    "thr-8",
+                    "8",
+                    this.threads == 8,
+                    theme,
+                    cx,
+                    |this| this.threads = 8,
+                ))
+                .child(accelerator_chip(
+                    this,
+                    "thr-16",
+                    "16",
+                    this.threads == 16,
+                    theme,
+                    cx,
+                    |this| this.threads = 16,
+                ))
+                .child(accelerator_chip(
+                    this,
+                    "mlock-chip",
+                    "Pin RAM",
+                    this.mlock,
+                    theme,
+                    cx,
+                    |this| this.mlock = !this.mlock,
+                )),
+        );
     if this.state.context_custom_mode {
         panel = panel.child(
             h_flex()
@@ -667,6 +807,39 @@ fn preset_button(
         .child(label)
         .on_click(cx.listener(move |this, _event, _window, cx| {
             this.preset = preset;
+            cx.notify();
+        }))
+}
+
+/// One accelerator chip (GPU layers / threads / mlock); `apply` mutates the
+/// view choice on click.
+fn accelerator_chip(
+    _this: &RootView,
+    id: &'static str,
+    label: &'static str,
+    selected: bool,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+    apply: impl Fn(&mut RootView) + 'static,
+) -> impl IntoElement {
+    let t = theme.colors;
+    div()
+        .id(id)
+        .role(Role::Button)
+        .rounded(px(theme.radius_interactive))
+        .px_2p5()
+        .py_1()
+        .cursor_pointer()
+        .text_xs()
+        .bg(if selected { t.accent } else { t.surface_raised })
+        .text_color(if selected {
+            t.text_on_accent
+        } else {
+            t.text_primary
+        })
+        .child(label)
+        .on_click(cx.listener(move |this, _event, _window, cx| {
+            apply(this);
             cx.notify();
         }))
 }

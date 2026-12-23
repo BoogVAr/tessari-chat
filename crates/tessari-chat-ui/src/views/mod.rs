@@ -11,6 +11,6 @@ mod skills_view;
 mod stats;
 mod widgets;
 
-pub use models::{LoadPreset, ModelListItem};
+pub use models::{Accelerators, LoadPreset, ModelListItem};
 pub use root::{ChatStore, DownloadEvent, RootView, StreamEvent};
 pub use widgets::{icon_lead, icon_trail};
