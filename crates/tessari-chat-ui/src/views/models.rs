@@ -10,7 +10,7 @@ use gpui_component::input::Input;
 use gpui_component::{h_flex, v_flex};
 
 use crate::app::{DeleteSubject, Message};
-use tessari_chat_core::engines::GpuLayers;
+use tessari_chat_core::engines::{CacheType, GpuLayers};
 
 use super::RootView;
 
@@ -44,7 +44,8 @@ pub enum LoadPreset {
 
 /// Explicit accelerator choices for the next load (W-X2): GPU offload,
 /// CPU threads and RAM pinning, on top of the placement preset. W-X1 adds
-/// the optional speculative-decoding drafter.
+/// the optional speculative-decoding drafter; W-X4 the KV-cache type and
+/// flash attention.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Accelerators {
     /// Layers on the GPU (`--n-gpu-layers`).
@@ -55,6 +56,10 @@ pub struct Accelerators {
     pub mlock: bool,
     /// Speculative-decoding draft model; None disables it.
     pub drafter: Option<tessari_chat_core::engines::DrafterSpec>,
+    /// KV-cache quantization for keys and values (`--cache-type-k/v`).
+    pub kv_cache: tessari_chat_core::engines::CacheType,
+    /// Flash attention (`--flash-attn`).
+    pub flash_attn: bool,
 }
 
 impl Default for Accelerators {
@@ -64,6 +69,8 @@ impl Default for Accelerators {
             threads: 0,
             mlock: false,
             drafter: None,
+            kv_cache: tessari_chat_core::engines::CacheType::F16,
+            flash_attn: false,
         }
     }
 }
@@ -81,6 +88,8 @@ impl Accelerators {
                     draft_tokens: this.draft_max_tokens,
                 }
             }),
+            kv_cache: this.kv_cache,
+            flash_attn: this.flash_attn,
         }
     }
 }
@@ -102,6 +111,8 @@ impl RootView {
                 this.mlock = settings.mlock;
                 this.draft_model_path = settings.draft_model_path;
                 this.draft_max_tokens = settings.draft_max_tokens;
+                this.kv_cache = settings.kv_cache;
+                this.flash_attn = settings.flash_attn;
                 cx.notify();
             });
         })
@@ -119,6 +130,8 @@ impl RootView {
             mlock: self.mlock,
             draft_model_path: self.draft_model_path.clone(),
             draft_max_tokens: self.draft_max_tokens,
+            kv_cache: self.kv_cache,
+            flash_attn: self.flash_attn,
         };
         let store = self.store.clone();
         let save_path = path.clone();
@@ -556,7 +569,48 @@ pub(super) fn active_model_panel(
     if this.state.draft_menu_open {
         draft_row = draft_row.child(draft_menu(this, theme, cx));
     }
-    panel = panel.child(draft_row);
+    panel = panel.child(draft_row).child(
+        h_flex()
+            .gap(px(theme.space_2))
+            .items_center()
+            .child(div().text_xs().text_color(t.text_secondary).child("KV"))
+            .child(accelerator_chip(
+                this,
+                "kv-f16",
+                "F16",
+                this.kv_cache == CacheType::F16,
+                theme,
+                cx,
+                |this| this.kv_cache = CacheType::F16,
+            ))
+            .child(accelerator_chip(
+                this,
+                "kv-q8",
+                "Q8",
+                this.kv_cache == CacheType::Q8_0,
+                theme,
+                cx,
+                |this| this.kv_cache = CacheType::Q8_0,
+            ))
+            .child(accelerator_chip(
+                this,
+                "kv-q4",
+                "Q4",
+                this.kv_cache == CacheType::Q4_0,
+                theme,
+                cx,
+                |this| this.kv_cache = CacheType::Q4_0,
+            ))
+            .child(accelerator_chip(
+                this,
+                "flash-chip",
+                "Flash",
+                this.flash_attn,
+                theme,
+                cx,
+                |this| this.flash_attn = !this.flash_attn,
+            )),
+    );
     if this.state.context_custom_mode {
         panel = panel.child(
             h_flex()

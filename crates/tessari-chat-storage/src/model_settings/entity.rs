@@ -22,6 +22,12 @@ pub(crate) struct ModelSettingsEntity {
     pub draft_model_path: Option<String>,
     /// Draft tokens per verification step.
     pub draft_max_tokens: u8,
+    /// KV-cache key quantization (`f16` | `q8_0` | `q4_0`); W-X4.
+    pub cache_k: String,
+    /// KV-cache value quantization (`f16` | `q8_0` | `q4_0`); W-X4.
+    pub cache_v: String,
+    /// Flash attention flag; W-X4.
+    pub flash_attn: bool,
     /// Last update time (unix millis).
     pub updated_at_millis: i64,
 }
@@ -37,6 +43,9 @@ impl Default for ModelSettingsEntity {
             mlock: false,
             draft_model_path: None,
             draft_max_tokens: 3,
+            cache_k: "f16".to_string(),
+            cache_v: "f16".to_string(),
+            flash_attn: false,
             updated_at_millis: 0,
         }
     }

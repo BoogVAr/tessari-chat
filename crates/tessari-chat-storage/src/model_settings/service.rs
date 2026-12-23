@@ -26,6 +26,12 @@ pub struct ModelSettingsRecord {
     pub draft_model_path: Option<String>,
     /// Draft tokens per verification step.
     pub draft_max_tokens: u8,
+    /// KV-cache key quantization (`f16` | `q8_0` | `q4_0`); W-X4.
+    pub cache_k: String,
+    /// KV-cache value quantization (`f16` | `q8_0` | `q4_0`); W-X4.
+    pub cache_v: String,
+    /// Flash attention flag; W-X4.
+    pub flash_attn: bool,
 }
 
 /// Model-settings domain operations.
@@ -59,6 +65,9 @@ impl ModelSettingsService {
             mlock: record.mlock,
             draft_model_path: record.draft_model_path.clone(),
             draft_max_tokens: record.draft_max_tokens,
+            cache_k: record.cache_k.clone(),
+            cache_v: record.cache_v.clone(),
+            flash_attn: record.flash_attn,
             updated_at_millis: now_millis(),
         };
         self.repository.save(&entity).await
@@ -93,6 +102,9 @@ impl ModelSettingsService {
             mlock: entity.mlock,
             draft_model_path: entity.draft_model_path,
             draft_max_tokens: entity.draft_max_tokens,
+            cache_k: entity.cache_k,
+            cache_v: entity.cache_v,
+            flash_attn: entity.flash_attn,
         }
     }
 }
@@ -124,6 +136,9 @@ mod tests {
             mlock: true,
             draft_model_path: Some("/models/draft.gguf".to_string()),
             draft_max_tokens: 8,
+            cache_k: "q8_0".to_string(),
+            cache_v: "q4_0".to_string(),
+            flash_attn: true,
         }
     }
 

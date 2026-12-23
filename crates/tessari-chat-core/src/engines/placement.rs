@@ -23,6 +23,30 @@ impl GpuLayers {
     }
 }
 
+/// KV-cache storage quantization (W-X4): less cache memory at a small
+/// quality cost; q8_0 is usually indistinguishable, q4_0 is aggressive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CacheType {
+    /// Full-precision half floats (llama.cpp default).
+    #[default]
+    F16,
+    /// 8-bit quantized cache.
+    Q8_0,
+    /// 4-bit quantized cache.
+    Q4_0,
+}
+
+impl CacheType {
+    /// llama.cpp `--cache-type-k` / `--cache-type-v` value.
+    pub fn as_flag_value(&self) -> &'static str {
+        match self {
+            CacheType::F16 => "f16",
+            CacheType::Q8_0 => "q8_0",
+            CacheType::Q4_0 => "q4_0",
+        }
+    }
+}
+
 /// What memory holds what, and how much.
 ///
 /// On Apple Silicon the GPU shares unified memory with RAM; the SSD tier is
@@ -41,6 +65,12 @@ pub struct MemoryPlacement {
     /// Allow untouched weights to stay on SSD and page in on demand (mmap, default).
     /// `false` = `--no-mmap`: load the whole model into RAM up front.
     pub allow_ssd_spill: bool,
+    /// KV-cache key quantization (`--cache-type-k`).
+    pub cache_type_k: CacheType,
+    /// KV-cache value quantization (`--cache-type-v`).
+    pub cache_type_v: CacheType,
+    /// Flash attention (`--flash-attn`): less cache memory and faster long contexts.
+    pub flash_attention: bool,
 }
 
 impl Default for MemoryPlacement {
@@ -51,6 +81,9 @@ impl Default for MemoryPlacement {
             threads: 8,
             keep_in_ram: false,
             allow_ssd_spill: true,
+            cache_type_k: CacheType::F16,
+            cache_type_v: CacheType::F16,
+            flash_attention: false,
         }
     }
 }
@@ -88,6 +121,13 @@ mod tests {
         assert_eq!(GpuLayers::All.as_flag_value(), "99");
         assert_eq!(GpuLayers::None.as_flag_value(), "0");
         assert_eq!(GpuLayers::Count(12).as_flag_value(), "12");
+    }
+
+    #[test]
+    fn cache_type_flags_map_to_llamacpp() {
+        assert_eq!(CacheType::F16.as_flag_value(), "f16");
+        assert_eq!(CacheType::Q8_0.as_flag_value(), "q8_0");
+        assert_eq!(CacheType::Q4_0.as_flag_value(), "q4_0");
     }
 
     #[test]

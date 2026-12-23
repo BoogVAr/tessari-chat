@@ -9,5 +9,5 @@ mod request;
 pub use capabilities::{DrafterSpec, EngineCapabilities, PerformanceMode};
 pub use engine::Engine;
 pub use events::EngineEvent;
-pub use placement::{GpuLayers, MemoryPlacement};
+pub use placement::{CacheType, GpuLayers, MemoryPlacement};
 pub use request::{ChatRequest, ToolSpec};

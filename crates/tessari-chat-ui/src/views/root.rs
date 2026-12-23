@@ -254,6 +254,10 @@ pub struct RootView {
     pub(crate) draft_model_path: Option<String>,
     /// How many tokens the drafter proposes per step (W-X1).
     pub(crate) draft_max_tokens: u8,
+    /// KV-cache quantization for keys and values (W-X4).
+    pub(crate) kv_cache: tessari_chat_core::engines::CacheType,
+    /// Flash attention for the next load (W-X4).
+    pub(crate) flash_attn: bool,
     /// Custom context input; a valid value overrides the chips.
     pub(crate) context_custom: Entity<InputState>,
     /// Remote-engine endpoint input (Engines page).
@@ -305,6 +309,8 @@ impl RootView {
             token_limit_open: false,
             draft_model_path: None,
             draft_max_tokens: 3,
+            kv_cache: tessari_chat_core::engines::CacheType::F16,
+            flash_attn: false,
             context_custom,
             remote_url_input,
             remote_model_input,

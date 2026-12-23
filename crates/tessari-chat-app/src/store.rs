@@ -339,7 +339,14 @@ fn record_from_settings(
         mlock: settings.mlock,
         draft_model_path: settings.draft_model_path.clone(),
         draft_max_tokens: settings.draft_max_tokens,
+        cache_k: cache_flag(settings.kv_cache).to_string(),
+        cache_v: cache_flag(settings.kv_cache).to_string(),
+        flash_attn: settings.flash_attn,
     }
+}
+
+fn cache_flag(cache_type: tessari_chat_core::engines::CacheType) -> &'static str {
+    cache_type.as_flag_value()
 }
 
 fn settings_from_record(
@@ -359,6 +366,12 @@ fn settings_from_record(
             tessari_chat_core::engines::GpuLayers::Count(count)
         }
     };
+    let cache = |value: &str| match value {
+        "q8_0" => Some(tessari_chat_core::engines::CacheType::Q8_0),
+        "q4_0" => Some(tessari_chat_core::engines::CacheType::Q4_0),
+        "f16" => Some(tessari_chat_core::engines::CacheType::F16),
+        _ => None,
+    };
     Some(tessari_chat_ui::ModelLoadSettings {
         preset,
         context_k: record.context_k,
@@ -367,6 +380,8 @@ fn settings_from_record(
         mlock: record.mlock,
         draft_model_path: record.draft_model_path,
         draft_max_tokens: record.draft_max_tokens,
+        kv_cache: cache(&record.cache_k)?,
+        flash_attn: record.flash_attn,
     })
 }
 
@@ -883,6 +898,10 @@ impl ChatStore for StorageStore {
                         placement.threads = accelerators.threads;
                     }
                     placement.keep_in_ram = placement.keep_in_ram || accelerators.mlock;
+                    // W-X4: KV-cache quantization and flash attention.
+                    placement.cache_type_k = accelerators.kv_cache;
+                    placement.cache_type_v = accelerators.kv_cache;
+                    placement.flash_attention = accelerators.flash_attn;
                     // The drafter rides the same launch; a missing file fails here
                     // rather than inside the server start.
                     let mut engine = tessari_chat_infrastructure::engines::LlamaCppEngine::new(

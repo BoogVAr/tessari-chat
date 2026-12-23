@@ -298,6 +298,10 @@ pub struct ModelLoadSettings {
     pub draft_model_path: Option<String>,
     /// Draft tokens per verification step.
     pub draft_max_tokens: u8,
+    /// KV-cache quantization for keys and values (W-X4).
+    pub kv_cache: tessari_chat_core::engines::CacheType,
+    /// Flash attention for the next load (W-X4).
+    pub flash_attn: bool,
 }
 
 /// One installed inference engine from the registry.

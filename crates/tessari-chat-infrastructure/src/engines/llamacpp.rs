@@ -95,6 +95,17 @@ impl LlamaCppEngine {
         if !self.placement.allow_ssd_spill {
             args.push("--no-mmap".to_string());
         }
+        if self.placement.cache_type_k != tessari_chat_core::engines::CacheType::F16 {
+            args.push("--cache-type-k".to_string());
+            args.push(self.placement.cache_type_k.as_flag_value().to_string());
+        }
+        if self.placement.cache_type_v != tessari_chat_core::engines::CacheType::F16 {
+            args.push("--cache-type-v".to_string());
+            args.push(self.placement.cache_type_v.as_flag_value().to_string());
+        }
+        if self.placement.flash_attention {
+            args.push("--flash-attn".to_string());
+        }
         if let Some(drafter) = &self.drafter {
             args.push("--spec-draft-model".to_string());
             args.push(drafter.model.clone());
@@ -201,6 +212,9 @@ mod tests {
             threads: 6,
             keep_in_ram: true,
             allow_ssd_spill: false,
+            cache_type_k: tessari_chat_core::engines::CacheType::Q8_0,
+            cache_type_v: tessari_chat_core::engines::CacheType::Q4_0,
+            flash_attention: true,
         };
         let args = engine.server_args();
         let flag = |name: &str| {
@@ -213,8 +227,11 @@ mod tests {
         assert_eq!(flag("--n-gpu-layers"), "20");
         assert_eq!(flag("-c"), "16384");
         assert_eq!(flag("-t"), "6");
+        assert_eq!(flag("--cache-type-k"), "q8_0");
+        assert_eq!(flag("--cache-type-v"), "q4_0");
         assert!(args.iter().any(|arg| arg == "--mlock"));
         assert!(args.iter().any(|arg| arg == "--no-mmap"));
+        assert!(args.iter().any(|arg| arg == "--flash-attn"));
         // No drafter attached: speculative flags stay absent.
         assert!(!args.iter().any(|arg| arg == "--spec-draft-model"));
     }
