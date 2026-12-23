@@ -46,6 +46,8 @@ pub struct ChatMessage {
     created_at: SystemTime,
     attachment_path: Option<String>,
     attachments: Vec<String>,
+    prompt_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
 }
 
 impl ChatMessage {
@@ -69,6 +71,8 @@ impl ChatMessage {
             created_at,
             attachment_path: None,
             attachments: Vec::new(),
+            prompt_tokens: None,
+            completion_tokens: None,
         })
     }
 
@@ -98,6 +102,24 @@ impl ChatMessage {
             return self.attachment_path.clone().into_iter().collect();
         }
         self.attachments.clone()
+    }
+
+    /// Records the token usage the engine reported for producing this
+    /// message; builder style.
+    pub fn with_usage(mut self, prompt_tokens: u64, completion_tokens: u64) -> Self {
+        self.prompt_tokens = Some(prompt_tokens);
+        self.completion_tokens = Some(completion_tokens);
+        self
+    }
+
+    /// Prompt tokens the engine reported for this message, when known.
+    pub fn prompt_tokens(&self) -> Option<u64> {
+        self.prompt_tokens
+    }
+
+    /// Completion tokens the engine reported for this message, when known.
+    pub fn completion_tokens(&self) -> Option<u64> {
+        self.completion_tokens
     }
 
     /// Message id.
@@ -140,6 +162,31 @@ mod tests {
             SystemTime::now(),
         );
         assert!(matches!(result, Err(crate::Error::Validation(_))));
+    }
+
+    #[test]
+    fn usage_round_trips_through_builder() {
+        let message = ChatMessage::new(
+            MessageId::new(),
+            ChatId::new(),
+            Role::Assistant,
+            "answer",
+            SystemTime::now(),
+        )
+        .unwrap()
+        .with_usage(120, 34);
+        assert_eq!(message.prompt_tokens(), Some(120));
+        assert_eq!(message.completion_tokens(), Some(34));
+        let fresh = ChatMessage::new(
+            MessageId::new(),
+            ChatId::new(),
+            Role::User,
+            "question",
+            SystemTime::now(),
+        )
+        .unwrap();
+        assert_eq!(fresh.prompt_tokens(), None);
+        assert_eq!(fresh.completion_tokens(), None);
     }
 
     #[test]

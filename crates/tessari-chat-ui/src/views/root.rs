@@ -1820,7 +1820,7 @@ impl Render for RootView {
                         .gap(px(theme.space_3))
                         .overflow_y_scroll()
                         .track_scroll(&self.messages_scroll)
-                        .children(chat.messages().iter().map(|message| {
+                        .children(chat.messages().iter().enumerate().map(|(index, message)| {
                             let is_user = message.role() == tessari_chat_core::chats::Role::User;
                             let message_id = message.id();
                             let collapsed = self.state.collapsed_messages.contains(&message_id);
@@ -2010,6 +2010,47 @@ impl Render for RootView {
                                     );
                                 }
                                 column = column.child(actions);
+                                if is_assistant {
+                                    if let (Some(prompt), Some(completion)) =
+                                        (message.prompt_tokens(), message.completion_tokens())
+                                    {
+                                        // Elapsed: from the nearest preceding user
+                                        // message to this one (generation time).
+                                        let elapsed_millis = chat.messages()[..index]
+                                            .iter()
+                                            .rev()
+                                            .find(|earlier| {
+                                                earlier.role()
+                                                    == tessari_chat_core::chats::Role::User
+                                            })
+                                            .and_then(|earlier| {
+                                                message
+                                                    .created_at()
+                                                    .duration_since(earlier.created_at())
+                                                    .ok()
+                                            })
+                                            .map(|duration| {
+                                                i64::try_from(duration.as_millis())
+                                                    .unwrap_or(i64::MAX)
+                                            });
+                                        let total = prompt.saturating_add(completion);
+                                        let stats = match elapsed_millis {
+                                            Some(elapsed) if elapsed > 0 => format!(
+                                                "{} · {:.1} tok/s · {}",
+                                                format_count(total),
+                                                completion as f64 / (elapsed as f64 / 1000.0),
+                                                format_elapsed(elapsed)
+                                            ),
+                                            _ => format!("{} tok", format_count(total)),
+                                        };
+                                        column = column.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(t.text_secondary)
+                                                .child(stats),
+                                        );
+                                    }
+                                }
                             }
                             column.into_any_element()
                         }))

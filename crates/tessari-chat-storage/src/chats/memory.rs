@@ -54,13 +54,14 @@ impl ChatRepository for MemoryChatRepository {
     }
 
     async fn append_message(&self, message: &MessageEntity) -> Result<()> {
-        self.state
-            .lock()
-            .expect("memory repository poisoned")
-            .messages
-            .entry(message.chat_id.clone())
-            .or_default()
-            .push(message.clone());
+        let mut state = self.state.lock().expect("memory repository poisoned");
+        let rows = state.messages.entry(message.chat_id.clone()).or_default();
+        // Upsert by id (same contract as the key-based TessariKV put): a
+        // rewritten row replaces its previous version, never duplicates.
+        match rows.iter_mut().find(|row| row.id == message.id) {
+            Some(slot) => *slot = message.clone(),
+            None => rows.push(message.clone()),
+        }
         Ok(())
     }
 
@@ -153,6 +154,8 @@ mod tests {
             content: "hi".to_string(),
             attachment_path: None,
             attachments: Vec::new(),
+            prompt_tokens: None,
+            completion_tokens: None,
             created_at_millis: 2,
         };
         repo.append_message(&message).await.unwrap();

@@ -1085,6 +1085,8 @@ impl ChatStore for StorageStore {
                     };
                 let mut text = String::new();
                 let mut tool_calls: Vec<(String, String)> = Vec::new();
+                let mut round_prompt_tokens: u64 = 0;
+                let mut round_completion_tokens: u64 = 0;
                 let mut stream = engine.stream_chat(request);
                 while let Some(event) = stream.next().await {
                     if cancel.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1109,10 +1111,15 @@ impl ChatStore for StorageStore {
                         Ok(EngineEvent::Usage {
                             prompt_tokens,
                             completion_tokens,
-                        }) => send(Ok(StreamEvent::Usage {
-                            prompt_tokens,
-                            completion_tokens,
-                        })),
+                        }) => {
+                            round_prompt_tokens = round_prompt_tokens.saturating_add(prompt_tokens);
+                            round_completion_tokens =
+                                round_completion_tokens.saturating_add(completion_tokens);
+                            send(Ok(StreamEvent::Usage {
+                                prompt_tokens,
+                                completion_tokens,
+                            }));
+                        }
                         Ok(EngineEvent::Done) => break,
                         Err(error) => {
                             send(Err(error.to_string()));
@@ -1123,13 +1130,30 @@ impl ChatStore for StorageStore {
                 final_text.push_str(&text);
                 if tool_calls.is_empty() {
                     if !text.trim().is_empty() {
-                        if let Err(error) = chats
+                        match chats
                             .append_message(chat_id, Role::Assistant, text, Vec::new())
                             .await
-                            .map_err(|error| error.to_string())
                         {
-                            send(Err(error));
-                            return;
+                            Ok(message) => {
+                                if round_completion_tokens > 0 {
+                                    if let Err(error) = chats
+                                        .set_message_usage(
+                                            chat_id,
+                                            message.id(),
+                                            round_prompt_tokens,
+                                            round_completion_tokens,
+                                        )
+                                        .await
+                                    {
+                                        send(Err(error.to_string()));
+                                        return;
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                send(Err(error.to_string()));
+                                return;
+                            }
                         }
                     }
                     break;
@@ -1262,13 +1286,30 @@ impl ChatStore for StorageStore {
                 }
                 // Persist the round's assistant text so the history stays complete.
                 if !text.trim().is_empty() {
-                    if let Err(error) = chats
+                    match chats
                         .append_message(chat_id, Role::Assistant, text, Vec::new())
                         .await
-                        .map_err(|error| error.to_string())
                     {
-                        send(Err(error));
-                        return;
+                        Ok(message) => {
+                            if round_completion_tokens > 0 {
+                                if let Err(error) = chats
+                                    .set_message_usage(
+                                        chat_id,
+                                        message.id(),
+                                        round_prompt_tokens,
+                                        round_completion_tokens,
+                                    )
+                                    .await
+                                {
+                                    send(Err(error.to_string()));
+                                    return;
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            send(Err(error.to_string()));
+                            return;
+                        }
                     }
                 }
             }

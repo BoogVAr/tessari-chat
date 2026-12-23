@@ -11,6 +11,9 @@ pub enum Error {
     /// The requested project does not exist.
     #[error("project not found")]
     ProjectNotFound,
+    /// The requested message does not exist.
+    #[error("message not found")]
+    MessageNotFound,
     /// A stored value could not be decoded.
     #[error("decode failed: {0}")]
     Decode(String),

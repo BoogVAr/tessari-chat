@@ -271,6 +271,8 @@ mod tests {
             content: String::new(),
             attachment_path: None,
             attachments: Vec::new(),
+            prompt_tokens: None,
+            completion_tokens: None,
             created_at_millis: millis,
         }
     }

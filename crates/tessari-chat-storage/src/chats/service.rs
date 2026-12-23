@@ -60,6 +60,8 @@ impl ChatService {
             content,
             attachment_path: attachments.first().cloned(),
             attachments,
+            prompt_tokens: None,
+            completion_tokens: None,
             created_at_millis: now_millis()?,
         };
         let message = Self::entity_to_message(&entity)?;
@@ -128,6 +130,28 @@ impl ChatService {
     /// Lists messages of a conversation in order.
     pub async fn messages(&self, chat_id: ChatId) -> Result<Vec<ChatMessage>> {
         self.messages_for(&chat_id.to_string()).await
+    }
+
+    /// Records the engine-reported token usage on an existing message
+    /// (same key rewritten — the row stays at its original position).
+    pub async fn set_message_usage(
+        &self,
+        chat_id: ChatId,
+        message_id: MessageId,
+        prompt_tokens: u64,
+        completion_tokens: u64,
+    ) -> Result<ChatMessage> {
+        let id = message_id.to_string();
+        let mut rows = self.repository.list_messages(&chat_id.to_string()).await?;
+        let position = rows
+            .iter()
+            .position(|row| row.id == id)
+            .ok_or(crate::Error::MessageNotFound)?;
+        let mut entity = rows.swap_remove(position);
+        entity.prompt_tokens = Some(prompt_tokens);
+        entity.completion_tokens = Some(completion_tokens);
+        self.repository.append_message(&entity).await?;
+        Self::entity_to_message(&entity)
     }
 
     /// Sets the chat's working directory (file/tools work happens there).
@@ -258,6 +282,10 @@ impl ChatService {
             millis_to_system(entity.created_at_millis)?,
         )
         .map(|message| {
+            let message = match (entity.prompt_tokens, entity.completion_tokens) {
+                (Some(prompt), Some(completion)) => message.with_usage(prompt, completion),
+                _ => message,
+            };
             if entity.attachments.is_empty() {
                 match &entity.attachment_path {
                     Some(path) => message.with_attachment(path.clone()),
@@ -453,6 +481,35 @@ mod tests {
             loaded.messages()[0].attachment_path(),
             Some("/tmp/work/pic.png")
         );
+    }
+
+    #[tokio::test]
+    async fn message_usage_persists_and_survives_reload() {
+        let service = service();
+        let chat = service.create_chat(None, None).await.unwrap();
+        let message = service
+            .append_message(chat.id(), Role::Assistant, "answer", Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(message.prompt_tokens(), None);
+
+        let updated = service
+            .set_message_usage(chat.id(), message.id(), 512, 128)
+            .await
+            .unwrap();
+        assert_eq!(updated.prompt_tokens(), Some(512));
+        assert_eq!(updated.completion_tokens(), Some(128));
+
+        let loaded = service.messages(chat.id()).await.unwrap();
+        assert_eq!(loaded[0].prompt_tokens(), Some(512));
+        assert_eq!(loaded[0].completion_tokens(), Some(128));
+
+        assert!(matches!(
+            service
+                .set_message_usage(chat.id(), MessageId::new(), 1, 1)
+                .await,
+            Err(crate::Error::MessageNotFound)
+        ));
     }
 
     #[tokio::test]

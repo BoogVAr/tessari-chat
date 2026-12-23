@@ -52,6 +52,12 @@ pub(crate) struct MessageEntity {
     /// Every attached file/image path (empty when none).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
+    /// Prompt tokens the engine reported for this message, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u64>,
+    /// Completion tokens the engine reported for this message, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_tokens: Option<u64>,
     /// Creation time (unix millis).
     pub created_at_millis: i64,
 }
