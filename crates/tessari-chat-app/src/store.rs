@@ -1024,6 +1024,7 @@ impl ChatStore for StorageStore {
         content: String,
         attachments: Vec<String>,
         mode: tessari_chat_ui::ComposerMode,
+        effort: tessari_chat_ui::ComposerEffort,
     ) -> futures::stream::BoxStream<'static, std::result::Result<StreamEvent, String>> {
         let chats = self.services.chats.clone();
         let skills_service = self.services.skills.clone();
@@ -1102,6 +1103,23 @@ impl ChatStore for StorageStore {
                     match ChatRequest::new(chat_id, engine_id.clone(), history, model.clone())
                         .map(|request| {
                             request.with_tools(tessari_chat_infrastructure::tools::tool_specs())
+                        })
+                        .map(|request| {
+                            // Composer effort → reasoning parameter. Off keeps
+                            // the server default (no field sent).
+                            let effort = match effort {
+                                tessari_chat_ui::ComposerEffort::Off => None,
+                                tessari_chat_ui::ComposerEffort::Low => {
+                                    Some(tessari_chat_core::engines::ReasoningEffort::Low)
+                                }
+                                tessari_chat_ui::ComposerEffort::High => {
+                                    Some(tessari_chat_core::engines::ReasoningEffort::High)
+                                }
+                                tessari_chat_ui::ComposerEffort::XHigh => {
+                                    Some(tessari_chat_core::engines::ReasoningEffort::XHigh)
+                                }
+                            };
+                            request.with_effort(effort)
                         })
                         .map_err(|error| error.to_string())
                     {

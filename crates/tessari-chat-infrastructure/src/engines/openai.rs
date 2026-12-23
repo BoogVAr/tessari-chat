@@ -86,6 +86,8 @@ struct ApiRequest<'a> {
     stream: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<ApiTool<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -183,6 +185,7 @@ impl Engine for OpenAiCompatibleEngine {
             messages,
             stream: true,
             tools,
+            reasoning_effort: request.effort.map(|effort| effort.as_str()),
         };
         let url = format!("{}/chat/completions", self.base_url);
         let mut builder = self.client.post(&url).json(&body);
@@ -425,6 +428,30 @@ mod tests {
         assert_eq!(json["type"], "function");
         assert_eq!(json["function"]["name"], "list_files");
         assert!(json.get("tool_type").is_none());
+    }
+
+    #[test]
+    fn reasoning_effort_serializes_only_when_set() {
+        let message = ApiMessage {
+            role: "user",
+            content: "hi",
+        };
+        let none = ApiRequest {
+            model: "m",
+            messages: vec![message],
+            stream: true,
+            tools: Vec::new(),
+            reasoning_effort: None,
+        };
+        let json = serde_json::to_value(&none).expect("request serializes");
+        assert!(json.get("reasoning_effort").is_none());
+
+        let some = ApiRequest {
+            reasoning_effort: Some("xhigh"),
+            ..none
+        };
+        let json = serde_json::to_value(&some).expect("request serializes");
+        assert_eq!(json["reasoning_effort"], "xhigh");
     }
 
     #[test]

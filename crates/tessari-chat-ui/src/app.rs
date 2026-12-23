@@ -190,9 +190,8 @@ pub struct AppState {
     pub show_downloads: bool,
 }
 
-/// Composer effort selector (strata-style reasoning effort). Not wired to
-/// engine parameters yet — the value is kept in state for the upcoming
-/// engine settings wave.
+/// Composer effort selector (strata-style reasoning effort). Wired into the
+/// chat request as the `reasoning_effort` field (Off = server default).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ComposerEffort {
     /// Reasoning disabled.

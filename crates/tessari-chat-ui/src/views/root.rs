@@ -179,6 +179,7 @@ pub trait ChatStore: Send + Sync {
         content: String,
         attachments: Vec<String>,
         mode: crate::app::ComposerMode,
+        effort: crate::app::ComposerEffort,
     ) -> futures::stream::BoxStream<'static, std::result::Result<StreamEvent, String>>;
 }
 
@@ -956,6 +957,7 @@ impl RootView {
             .or_else(|| self.state.chats.first().map(|chat| chat.id()));
         let store = self.store.clone();
         let mode = self.state.mode;
+        let effort = self.state.effort;
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.dispatch(Message::DraftChanged(String::new()), cx);
@@ -982,7 +984,7 @@ impl RootView {
                 let _ = this.update(&mut *cx, |this, cx| {
                     this.dispatch(Message::ReplyStarted, cx)
                 });
-                let mut stream = store.stream_reply(chat_id, draft, attachments, mode);
+                let mut stream = store.stream_reply(chat_id, draft, attachments, mode, effort);
                 use futures::StreamExt;
                 while let Some(event) = stream.next().await {
                     let message = match event {
