@@ -104,10 +104,37 @@ struct ApiToolFunction<'a> {
     parameters: serde_json::Value,
 }
 
+/// Folds every system message into ONE leading block (see the caller for
+/// why: templates raise_exception on mid-conversation system messages).
+fn fold_system_messages(messages: &[tessari_chat_core::chats::ChatMessage]) -> Vec<ApiMessage<'_>> {
+    let mut system_parts: Vec<&str> = Vec::new();
+    let mut api_messages: Vec<ApiMessage<'_>> = Vec::new();
+    for message in messages {
+        if message.role() == tessari_chat_core::chats::Role::System {
+            system_parts.push(message.content());
+            continue;
+        }
+        api_messages.push(ApiMessage {
+            role: message.role().as_str(),
+            content: std::borrow::Cow::Borrowed(message.content()),
+        });
+    }
+    if !system_parts.is_empty() {
+        api_messages.insert(
+            0,
+            ApiMessage {
+                role: "system",
+                content: std::borrow::Cow::Owned(system_parts.join("\n\n")),
+            },
+        );
+    }
+    api_messages
+}
+
 #[derive(Serialize)]
 struct ApiMessage<'a> {
     role: &'a str,
-    content: &'a str,
+    content: std::borrow::Cow<'a, str>,
 }
 
 #[derive(serde::Deserialize)]
@@ -159,14 +186,7 @@ impl Engine for OpenAiCompatibleEngine {
         } else {
             request.model.clone()
         };
-        let messages = request
-            .messages
-            .iter()
-            .map(|message| ApiMessage {
-                role: message.role().as_str(),
-                content: message.content(),
-            })
-            .collect();
+        let api_messages = fold_system_messages(&request.messages);
         let tools: Vec<ApiTool<'_>> = request
             .tools
             .iter()
@@ -182,7 +202,7 @@ impl Engine for OpenAiCompatibleEngine {
             .collect();
         let body = ApiRequest {
             model: &model,
-            messages,
+            messages: api_messages,
             stream: true,
             tools,
             reasoning_effort: request.effort.map(|effort| effort.as_str()),
@@ -412,6 +432,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn system_messages_fold_into_one_leading_block() {
+        use tessari_chat_core::chats::{ChatMessage, Role};
+        use tessari_chat_types::ChatId;
+        let chat = ChatId::new();
+        let make = |role, text: &str| {
+            ChatMessage::new(
+                tessari_chat_types::MessageId::new(),
+                chat,
+                role,
+                text.to_string(),
+                std::time::SystemTime::now(),
+            )
+            .expect("message")
+        };
+        let messages = vec![
+            make(Role::User, "hello"),
+            make(Role::Assistant, "hi"),
+            make(Role::System, "[tool list_files] ok"),
+            make(Role::User, "next"),
+            make(Role::System, "skills note"),
+        ];
+        let folded = fold_system_messages(&messages);
+        assert_eq!(folded.len(), 4);
+        assert_eq!(folded[0].role, "system");
+        assert!(folded[0]
+            .content
+            .contains("[tool list_files] ok\n\nskills note"));
+        assert_eq!(folded[1].role, "user");
+        assert_eq!(folded[2].role, "assistant");
+        assert_eq!(folded[3].role, "user");
+    }
+
+    #[test]
+    fn no_system_messages_means_no_leading_block() {
+        use tessari_chat_core::chats::{ChatMessage, Role};
+        use tessari_chat_types::ChatId;
+        let chat = ChatId::new();
+        let make = |role, text: &str| {
+            ChatMessage::new(
+                tessari_chat_types::MessageId::new(),
+                chat,
+                role,
+                text.to_string(),
+                std::time::SystemTime::now(),
+            )
+            .expect("message")
+        };
+        let messages = vec![make(Role::User, "a"), make(Role::Assistant, "b")];
+        let folded = fold_system_messages(&messages);
+        assert_eq!(folded.len(), 2);
+        assert!(folded.iter().all(|message| message.role != "system"));
+    }
+
+    #[test]
     fn tool_serializes_with_openai_type_key() {
         // Regression: the wire format requires "type":"function"; with the
         // default serde field naming the request carried "tool_type" and
@@ -434,7 +508,7 @@ mod tests {
     fn reasoning_effort_serializes_only_when_set() {
         let message = ApiMessage {
             role: "user",
-            content: "hi",
+            content: std::borrow::Cow::Borrowed("hi"),
         };
         let none = ApiRequest {
             model: "m",
