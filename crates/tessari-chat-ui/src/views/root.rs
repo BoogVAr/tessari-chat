@@ -260,6 +260,9 @@ pub struct RootView {
     pub(crate) kv_cache: tessari_chat_core::engines::CacheType,
     /// Flash attention for the next load (W-X4).
     pub(crate) flash_attn: bool,
+    /// Untouched model pages may stay on the SSD (memory-map); false keeps
+    /// the whole model resident in RAM (W-X4 tiering).
+    pub(crate) ssd_spill: bool,
     /// Custom context input; a valid value overrides the chips.
     pub(crate) context_custom: Entity<InputState>,
     /// Remote-engine endpoint input (Engines page).
@@ -313,6 +316,7 @@ impl RootView {
             draft_max_tokens: 3,
             kv_cache: tessari_chat_core::engines::CacheType::F16,
             flash_attn: false,
+            ssd_spill: true,
             context_custom,
             remote_url_input,
             remote_model_input,

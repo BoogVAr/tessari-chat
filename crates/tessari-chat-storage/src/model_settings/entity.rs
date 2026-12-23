@@ -28,6 +28,9 @@ pub(crate) struct ModelSettingsEntity {
     pub cache_v: String,
     /// Flash attention flag; W-X4.
     pub flash_attn: bool,
+    /// Let untouched model pages stay on the SSD (memory-map); false keeps
+    /// the whole model resident in RAM (`--no-mmap`); W-X4 tiering.
+    pub ssd_spill: bool,
     /// Last update time (unix millis).
     pub updated_at_millis: i64,
 }
@@ -46,6 +49,7 @@ impl Default for ModelSettingsEntity {
             cache_k: "f16".to_string(),
             cache_v: "f16".to_string(),
             flash_attn: false,
+            ssd_spill: true,
             updated_at_millis: 0,
         }
     }

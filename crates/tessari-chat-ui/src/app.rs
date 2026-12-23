@@ -301,6 +301,9 @@ pub struct ModelLoadSettings {
     pub kv_cache: tessari_chat_core::engines::CacheType,
     /// Flash attention for the next load (W-X4).
     pub flash_attn: bool,
+    /// Untouched model pages may stay on the SSD (memory-map); false keeps
+    /// the whole model resident in RAM (W-X4 tiering).
+    pub ssd_spill: bool,
 }
 
 /// One installed inference engine from the registry.

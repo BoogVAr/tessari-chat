@@ -350,6 +350,7 @@ fn record_from_settings(
         cache_k: cache_flag(settings.kv_cache).to_string(),
         cache_v: cache_flag(settings.kv_cache).to_string(),
         flash_attn: settings.flash_attn,
+        ssd_spill: settings.ssd_spill,
     }
 }
 
@@ -390,6 +391,7 @@ fn settings_from_record(
         draft_max_tokens: record.draft_max_tokens,
         kv_cache: cache(&record.cache_k)?,
         flash_attn: record.flash_attn,
+        ssd_spill: record.ssd_spill,
     })
 }
 
@@ -910,6 +912,9 @@ impl ChatStore for StorageStore {
                     placement.cache_type_k = accelerators.kv_cache;
                     placement.cache_type_v = accelerators.kv_cache;
                     placement.flash_attention = accelerators.flash_attn;
+                    // W-X4 tiering: Full RAM defeats the memory-map so the
+                    // whole model stays resident (no SSD paging).
+                    placement.allow_ssd_spill = accelerators.ssd_spill;
                     // The drafter rides the same launch; a missing file fails here
                     // rather than inside the server start.
                     let mut engine = tessari_chat_infrastructure::engines::LlamaCppEngine::new(

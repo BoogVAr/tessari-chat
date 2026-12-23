@@ -60,6 +60,9 @@ pub struct Accelerators {
     pub kv_cache: tessari_chat_core::engines::CacheType,
     /// Flash attention (`--flash-attn`).
     pub flash_attn: bool,
+    /// Untouched model pages may stay on the SSD (memory-map); false keeps
+    /// the whole model resident in RAM (`--no-mmap`); W-X4 tiering.
+    pub ssd_spill: bool,
 }
 
 impl Default for Accelerators {
@@ -71,6 +74,7 @@ impl Default for Accelerators {
             drafter: None,
             kv_cache: tessari_chat_core::engines::CacheType::F16,
             flash_attn: false,
+            ssd_spill: true,
         }
     }
 }
@@ -90,6 +94,7 @@ impl Accelerators {
             }),
             kv_cache: this.kv_cache,
             flash_attn: this.flash_attn,
+            ssd_spill: this.ssd_spill,
         }
     }
 }
@@ -113,6 +118,7 @@ impl RootView {
                 this.draft_max_tokens = settings.draft_max_tokens;
                 this.kv_cache = settings.kv_cache;
                 this.flash_attn = settings.flash_attn;
+                this.ssd_spill = settings.ssd_spill;
                 cx.notify();
             });
         })
@@ -132,6 +138,7 @@ impl RootView {
             draft_max_tokens: self.draft_max_tokens,
             kv_cache: self.kv_cache,
             flash_attn: self.flash_attn,
+            ssd_spill: self.ssd_spill,
         };
         let store = self.store.clone();
         let save_path = path.clone();
@@ -609,6 +616,15 @@ pub(super) fn active_model_panel(
                 theme,
                 cx,
                 |this| this.flash_attn = !this.flash_attn,
+            ))
+            .child(accelerator_chip(
+                this,
+                "full-ram-chip",
+                "Full RAM",
+                !this.ssd_spill,
+                theme,
+                cx,
+                |this| this.ssd_spill = !this.ssd_spill,
             )),
     );
     if this.state.context_custom_mode {

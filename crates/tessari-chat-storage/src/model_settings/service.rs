@@ -32,6 +32,9 @@ pub struct ModelSettingsRecord {
     pub cache_v: String,
     /// Flash attention flag; W-X4.
     pub flash_attn: bool,
+    /// Untouched model pages may stay on the SSD (memory-map); false keeps
+    /// the whole model resident in RAM; W-X4 tiering.
+    pub ssd_spill: bool,
 }
 
 /// Model-settings domain operations.
@@ -68,6 +71,7 @@ impl ModelSettingsService {
             cache_k: record.cache_k.clone(),
             cache_v: record.cache_v.clone(),
             flash_attn: record.flash_attn,
+            ssd_spill: record.ssd_spill,
             updated_at_millis: now_millis(),
         };
         self.repository.save(&entity).await
@@ -105,6 +109,7 @@ impl ModelSettingsService {
             cache_k: entity.cache_k,
             cache_v: entity.cache_v,
             flash_attn: entity.flash_attn,
+            ssd_spill: entity.ssd_spill,
         }
     }
 }
@@ -139,6 +144,7 @@ mod tests {
             cache_k: "q8_0".to_string(),
             cache_v: "q4_0".to_string(),
             flash_attn: true,
+            ssd_spill: false,
         }
     }
 
