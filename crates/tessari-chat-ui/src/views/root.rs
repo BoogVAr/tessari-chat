@@ -227,6 +227,10 @@ pub struct RootView {
     pub(crate) threads: u32,
     /// Pin the loaded model in RAM for the next load (W-X2).
     pub(crate) mlock: bool,
+    /// Draft model path for speculative decoding; None = off (W-X1).
+    pub(crate) draft_model_path: Option<String>,
+    /// How many tokens the drafter proposes per step (W-X1).
+    pub(crate) draft_max_tokens: u8,
     /// Custom context input; a valid value overrides the chips.
     pub(crate) context_custom: Entity<InputState>,
     /// Model row selected on the model page (drives the Load button).
@@ -266,6 +270,8 @@ impl RootView {
             gpu_layers: tessari_chat_core::engines::GpuLayers::All,
             threads: 0,
             mlock: false,
+            draft_model_path: None,
+            draft_max_tokens: 3,
             context_custom,
             selected_model_path: None,
             catalog_search_input,

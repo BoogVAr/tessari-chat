@@ -666,7 +666,9 @@ impl ChatStore for StorageStore {
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "model".to_string());
-            let engine = tessari_chat_infrastructure::engines::LlamaCppEngine::new(
+            // The drafter rides the same launch; a missing file fails here
+            // rather than inside the server start.
+            let mut engine = tessari_chat_infrastructure::engines::LlamaCppEngine::new(
                 EngineId::new("embedded"),
                 binary,
                 &path,
@@ -674,6 +676,12 @@ impl ChatStore for StorageStore {
             )
             .map_err(|error| error.to_string())?
             .with_placement(placement);
+            if let Some(drafter) = accelerators.drafter {
+                if !PathBuf::from(&drafter.model).exists() {
+                    return Err("draft model file does not exist".to_string());
+                }
+                engine = engine.with_drafter(drafter);
+            }
             engine.start().await.map_err(|error| error.to_string())?;
             let mut slot = active.write().await;
             slot.engine = Some(Arc::new(engine));

@@ -10,7 +10,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 
-use tessari_chat_core::engines::MemoryPlacement;
+use tessari_chat_core::engines::{DrafterSpec, MemoryPlacement};
 
 use super::OpenAiCompatibleEngine;
 
@@ -24,6 +24,7 @@ pub struct LlamaCppEngine {
     model_path: PathBuf,
     port: u16,
     placement: MemoryPlacement,
+    drafter: Option<DrafterSpec>,
     inner: OpenAiCompatibleEngine,
 }
 
@@ -54,6 +55,7 @@ impl LlamaCppEngine {
             model_path,
             port,
             placement: MemoryPlacement::default(),
+            drafter: None,
             inner,
         })
     }
@@ -61,6 +63,12 @@ impl LlamaCppEngine {
     /// Sets the memory placement policy (GPU layers / RAM pinning / SSD spill).
     pub fn with_placement(mut self, placement: MemoryPlacement) -> Self {
         self.placement = placement;
+        self
+    }
+
+    /// Attaches a draft model for speculative decoding (`--spec-draft-model`).
+    pub fn with_drafter(mut self, drafter: DrafterSpec) -> Self {
+        self.drafter = Some(drafter);
         self
     }
 
@@ -86,6 +94,12 @@ impl LlamaCppEngine {
         }
         if !self.placement.allow_ssd_spill {
             args.push("--no-mmap".to_string());
+        }
+        if let Some(drafter) = &self.drafter {
+            args.push("--spec-draft-model".to_string());
+            args.push(drafter.model.clone());
+            args.push("--spec-draft-n-max".to_string());
+            args.push(drafter.draft_tokens.to_string());
         }
         args
     }
@@ -201,6 +215,35 @@ mod tests {
         assert_eq!(flag("-t"), "6");
         assert!(args.iter().any(|arg| arg == "--mlock"));
         assert!(args.iter().any(|arg| arg == "--no-mmap"));
+        // No drafter attached: speculative flags stay absent.
+        assert!(!args.iter().any(|arg| arg == "--spec-draft-model"));
+    }
+
+    #[test]
+    fn server_args_encode_drafter() {
+        let model = std::env::temp_dir().join(format!("tessari-draft-{}.gguf", std::process::id()));
+        std::fs::write(&model, b"gguf").unwrap();
+        let engine = LlamaCppEngine::new(
+            tessari_chat_types::EngineId::new("t"),
+            "/bin/llama-server",
+            &model,
+            8080,
+        )
+        .unwrap()
+        .with_drafter(DrafterSpec {
+            model: "/models/draft.gguf".to_string(),
+            draft_tokens: 8,
+        });
+        let args = engine.server_args();
+        let flag = |name: &str| {
+            args.iter()
+                .position(|arg| arg == name)
+                .and_then(|index| args.get(index + 1))
+                .cloned()
+                .unwrap_or_default()
+        };
+        assert_eq!(flag("--spec-draft-model"), "/models/draft.gguf");
+        assert_eq!(flag("--spec-draft-n-max"), "8");
     }
 
     #[test]

@@ -43,8 +43,9 @@ pub enum LoadPreset {
 }
 
 /// Explicit accelerator choices for the next load (W-X2): GPU offload,
-/// CPU threads and RAM pinning, on top of the placement preset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// CPU threads and RAM pinning, on top of the placement preset. W-X1 adds
+/// the optional speculative-decoding drafter.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Accelerators {
     /// Layers on the GPU (`--n-gpu-layers`).
     pub gpu_layers: tessari_chat_core::engines::GpuLayers,
@@ -52,6 +53,8 @@ pub struct Accelerators {
     pub threads: u32,
     /// Pin the mapped model in RAM (`--mlock`).
     pub mlock: bool,
+    /// Speculative-decoding draft model; None disables it.
+    pub drafter: Option<tessari_chat_core::engines::DrafterSpec>,
 }
 
 impl Default for Accelerators {
@@ -60,6 +63,7 @@ impl Default for Accelerators {
             gpu_layers: tessari_chat_core::engines::GpuLayers::All,
             threads: 0,
             mlock: false,
+            drafter: None,
         }
     }
 }
@@ -71,6 +75,12 @@ impl Accelerators {
             gpu_layers: this.gpu_layers,
             threads: this.threads,
             mlock: this.mlock,
+            drafter: this.draft_model_path.clone().map(|model| {
+                tessari_chat_core::engines::DrafterSpec {
+                    model,
+                    draft_tokens: this.draft_max_tokens,
+                }
+            }),
         }
     }
 }
@@ -455,6 +465,59 @@ pub(super) fn active_model_panel(
                     |this| this.mlock = !this.mlock,
                 )),
         );
+    // Speculative decoding row: draft model select + tokens-per-step chips.
+    let mut draft_controls = h_flex()
+        .gap(px(theme.space_2))
+        .items_center()
+        .child(div().text_xs().text_color(t.text_secondary).child("Draft"))
+        .child(draft_select_button(this, theme, cx));
+    if this.draft_model_path.is_some() {
+        draft_controls = draft_controls
+            .child(accelerator_chip(
+                this,
+                "draft-n-2",
+                "2",
+                this.draft_max_tokens == 2,
+                theme,
+                cx,
+                |this| this.draft_max_tokens = 2,
+            ))
+            .child(accelerator_chip(
+                this,
+                "draft-n-3",
+                "3",
+                this.draft_max_tokens == 3,
+                theme,
+                cx,
+                |this| this.draft_max_tokens = 3,
+            ))
+            .child(accelerator_chip(
+                this,
+                "draft-n-4",
+                "4",
+                this.draft_max_tokens == 4,
+                theme,
+                cx,
+                |this| this.draft_max_tokens = 4,
+            ))
+            .child(accelerator_chip(
+                this,
+                "draft-n-8",
+                "8",
+                this.draft_max_tokens == 8,
+                theme,
+                cx,
+                |this| this.draft_max_tokens = 8,
+            ));
+    }
+    let mut draft_row = div()
+        .id("draft-select-wrap")
+        .relative()
+        .child(draft_controls);
+    if this.state.draft_menu_open {
+        draft_row = draft_row.child(draft_menu(this, theme, cx));
+    }
+    panel = panel.child(draft_row);
     if this.state.context_custom_mode {
         panel = panel.child(
             h_flex()
@@ -572,6 +635,113 @@ fn model_menu(
                 .on_click(cx.listener(move |this, _event, _window, cx| {
                     this.selected_model_path = Some(path.clone());
                     this.state.model_menu_open = false;
+                    cx.notify();
+                }))
+        }))
+}
+
+/// The draft select: a chip showing the chosen draft model (or "Off");
+/// clicking it opens the menu of every discovered model plus "Off".
+fn draft_select_button(
+    this: &RootView,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let t = theme.colors;
+    let label = this.draft_model_path.as_deref().map_or_else(
+        || "Off".to_string(),
+        |path| {
+            this.state
+                .models
+                .iter()
+                .find(|model| model.path == path)
+                .map_or_else(|| path.to_string(), |model| model.name.clone())
+        },
+    );
+    div()
+        .id("draft-select")
+        .role(Role::Button)
+        .cursor_pointer()
+        .rounded(px(theme.radius_interactive))
+        .px_3()
+        .py_1p5()
+        .text_sm()
+        .bg(t.surface_raised)
+        .border_1()
+        .border_color(t.border)
+        .text_color(t.text_primary)
+        .child(label)
+        .on_click(cx.listener(|this, _event, _window, cx| {
+            this.state.draft_menu_open = !this.state.draft_menu_open;
+            cx.notify();
+        }))
+}
+
+/// The dropdown of the draft select: "Off" plus every discovered model.
+/// Bounded like the model menu; the overlay drops upward.
+fn draft_menu(
+    this: &RootView,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let t = theme.colors;
+    let off_selected = this.draft_model_path.is_none();
+    v_flex()
+        .id("draft-menu")
+        .absolute()
+        .bottom(px(32.0))
+        .left(px(0.0))
+        .max_h(px(190.0))
+        .overflow_y_scroll()
+        .rounded(px(theme.radius_card))
+        .border_1()
+        .border_color(t.border)
+        .bg(t.surface_raised)
+        .p_1()
+        .gap(px(2.0))
+        .child(
+            div()
+                .id("menu-draft-off")
+                .role(Role::Button)
+                .cursor_pointer()
+                .rounded(px(theme.radius_interactive))
+                .px_2p5()
+                .py_1p5()
+                .text_sm()
+                .bg(if off_selected {
+                    t.surface_hover
+                } else {
+                    gpui::transparent_black()
+                })
+                .text_color(t.text_primary)
+                .child("Off")
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.draft_model_path = None;
+                    this.state.draft_menu_open = false;
+                    cx.notify();
+                })),
+        )
+        .children(this.state.models.iter().map(|model| {
+            let path = model.path.clone();
+            let selected = this.draft_model_path.as_deref() == Some(model.path.as_str());
+            div()
+                .id(SharedString::from(format!("menu-draft-{}", model.path)))
+                .role(Role::Button)
+                .cursor_pointer()
+                .rounded(px(theme.radius_interactive))
+                .px_2p5()
+                .py_1p5()
+                .text_sm()
+                .bg(if selected {
+                    t.surface_hover
+                } else {
+                    gpui::transparent_black()
+                })
+                .text_color(t.text_primary)
+                .child(model.name.clone())
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.draft_model_path = Some(path.clone());
+                    this.state.draft_menu_open = false;
                     cx.notify();
                 }))
         }))

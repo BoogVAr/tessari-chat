@@ -152,6 +152,8 @@ pub struct AppState {
     pub expanded_models: HashSet<String>,
     /// Whether the active-model select menu is open.
     pub model_menu_open: bool,
+    /// Whether the speculative-draft select menu is open.
+    pub draft_menu_open: bool,
     /// Whether the context-size select menu is open.
     pub context_menu_open: bool,
     /// Whether the custom context input is the active choice.
