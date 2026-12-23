@@ -7,7 +7,7 @@ pub mod views;
 mod app;
 
 pub use app::{
-    ActiveDownload, AppState, CatalogFileInfo, DeleteSubject, EngineItem, Message, ModelSearchItem,
-    RenameSubject, SkillItem, SkillsTab, TaskItem,
+    ActiveDownload, AppState, CatalogFileInfo, DeleteSubject, EngineItem, Message,
+    ModelLoadSettings, ModelSearchItem, RenameSubject, SkillItem, SkillsTab, TaskItem,
 };
 pub use error::{Error, Result};

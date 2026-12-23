@@ -523,7 +523,11 @@ pub(super) fn active_model_panel(
             h_flex()
                 .gap(px(theme.space_2))
                 .items_center()
-                .child(Input::new(&this.context_custom).w(px(110.0)))
+                .child(
+                    Input::new(&this.context_custom)
+                        .appearance(false)
+                        .w(px(110.0)),
+                )
                 .child(
                     div()
                         .text_xs()

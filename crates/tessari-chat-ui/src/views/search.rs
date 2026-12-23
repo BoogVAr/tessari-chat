@@ -38,7 +38,9 @@ pub(super) fn search_panel(
                         this.run_catalog_search(cx);
                     }
                 }))
-                .child(Input::new(&this.catalog_search_input).w(px(420.0))),
+                .child(Input::new(&this.catalog_search_input)
+                    .appearance(false)
+                    .w(px(420.0))),
         )
         .child(
             div()

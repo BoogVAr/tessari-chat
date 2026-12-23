@@ -7,7 +7,7 @@ use gpui::{
     ParentElement, Render, StatefulInteractiveElement, Styled, Window,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::{h_flex, v_flex};
 use tessari_chat_core::chats::{Chat, ChatProject};
 use tessari_chat_types::{ChatId, ProjectId};
@@ -117,6 +117,18 @@ pub trait ChatStore: Send + Sync {
     /// Points the active engine slot at a registered remote endpoint and
     /// returns its model label.
     async fn connect_remote_engine(&self, id: String) -> std::result::Result<String, String>;
+
+    /// Loads the saved load settings of a model, when present.
+    async fn load_model_settings(
+        &self,
+        path: String,
+    ) -> std::result::Result<Option<crate::app::ModelLoadSettings>, String>;
+    /// Persists the load settings of a model for the next pick.
+    async fn save_model_settings(
+        &self,
+        path: String,
+        settings: crate::app::ModelLoadSettings,
+    ) -> std::result::Result<(), String>;
     /// Persists a user message (optionally with an attachment) in the conversation.
     async fn append_user_message(
         &self,
@@ -224,7 +236,7 @@ pub enum DownloadEvent {
 pub struct RootView {
     pub(crate) state: AppState,
     pub(crate) store: Arc<dyn ChatStore>,
-    composer: Entity<InputState>,
+    composer: Entity<TextareaState>,
     /// Shared input for inline-renaming sidebar items.
     pub(crate) rename_input: Entity<InputState>,
     pub(crate) preset: LoadPreset,
@@ -264,8 +276,9 @@ pub struct RootView {
 impl RootView {
     /// Creates the view, wires the composer input and starts the initial load.
     pub fn new(store: Arc<dyn ChatStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let composer =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Load a model to start chatting…"));
+        let composer = cx.new(|cx| {
+            TextareaState::new(window, cx).placeholder("Load a model to start chatting…")
+        });
         cx.subscribe(&composer, |this, _, _event: &InputEvent, cx| {
             let text = this.composer.read(cx).value().to_string();
             this.dispatch(Message::DraftChanged(text), cx);
@@ -1100,7 +1113,12 @@ fn composer_bar(
                         this.send_draft(window, cx);
                     }
                 }))
-                .child(Input::new(&this.composer).flex_1())
+                .child(
+                    Textarea::new(&this.composer)
+                        .appearance(false)
+                        .h(px(64.0))
+                        .flex_1(),
+                )
                 .child(if this.state.streaming.is_some() {
                     round_action_button(
                         theme,
@@ -1273,18 +1291,19 @@ fn folder_bar(
         .items_center()
         .gap(px(theme.space_2))
         .child(
-            div()
+            h_flex()
                 .id("working-folder-bar")
                 .role(gpui::Role::Button)
                 .cursor_pointer()
                 .flex_1()
                 .min_w_0()
+                .h(px(24.0))
                 .items_center()
                 .gap(px(theme.space_2))
-                .py_1()
                 .child(
                     div()
-                        .text_xl()
+                        .text_base()
+                        .flex_none()
                         .text_color(t.text_secondary)
                         .child("\u{25a4}"),
                 )
@@ -1403,30 +1422,36 @@ fn attach_menu(theme: &crate::theme::Theme, cx: &mut Context<RootView>) -> gpui:
         .p_1()
         .gap(px(2.0))
         .child(
-            menu_row(theme, "attach-files", "\u{2261}", "Add files or photos").on_click(
+            menu_row(theme, "attach-files", "\u{2261}", "Add files or photos").on_mouse_down(
+                gpui::MouseButton::Left,
                 cx.listener(|this, _event, window, cx| {
                     this.dispatch(Message::ToggleComposerMenu(ComposerMenu::Attach), cx);
                     this.pick_attachments(window, cx);
+                    cx.stop_propagation();
                 }),
             ),
         )
         .child(
-            menu_row(theme, "attach-folder", "\u{25a4}", "Add folder").on_click(cx.listener(
-                |this, _event, window, cx| {
+            menu_row(theme, "attach-folder", "\u{25a4}", "Add folder").on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _event, window, cx| {
                     this.dispatch(Message::ToggleComposerMenu(ComposerMenu::Attach), cx);
                     this.pick_attachment_folder(window, cx);
-                },
-            )),
+                    cx.stop_propagation();
+                }),
+            ),
         )
         .child(
-            menu_row(theme, "attach-slash", "/", "Slash commands").on_click(cx.listener(
-                |this, _event, window, cx| {
+            menu_row(theme, "attach-slash", "/", "Slash commands").on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _event, window, cx| {
                     this.dispatch(Message::ToggleComposerMenu(ComposerMenu::Attach), cx);
                     this.composer.update(cx, |input, cx| {
                         input.set_value("/", window, cx);
                     });
-                },
-            )),
+                    cx.stop_propagation();
+                }),
+            ),
         );
     card.into_any_element()
 }
@@ -1439,7 +1464,7 @@ fn menu_row(
     label: &'static str,
 ) -> gpui::Stateful<gpui::Div> {
     let t = theme.colors;
-    div()
+    h_flex()
         .id(id)
         .role(gpui::Role::Button)
         .cursor_pointer()
@@ -1530,7 +1555,7 @@ fn effort_menu(
                     .text_color(t.text_primary)
                     .child("\u{2713}")
             });
-            div()
+            h_flex()
                 .id(gpui::SharedString::from(format!("effort-{label}")))
                 .role(gpui::Role::Button)
                 .cursor_pointer()
@@ -1548,12 +1573,16 @@ fn effort_menu(
                 .text_color(t.text_primary)
                 .child(label)
                 .children(check)
-                .on_click(cx.listener(move |this, _event, _window, cx| {
-                    this.dispatch(Message::SetEffort(effort), cx);
-                }))
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.dispatch(Message::SetEffort(effort), cx);
+                        cx.stop_propagation();
+                    }),
+                )
         }))
         .child(
-            div()
+            h_flex()
                 .id("token-limit-toggle")
                 .role(gpui::Role::Button)
                 .cursor_pointer()
@@ -1570,10 +1599,14 @@ fn effort_menu(
                     "\u{25b8}"
                 })
                 .child("TOKEN LIMIT")
-                .on_click(cx.listener(|this, _event, _window, cx| {
-                    this.token_limit_open = !this.token_limit_open;
-                    cx.notify();
-                })),
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _event, _window, cx| {
+                        this.token_limit_open = !this.token_limit_open;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                ),
         );
     if this.token_limit_open {
         card = card.child(
@@ -1604,13 +1637,17 @@ fn effort_menu(
                             t.text_secondary
                         })
                         .child(label)
-                        .on_click(cx.listener(move |this, _event, window, cx| {
-                            this.context_k = k;
-                            this.context_custom
-                                .update(cx, |input, cx| input.set_value("", window, cx));
-                            this.state.context_custom_mode = false;
-                            cx.notify();
-                        }))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |this, _event, window, cx| {
+                                this.context_k = k;
+                                this.context_custom
+                                    .update(cx, |input, cx| input.set_value("", window, cx));
+                                this.state.context_custom_mode = false;
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
                 })),
         );
     }
@@ -1666,7 +1703,7 @@ fn mode_menu(
         .gap(px(2.0))
         .children(MODES.into_iter().map(|(icon, title, subtitle, mode)| {
             let selected = this.state.mode == mode;
-            div()
+            h_flex()
                 .id(gpui::SharedString::from(format!("mode-{title}")))
                 .role(gpui::Role::Button)
                 .cursor_pointer()
@@ -1727,9 +1764,13 @@ fn mode_menu(
                             }),
                         ),
                 )
-                .on_click(cx.listener(move |this, _event, _window, cx| {
-                    this.dispatch(Message::SetMode(mode), cx);
-                }))
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.dispatch(Message::SetMode(mode), cx);
+                        cx.stop_propagation();
+                    }),
+                )
         }))
         .into_any_element()
 }
@@ -1897,9 +1938,13 @@ impl Render for RootView {
                             }
                             let bubble = bubble
                                 .child(if collapsed {
-                                    format!("{}…", preview)
+                                    gpui::StyledText::new(format!("{preview}…")).into_any_element()
                                 } else {
-                                    message.content().to_string()
+                                    gpui::InteractiveText::new(
+                                        gpui::SharedString::from(format!("msg-text-{message_id}")),
+                                        gpui::StyledText::new(message.content().to_string()),
+                                    )
+                                    .into_any_element()
                                 })
                                 .children(
                                     (!collapsed)
@@ -1927,14 +1972,14 @@ impl Render for RootView {
                                 let mut actions = h_flex()
                                     .gap(px(theme.space_3))
                                     .items_center()
-                                    .text_xs()
+                                    .text_sm()
                                     .text_color(t.text_secondary)
                                     .child(
                                         div()
                                             .id(copy_id)
                                             .role(gpui::Role::Button)
                                             .cursor_pointer()
-                                            .child("\u{29c9} Copy")
+                                            .child("\u{29c9}")
                                             .on_click(cx.listener(
                                                 move |this, _event, _window, cx| {
                                                     this.copy_message(message_id, cx);
@@ -1947,7 +1992,7 @@ impl Render for RootView {
                                             .id(retry_id)
                                             .role(gpui::Role::Button)
                                             .cursor_pointer()
-                                            .child("\u{27f3} Retry")
+                                            .child("\u{27f3}")
                                             .on_click(cx.listener(
                                                 move |this, _event, window, cx| {
                                                     this.retry_message(message_id, window, cx);
@@ -1990,10 +2035,14 @@ impl Render for RootView {
                                     )
                                     .child(div().text_xs().text_color(t.text_secondary).child(
                                         format!(
-                                            "Thinking…  {:.1} tok/s  {}  {} tokens",
+                                            "Thinking…  {:.1} tok/s  {}  {} tokens  ·  {} this chat",
                                             reply.tokens_per_second(now),
                                             format_elapsed(elapsed),
                                             format_count(reply.tokens),
+                                            format_count(
+                                                self.state.session_tokens.0
+                                                    .saturating_add(self.state.session_tokens.1),
+                                            ),
                                         ),
                                     )),
                             );
@@ -2238,6 +2287,26 @@ impl Render for RootView {
                         )
                         .into_any_element()
                 }))
+                .children((self.state.streaming.is_none()).then(|| {
+                    self.state.last_reply_stats.map(|(tokens, tok_per_s, elapsed)| {
+                        h_flex()
+                            .gap(px(theme.space_2))
+                            .items_center()
+                            .text_xs()
+                            .text_color(t.text_secondary)
+                            .child(format!(
+                                "{} · {:.1} tok/s · {} · {} this chat",
+                                format_count(tokens),
+                                tok_per_s,
+                                format_elapsed(elapsed),
+                                format_count(
+                                    self.state.session_tokens.0
+                                        .saturating_add(self.state.session_tokens.1),
+                                ),
+                            ))
+                            .into_any_element()
+                    })
+                }).into_iter().flatten())
                 .child(composer_bar(self, &theme, cx))
                 .into_any_element(),
             None => v_flex()
@@ -2263,7 +2332,12 @@ impl Render for RootView {
                         .border_1()
                         .border_color(t.border)
                         .p_4()
-                        .child(Input::new(&self.composer).w_full())
+                        .child(
+                            Textarea::new(&self.composer)
+                                .appearance(false)
+                                .h(px(64.0))
+                                .w_full(),
+                        )
                         .child(h_flex().mt_2().justify_end().child(
                             Button::new("send").primary().label("Send").on_click(
                                 cx.listener(|this, event, window, cx| this.send(event, window, cx)),
@@ -2475,18 +2549,23 @@ impl Render for RootView {
             self.seen_message_count = message_count;
         }
 
-        // Transparent layer under the open composer menu: clicking anywhere
-        // outside the menu dismisses it (the menu itself paints above).
+        // Transparent layer under the open composer menu: pressing anywhere
+        // outside the menu dismisses it (the menu itself paints above) and
+        // the press does not reach the controls underneath.
         let menu_dismiss = self.state.composer_menu.map(|menu| {
             div()
                 .id("composer-menu-dismiss")
                 .absolute()
                 .inset_0()
-                .on_click(cx.listener(move |this, _event, _window, cx| {
-                    if this.state.composer_menu == Some(menu) {
-                        this.dispatch(Message::ToggleComposerMenu(menu), cx);
-                    }
-                }))
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, _event, _window, cx| {
+                        if this.state.composer_menu == Some(menu) {
+                            this.dispatch(Message::ToggleComposerMenu(menu), cx);
+                        }
+                        cx.stop_propagation();
+                    }),
+                )
         });
 
         div()

@@ -56,8 +56,16 @@ pub(super) fn engines_panel(
                 .w_full()
                 .items_center()
                 .gap(px(theme.space_2))
-                .child(Input::new(&this.remote_url_input).flex_1())
-                .child(Input::new(&this.remote_model_input).flex_1())
+                .child(
+                    Input::new(&this.remote_url_input)
+                        .appearance(false)
+                        .flex_1(),
+                )
+                .child(
+                    Input::new(&this.remote_model_input)
+                        .appearance(false)
+                        .flex_1(),
+                )
                 .child(
                     Button::new("remote-add")
                         .primary()

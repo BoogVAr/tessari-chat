@@ -162,6 +162,10 @@ pub struct AppState {
     pub context_window: Option<u64>,
     /// Last usage report (prompt, completion) for the top bar context figure.
     pub last_usage: Option<(u64, u64)>,
+    /// Session token totals (prompt, completion) for the current chat.
+    pub session_tokens: (u64, u64),
+    /// Stats of the most recent finished reply: (tokens, tok/s, elapsed ms).
+    pub last_reply_stats: Option<(u64, f64, i64)>,
     /// tok/s of the most recent finished reply (top bar figure after close).
     pub last_tok_per_second: Option<f64>,
     /// Online catalog (Hugging Face) search results.
@@ -274,6 +278,26 @@ pub struct SkillItem {
     pub source: String,
     /// Directory holding the skill's SKILL.md.
     pub path: String,
+}
+
+/// Per-model load settings: restored when the model is picked again,
+/// saved on every load (W-X2/W-X1 knobs + placement preset + context).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelLoadSettings {
+    /// Memory placement preset.
+    pub preset: crate::views::LoadPreset,
+    /// Context window in thousands of tokens.
+    pub context_k: u32,
+    /// GPU layer offload.
+    pub gpu_layers: tessari_chat_core::engines::GpuLayers,
+    /// CPU threads; 0 = auto.
+    pub threads: u32,
+    /// Pin the model in RAM.
+    pub mlock: bool,
+    /// Speculative-decoding draft model path, when set.
+    pub draft_model_path: Option<String>,
+    /// Draft tokens per verification step.
+    pub draft_max_tokens: u8,
 }
 
 /// One installed inference engine from the registry.
@@ -564,8 +588,16 @@ impl AppState {
                 self.chats = chats;
                 self.chats_loaded = true;
             }
-            Message::SelectChat(id) => self.current = Some(id),
-            Message::NewChat => self.current = None,
+            Message::SelectChat(id) => {
+                self.current = Some(id);
+                self.session_tokens = (0, 0);
+                self.last_reply_stats = None;
+            }
+            Message::NewChat => {
+                self.current = None;
+                self.session_tokens = (0, 0);
+                self.last_reply_stats = None;
+            }
             Message::DraftChanged(draft) => self.draft = draft,
             Message::CycleEffort => self.effort = self.effort.next(),
             Message::CycleMode => self.mode = self.mode.next(),
@@ -817,13 +849,21 @@ impl AppState {
                     reply.tokens = completion_tokens.max(reply.tokens);
                 }
                 self.last_usage = Some((prompt_tokens, completion_tokens));
+                self.session_tokens = (
+                    self.session_tokens.0.saturating_add(prompt_tokens),
+                    self.session_tokens.1.saturating_add(completion_tokens),
+                );
             }
             Message::ReplyFinished => {
                 // The worker persisted the full reply through the store;
                 // the ephemeral buffer simply closes. Its final throughput
-                // stays visible in the top bar.
+                // and totals stay visible under the message list.
                 if let Some(reply) = &self.streaming {
+                    let elapsed = now_millis().saturating_sub(reply.started_millis);
+                    let tokens = reply.prompt_tokens.saturating_add(reply.tokens);
                     self.last_tok_per_second = Some(reply.tokens_per_second(now_millis()));
+                    self.last_reply_stats =
+                        Some((tokens, reply.tokens_per_second(now_millis()), elapsed));
                 }
                 self.streaming = None;
                 self.pending_user = None;
