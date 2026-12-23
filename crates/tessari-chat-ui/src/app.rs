@@ -120,6 +120,8 @@ pub struct AppState {
     pub last_error: Option<String>,
     /// In-progress assistant reply (ephemeral streaming buffer).
     pub streaming: Option<StreamingReply>,
+    /// Write-tool calls waiting for approval, docked above the composer.
+    pub pending_approvals: Vec<ToolApprovalRequest>,
     /// User message shown immediately after sending, before storage confirms it.
     pub pending_user: Option<String>,
     /// Attachment path riding with the pending/sent user message.
@@ -283,6 +285,17 @@ pub enum NavSection {
     Skills,
 }
 
+/// A write-tool call waiting for the user's decision (approvals dock).
+#[derive(Debug, Clone)]
+pub struct ToolApprovalRequest {
+    /// Approval request id.
+    pub id: String,
+    /// Tool name.
+    pub name: String,
+    /// Arguments as a JSON object string.
+    pub arguments: String,
+}
+
 /// A reply being streamed in, with live throughput.
 #[derive(Debug, Clone)]
 pub struct StreamingReply {
@@ -443,6 +456,20 @@ pub enum Message {
     ReplyTool {
         /// Tool name.
         name: String,
+    },
+    /// A write tool needs the user's decision.
+    ToolApproval {
+        /// Approval request id.
+        id: String,
+        /// Tool name.
+        name: String,
+        /// Arguments as a JSON object string.
+        arguments: String,
+    },
+    /// An approval request was answered (dismiss the dock card).
+    ApprovalResolved {
+        /// Approval request id.
+        id: String,
     },
     /// Assistant reply finished.
     ReplyFinished,
@@ -640,6 +667,7 @@ impl AppState {
                     started_millis: now_millis(),
                     tools_used: Vec::new(),
                 });
+                self.pending_approvals.clear();
             }
             Message::ReplyToken { delta } => {
                 if let Some(reply) = &mut self.streaming {
@@ -663,6 +691,20 @@ impl AppState {
                         reply.tools_used.push(name);
                     }
                 }
+            }
+            Message::ToolApproval {
+                id,
+                name,
+                arguments,
+            } => {
+                self.pending_approvals.push(ToolApprovalRequest {
+                    id,
+                    name,
+                    arguments,
+                });
+            }
+            Message::ApprovalResolved { id } => {
+                self.pending_approvals.retain(|request| request.id != id);
             }
             Message::ReplyUsage {
                 prompt_tokens,
@@ -941,5 +983,29 @@ mod tests {
     fn download_ratio_is_none_without_total() {
         let item = download("a/m.gguf");
         assert!(item.ratio().is_none());
+    }
+
+    #[test]
+    fn approvals_dock_lifecycle() {
+        let mut state = AppState::default();
+        state.update(Message::ToolApproval {
+            id: "ap-0-0".to_string(),
+            name: "write_file".to_string(),
+            arguments: r#"{"path":"a.txt"}"#.to_string(),
+        });
+        assert_eq!(state.pending_approvals.len(), 1);
+        state.update(Message::ApprovalResolved {
+            id: "ap-0-0".to_string(),
+        });
+        assert!(state.pending_approvals.is_empty());
+        // A new reply resets the dock.
+        state.update(Message::ToolApproval {
+            id: "ap-1-0".to_string(),
+            name: "delete_file".to_string(),
+            arguments: r#"{"path":"a.txt"}"#.to_string(),
+        });
+        state.update(Message::ReplyStarted);
+        assert!(state.pending_approvals.is_empty());
+        assert!(state.streaming.is_some());
     }
 }

@@ -40,6 +40,10 @@ pub struct ActiveEngine {
 }
 
 /// Storage + engine port implementation injected into the UI.
+/// One pending write-tool approval: (request id, decision sender back to
+/// the waiting stream worker).
+type PendingApproval = (String, tokio::sync::oneshot::Sender<bool>);
+
 pub struct StorageStore {
     chats: tessari_chat_storage::chats::ChatService,
     skills: tessari_chat_storage::skills::SkillsService,
@@ -53,6 +57,13 @@ pub struct StorageStore {
     /// engine events, drops the engine stream (cancelling the request) and
     /// persists whatever text already arrived.
     reply_cancel: Arc<std::sync::atomic::AtomicBool>,
+    /// Pending write-tool approval: the stream worker waits on the receiver
+    /// while the UI shows the approvals dock; `resolve_tool_approval` sends
+    /// the decision. The guard is never held across an `.await`.
+    tool_approval: Arc<tokio::sync::Mutex<Option<PendingApproval>>>,
+    /// Tools the user chose "Always" for: they run without asking. Tiny
+    /// single-writer set; std Mutex is enough (no `.await` inside).
+    always_allow: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 
 impl StorageStore {
@@ -81,7 +92,25 @@ impl StorageStore {
             })),
             discovery,
             reply_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            tool_approval: Arc::new(tokio::sync::Mutex::new(None)),
+            always_allow: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         }
+    }
+
+    /// Answers a pending write-tool approval (true = allow this once).
+    pub async fn resolve_tool_approval(&self, allowed: bool) {
+        let pending = self.tool_approval.lock().await.take();
+        if let Some((_, sender)) = pending {
+            let _ = sender.send(allowed);
+        }
+    }
+
+    /// Adds a tool to the always-allow set (the "Always" button).
+    pub fn always_allow_tool(&self, name: &str) {
+        let _ = self
+            .always_allow
+            .lock()
+            .map(|mut set| set.insert(name.to_string()));
     }
 
     fn installed_skills_dir(&self) -> std::result::Result<PathBuf, String> {
@@ -269,6 +298,14 @@ impl ChatStore for StorageStore {
     fn cancel_reply(&self) {
         self.reply_cancel
             .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    async fn resolve_tool_approval(&self, allowed: bool) {
+        StorageStore::resolve_tool_approval(self, allowed).await;
+    }
+
+    fn always_allow_tool(&self, name: &str) {
+        StorageStore::always_allow_tool(self, name);
     }
 
     async fn load_skills(&self) -> std::result::Result<Vec<tessari_chat_ui::SkillItem>, String> {
@@ -502,6 +539,8 @@ impl ChatStore for StorageStore {
         let fallback = (self.engine.clone(), self.engine_id.clone());
         let active_slot = self.active.clone();
         let cancel = self.reply_cancel.clone();
+        let tool_approval_slot = self.tool_approval.clone();
+        let always_allowed = self.always_allow.clone();
         // Events are forwarded as they arrive (live tokens), not collected:
         // the worker sends into the channel right after each engine event.
         let (sender, receiver) = futures::channel::mpsc::unbounded();
@@ -539,7 +578,7 @@ impl ChatStore for StorageStore {
             let working_dir = chat.working_dir().map(str::to_string);
             send(Ok(StreamEvent::Chat(chat)));
             let mut final_text = String::new();
-            for _round in 0..6 {
+            for round in 0..6 {
                 let history = match chats.get_chat(chat_id).await {
                     Ok(chat) => chat.messages().to_vec(),
                     Err(error) => {
@@ -611,25 +650,76 @@ impl ChatStore for StorageStore {
                     }
                     break;
                 }
-                // Execute the calls inside the working dir and feed results back.
-                for (name, arguments) in tool_calls {
-                    let result = {
-                        let name_for_call = name.clone();
-                        let arguments_for_call = arguments.clone();
-                        let working_dir = working_dir.clone();
-                        tokio::task::spawn_blocking(move || {
-                            tessari_chat_infrastructure::tools::execute_tool(
-                                &name_for_call,
-                                &arguments_for_call,
-                                working_dir.as_deref(),
+                // Execute the calls inside the working dir and feed results
+                // back. Read-only tools run directly; write tools wait on the
+                // approvals dock (unless the user chose Always).
+                for (index, (name, arguments)) in tool_calls.into_iter().enumerate() {
+                    let read_only = tessari_chat_infrastructure::tools::is_read_only(&name);
+                    let remembered = always_allowed
+                        .lock()
+                        .map(|set| set.contains(&name))
+                        .unwrap_or(false);
+                    let allowed = if read_only || remembered {
+                        true
+                    } else {
+                        let id = format!("ap-{round}-{index}");
+                        let (tx, mut rx) = tokio::sync::oneshot::channel();
+                        *tool_approval_slot.lock().await = Some((id.clone(), tx));
+                        send(Ok(StreamEvent::ToolApproval {
+                            id: id.clone(),
+                            name: name.clone(),
+                            arguments: arguments.clone(),
+                        }));
+                        let mut allowed = false;
+                        loop {
+                            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                                break;
+                            }
+                            match tokio::time::timeout(
+                                std::time::Duration::from_millis(100),
+                                &mut rx,
                             )
-                        })
-                        .await
+                            .await
+                            {
+                                Ok(Ok(decision)) => {
+                                    allowed = decision;
+                                    break;
+                                }
+                                Ok(Err(_)) => break,
+                                Err(_) => continue,
+                            }
+                        }
+                        let mut slot = tool_approval_slot.lock().await;
+                        if slot
+                            .as_ref()
+                            .map(|(pending, _)| pending == &id)
+                            .unwrap_or(false)
+                        {
+                            *slot = None;
+                        }
+                        allowed
                     };
-                    let output = match result {
-                        Ok(Ok(output)) => output,
-                        Ok(Err(error)) => format!("error: {error}"),
-                        Err(error) => format!("error: {error}"),
+                    let output = if allowed {
+                        let result = {
+                            let name_for_call = name.clone();
+                            let arguments_for_call = arguments.clone();
+                            let working_dir = working_dir.clone();
+                            tokio::task::spawn_blocking(move || {
+                                tessari_chat_infrastructure::tools::execute_tool(
+                                    &name_for_call,
+                                    &arguments_for_call,
+                                    working_dir.as_deref(),
+                                )
+                            })
+                            .await
+                        };
+                        match result {
+                            Ok(Ok(output)) => output,
+                            Ok(Err(error)) => format!("error: {error}"),
+                            Err(error) => format!("error: {error}"),
+                        }
+                    } else {
+                        "error: not approved by the user".to_string()
                     };
                     if let Err(error) = chats
                         .append_message(

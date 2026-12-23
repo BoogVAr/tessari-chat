@@ -72,6 +72,11 @@ pub trait ChatStore: Send + Sync {
     /// persists whatever text already arrived.
     fn cancel_reply(&self);
 
+    /// Answers a pending write-tool approval (true = allow this once).
+    async fn resolve_tool_approval(&self, allowed: bool);
+    /// Remembers a tool as always allowed (no further approvals).
+    fn always_allow_tool(&self, name: &str);
+
     /// Lists the skills registry.
     async fn load_skills(&self) -> std::result::Result<Vec<crate::app::SkillItem>, String>;
     /// Re-scans the system and installed skill folders and returns the registry.
@@ -151,6 +156,15 @@ pub enum StreamEvent {
     ToolCall {
         /// Tool name.
         name: String,
+    },
+    /// A write tool needs the user's decision (approvals dock).
+    ToolApproval {
+        /// Approval request id.
+        id: String,
+        /// Tool name.
+        name: String,
+        /// Arguments as a JSON object string.
+        arguments: String,
     },
     /// Conversation state after persistence.
     Chat(Chat),
@@ -248,6 +262,25 @@ impl RootView {
     pub(crate) fn dispatch(&mut self, message: Message, cx: &mut Context<Self>) {
         self.state.update(message);
         cx.notify();
+    }
+
+    fn resolve_approval(
+        &mut self,
+        id: String,
+        name: String,
+        allowed: bool,
+        always: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let store = self.store.clone();
+        cx.spawn(async move |_this, _cx| {
+            if always {
+                store.always_allow_tool(&name);
+            }
+            store.resolve_tool_approval(allowed).await;
+        })
+        .detach();
+        self.dispatch(Message::ApprovalResolved { id }, cx);
     }
 
     fn reload_models(&self, cx: &mut Context<Self>) {
@@ -654,6 +687,15 @@ impl RootView {
                     let message = match event {
                         Ok(StreamEvent::Token(delta)) => Message::ReplyToken { delta },
                         Ok(StreamEvent::Reasoning(delta)) => Message::ReplyReasoning { delta },
+                        Ok(StreamEvent::ToolApproval {
+                            id,
+                            name,
+                            arguments,
+                        }) => Message::ToolApproval {
+                            id,
+                            name,
+                            arguments,
+                        },
                         Ok(StreamEvent::Usage {
                             prompt_tokens,
                             completion_tokens,
@@ -1253,6 +1295,133 @@ impl Render for RootView {
                             column.into_any_element()
                         })),
                 )
+                .children(self.state.pending_approvals.iter().map(|request| {
+                    let args_preview: String = request.arguments.chars().take(120).collect();
+                    v_flex()
+                        .id(gpui::SharedString::from(format!("ap-{}", request.id)))
+                        .rounded(px(theme.radius_card))
+                        .border_1()
+                        .border_color(t.warning)
+                        .px_3()
+                        .py_2()
+                        .gap(px(theme.space_2))
+                        .max_w(px(640.0))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    h_flex()
+                                        .gap(px(theme.space_2))
+                                        .items_center()
+                                        .child(div().text_color(t.warning).child("\u{26a0}"))
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(t.text_primary)
+                                                .child(format!("Allow {}?", request.name)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(t.text_secondary)
+                                        .child(args_preview),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .gap(px(theme.space_2))
+                                .child(
+                                    div()
+                                        .id(gpui::SharedString::from(format!(
+                                            "ap-yes-{}",
+                                            request.id
+                                        )))
+                                        .role(gpui::Role::Button)
+                                        .cursor_pointer()
+                                        .rounded(px(theme.radius_interactive))
+                                        .px_3()
+                                        .py_1()
+                                        .bg(t.accent)
+                                        .text_color(t.text_on_accent)
+                                        .text_xs()
+                                        .child("Allow")
+                                        .on_click(cx.listener({
+                                            let id = request.id.clone();
+                                            let name = request.name.clone();
+                                            move |this, _event, _window, cx| {
+                                                this.resolve_approval(
+                                                    id.clone(),
+                                                    name.clone(),
+                                                    true,
+                                                    false,
+                                                    cx,
+                                                );
+                                            }
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id(gpui::SharedString::from(format!(
+                                            "ap-always-{}",
+                                            request.id
+                                        )))
+                                        .role(gpui::Role::Button)
+                                        .cursor_pointer()
+                                        .rounded(px(theme.radius_interactive))
+                                        .px_3()
+                                        .py_1()
+                                        .bg(t.surface_raised)
+                                        .text_color(t.text_primary)
+                                        .text_xs()
+                                        .child("Always")
+                                        .on_click(cx.listener({
+                                            let id = request.id.clone();
+                                            let name = request.name.clone();
+                                            move |this, _event, _window, cx| {
+                                                this.resolve_approval(
+                                                    id.clone(),
+                                                    name.clone(),
+                                                    true,
+                                                    true,
+                                                    cx,
+                                                );
+                                            }
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id(gpui::SharedString::from(format!(
+                                            "ap-no-{}",
+                                            request.id
+                                        )))
+                                        .role(gpui::Role::Button)
+                                        .cursor_pointer()
+                                        .rounded(px(theme.radius_interactive))
+                                        .px_3()
+                                        .py_1()
+                                        .bg(t.surface_raised)
+                                        .text_color(t.text_secondary)
+                                        .text_xs()
+                                        .child("Deny")
+                                        .on_click(cx.listener({
+                                            let id = request.id.clone();
+                                            move |this, _event, _window, cx| {
+                                                this.resolve_approval(
+                                                    id.clone(),
+                                                    String::new(),
+                                                    false,
+                                                    false,
+                                                    cx,
+                                                );
+                                            }
+                                        })),
+                                ),
+                        )
+                        .into_any_element()
+                }))
                 .child(composer_bar(self, &theme, cx))
                 .into_any_element(),
             None => v_flex()

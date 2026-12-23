@@ -249,6 +249,30 @@ fn resolve_inside(root: &Path, user_path: &str) -> Result<PathBuf, String> {
     Ok(normalized)
 }
 
+/// Read-only tools inspect the working directory without changing it, so
+/// the agent loop runs them without asking; every other tool needs the
+/// user's approval (the approvals dock above the composer).
+pub fn is_read_only(name: &str) -> bool {
+    matches!(
+        name,
+        "list_files"
+            | "read_file"
+            | "read_lines"
+            | "head_file"
+            | "tail_file"
+            | "count_lines"
+            | "file_info"
+            | "file_exists"
+            | "find_files"
+            | "search_in_files"
+            | "dir_tree"
+            | "list_recent"
+            | "dir_size"
+            | "diff_files"
+            | "get_working_dir"
+    )
+}
+
 /// Lexically normalizes `.` and `..` without touching the filesystem.
 fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -454,5 +478,26 @@ mod tests {
         let pwd = execute_tool("get_working_dir", r#"{}"#, Some(&root_str)).unwrap();
         assert_eq!(pwd, root.canonicalize().unwrap().display().to_string());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_only_classification_matches_specs() {
+        for spec in tool_specs() {
+            let read_only = is_read_only(&spec.name);
+            let writes = spec.name.contains("write")
+                || spec.name.contains("append")
+                || spec.name.contains("edit")
+                || spec.name.contains("create")
+                || spec.name.contains("delete")
+                || spec.name.contains("move")
+                || spec.name.contains("copy");
+            assert_ne!(
+                read_only, writes,
+                "tool {} must be exactly one of read-only / write",
+                spec.name
+            );
+        }
+        assert!(is_read_only("read_file"));
+        assert!(!is_read_only("write_file"));
     }
 }
