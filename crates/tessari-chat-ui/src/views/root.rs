@@ -838,6 +838,12 @@ fn folder_chip(
 }
 
 /// Attachment line for a message bubble: image preview or file chip.
+fn parse_tool_result(content: &str) -> Option<(&str, &str)> {
+    let rest = content.strip_prefix("[tool ")?;
+    rest.split_once("] ")
+        .map(|(name, output)| (name.trim(), output))
+}
+
 fn attachment_element(path: &str, theme: &crate::theme::Theme) -> gpui::AnyElement {
     let t = theme.colors;
     let file_name = std::path::Path::new(path)
@@ -1023,6 +1029,100 @@ impl Render for RootView {
                                 .collect::<String>()
                                 .trim_end()
                                 .to_string();
+                            // Tool results arrive as "[tool name] output"
+                            // system messages; render them as quiet cards.
+                            if message.role() == tessari_chat_core::chats::Role::System {
+                                if let Some((tool_name, tool_output)) =
+                                    parse_tool_result(message.content())
+                                {
+                                    let failed = tool_output.starts_with("error:");
+                                    let marker = if collapsed { "\u{25b8}" } else { "\u{25be}" };
+                                    let mut card = v_flex()
+                                        .id(gpui::SharedString::from(format!(
+                                            "msg-{}",
+                                            message.id()
+                                        )))
+                                        .role(gpui::Role::Button)
+                                        .cursor_pointer()
+                                        .rounded(px(theme.radius_card))
+                                        .max_w(px(640.0))
+                                        .bg(t.surface_raised)
+                                        .px_3()
+                                        .py_2()
+                                        .gap(px(theme.space_1))
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .child(
+                                                    h_flex()
+                                                        .gap(px(theme.space_2))
+                                                        .items_center()
+                                                        .child(
+                                                            div()
+                                                                .text_color(if failed {
+                                                                    t.error
+                                                                } else {
+                                                                    t.success
+                                                                })
+                                                                .child("\u{2692}"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(t.text_primary)
+                                                                .child(tool_name.to_string()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(t.text_secondary)
+                                                                .child(
+                                                                    marker.to_string() + " output",
+                                                                ),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(if failed {
+                                                            t.error
+                                                        } else {
+                                                            t.text_secondary
+                                                        })
+                                                        .child(if failed {
+                                                            "error"
+                                                        } else {
+                                                            "done"
+                                                        }),
+                                                ),
+                                        );
+                                    if !collapsed {
+                                        let shown: String =
+                                            tool_output.chars().take(2_000).collect();
+                                        card = card.child(
+                                            div()
+                                                .rounded(px(theme.radius_interactive))
+                                                .border_1()
+                                                .border_color(t.border)
+                                                .px_2p5()
+                                                .py_2()
+                                                .text_xs()
+                                                .text_color(t.text_secondary)
+                                                .child(shown),
+                                        );
+                                    }
+                                    return card
+                                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                                            this.dispatch(
+                                                Message::ToggleMessageCollapsed(message_id),
+                                                cx,
+                                            );
+                                        }))
+                                        .into_any_element();
+                                }
+                            }
                             div()
                                 .id(gpui::SharedString::from(format!("msg-{}", message.id())))
                                 .role(gpui::Role::Button)
@@ -1048,6 +1148,7 @@ impl Render for RootView {
                                 .on_click(cx.listener(move |this, _event, _window, cx| {
                                     this.dispatch(Message::ToggleMessageCollapsed(message_id), cx);
                                 }))
+                                .into_any_element()
                         }))
                         .children(self.state.pending_user.as_ref().map(|content| {
                             div()
@@ -1519,4 +1620,23 @@ fn downloads_window(
                         .into_any_element()
                 }),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_tool_result;
+
+    #[test]
+    fn parses_tool_result_system_messages() {
+        assert_eq!(
+            parse_tool_result("[tool list_files] notes/ src/"),
+            Some(("list_files", "notes/ src/"))
+        );
+        assert_eq!(
+            parse_tool_result("[tool read_file] error: not a file"),
+            Some(("read_file", "error: not a file"))
+        );
+        assert_eq!(parse_tool_result("plain system note"), None);
+        assert_eq!(parse_tool_result("[tool loose]"), None);
+    }
 }
