@@ -5807,6 +5807,8 @@ dependencies = [
  "futures",
  "gpui",
  "gpui-component",
+ "serde",
+ "serde_json",
  "sysinfo 0.30.13",
  "tessari-chat-constants",
  "tessari-chat-core",
