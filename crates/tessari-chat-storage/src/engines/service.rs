@@ -12,6 +12,8 @@ use crate::Result;
 pub enum EngineKind {
     /// Text-inference engines (llama.cpp, MLX, ...).
     Language,
+    /// Remote OpenAI-compatible endpoints (Ollama, LM Studio, ...).
+    Remote,
 }
 
 impl EngineKind {
@@ -19,6 +21,7 @@ impl EngineKind {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Language => "language",
+            Self::Remote => "remote",
         }
     }
 
@@ -26,6 +29,7 @@ impl EngineKind {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "language" => Some(Self::Language),
+            "remote" => Some(Self::Remote),
             _ => None,
         }
     }

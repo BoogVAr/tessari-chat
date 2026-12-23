@@ -106,6 +106,17 @@ pub trait ChatStore: Send + Sync {
         &self,
         id: String,
     ) -> std::result::Result<Vec<crate::app::EngineItem>, String>;
+    /// Registers a remote OpenAI-compatible endpoint (Ollama, LM Studio):
+    /// `url` is the base URL, `model` the served model name.
+    async fn save_remote_engine(
+        &self,
+        id: String,
+        url: String,
+        model: String,
+    ) -> std::result::Result<Vec<crate::app::EngineItem>, String>;
+    /// Points the active engine slot at a registered remote endpoint and
+    /// returns its model label.
+    async fn connect_remote_engine(&self, id: String) -> std::result::Result<String, String>;
     /// Persists a user message (optionally with an attachment) in the conversation.
     async fn append_user_message(
         &self,
@@ -233,6 +244,10 @@ pub struct RootView {
     pub(crate) draft_max_tokens: u8,
     /// Custom context input; a valid value overrides the chips.
     pub(crate) context_custom: Entity<InputState>,
+    /// Remote-engine endpoint input (Engines page).
+    pub(crate) remote_url_input: Entity<InputState>,
+    /// Remote-engine model input (Engines page).
+    pub(crate) remote_model_input: Entity<InputState>,
     /// Model row selected on the model page (drives the Load button).
     pub(crate) selected_model_path: Option<String>,
     /// Online catalog search box.
@@ -258,6 +273,10 @@ impl RootView {
         .detach();
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Name…"));
         let context_custom = cx.new(|cx| InputState::new(window, cx).placeholder("Custom"));
+        let remote_url_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("http://127.0.0.1:11434/v1"));
+        let remote_model_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Model name (e.g. qwen2.5)"));
         let catalog_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search models on Hugging Face…"));
         let mut view = Self {
@@ -274,6 +293,8 @@ impl RootView {
             draft_model_path: None,
             draft_max_tokens: 3,
             context_custom,
+            remote_url_input,
+            remote_model_input,
             selected_model_path: None,
             catalog_search_input,
             messages_scroll: gpui::ScrollHandle::default(),
@@ -388,6 +409,44 @@ impl RootView {
         cx.spawn(async move |this, cx| {
             let message = match store.remove_engine(id).await {
                 Ok(engines) => Message::EnginesLoaded(engines),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    /// Registers the remote endpoint typed on the Engines page.
+    pub(crate) fn save_remote_engine(&mut self, cx: &mut Context<Self>) {
+        let url = self.remote_url_input.read(cx).value().trim().to_string();
+        let model = self.remote_model_input.read(cx).value().trim().to_string();
+        if url.is_empty() || model.is_empty() {
+            return;
+        }
+        let host = url
+            .trim_start_matches("http://")
+            .trim_start_matches("https://")
+            .trim_end_matches('/');
+        let id = format!("{host}|{model}");
+        self.dispatch(Message::EngineBusy(true), cx);
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.save_remote_engine(id, url, model).await {
+                Ok(engines) => Message::EnginesLoaded(engines),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    /// Points the active engine slot at a registered remote endpoint.
+    pub(crate) fn connect_remote_engine(&mut self, id: String, cx: &mut Context<Self>) {
+        self.dispatch(Message::EngineBusy(true), cx);
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.connect_remote_engine(id).await {
+                Ok(label) => Message::EngineLabel(label),
                 Err(error) => Message::Error(error),
             };
             let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));

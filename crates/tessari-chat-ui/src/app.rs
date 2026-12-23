@@ -281,6 +281,8 @@ pub struct SkillItem {
 pub struct EngineItem {
     /// Registry key: the engine id (`llama.cpp`).
     pub id: String,
+    /// Engine family (`language` / `remote`).
+    pub kind: String,
     /// Installed build/version.
     pub version: String,
     /// Absolute path of the installed engine directory.

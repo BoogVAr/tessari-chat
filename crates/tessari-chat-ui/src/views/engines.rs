@@ -6,6 +6,7 @@ use gpui::{
     StatefulInteractiveElement, Styled,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::Input;
 use gpui_component::{h_flex, v_flex, Disableable};
 
 use super::models::model_section_label;
@@ -13,6 +14,8 @@ use super::RootView;
 
 /// Engine row identity for the known third-party engines.
 const LLAMACPP_ID: &str = "llama.cpp";
+/// Engine family tag of remote endpoints in the registry.
+const REMOTE_KIND: &str = "remote";
 
 pub(super) fn engines_panel(
     this: &RootView,
@@ -20,6 +23,13 @@ pub(super) fn engines_panel(
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let t = theme.colors;
+    let remotes: Vec<&crate::app::EngineItem> = this
+        .state
+        .engines
+        .iter()
+        .filter(|engine| engine.kind == REMOTE_KIND)
+        .collect();
+    let busy = this.state.engine_busy;
     v_flex()
         .id("engines-scroll")
         .flex_1()
@@ -36,10 +46,82 @@ pub(super) fn engines_panel(
         )
         .child(model_section_label(
             "Installed",
-            this.state.engines.len(),
+            this.state.engines.len() - remotes.len(),
             theme,
         ))
         .child(engine_card(this, theme, cx))
+        .child(model_section_label("Remote", remotes.len(), theme))
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap(px(theme.space_2))
+                .child(Input::new(&this.remote_url_input).flex_1())
+                .child(Input::new(&this.remote_model_input).flex_1())
+                .child(
+                    Button::new("remote-add")
+                        .primary()
+                        .child(super::icon_lead("\u{ff0b}", "Add"))
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _event, _window, cx| {
+                            super::RootView::save_remote_engine(this, cx);
+                        })),
+                ),
+        )
+        .children(remotes.into_iter().map(|engine| {
+            let id = engine.id.clone();
+            let remove_id = engine.id.clone();
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap(px(theme.space_3))
+                .rounded(px(theme.radius_card))
+                .border_1()
+                .border_color(t.border)
+                .px_4()
+                .py_3()
+                .bg(t.surface_raised)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.text_primary)
+                                .child(engine.id.replace('|', " · ")),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(t.text_secondary)
+                                .child(format!("{} · {}", engine.version, engine.install_path)),
+                        ),
+                )
+                .child(
+                    Button::new(gpui::SharedString::from(format!("remote-connect-{id}")))
+                        .primary()
+                        .child(super::icon_lead("\u{25c9}", "Connect"))
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                            super::RootView::connect_remote_engine(this, id.clone(), cx);
+                        })),
+                )
+                .child(
+                    Button::new(gpui::SharedString::from(format!(
+                        "remote-remove-{remove_id}"
+                    )))
+                    .outline()
+                    .child(super::icon_lead("\u{23fb}", "Remove"))
+                    .disabled(busy)
+                    .on_click(cx.listener(
+                        move |this, _event, _window, cx| {
+                            super::RootView::remove_engine(this, remove_id.clone(), cx);
+                        },
+                    )),
+                )
+        }))
 }
 
 /// The known engine row: status, install path and the actions.

@@ -298,10 +298,18 @@ fn to_skill_item(row: tessari_chat_storage::skills::SkillRecord) -> tessari_chat
 }
 
 fn to_engine_item(row: tessari_chat_storage::engines::EngineRecord) -> tessari_chat_ui::EngineItem {
+    // Remote endpoints keep the base URL in the source field; surface it as
+    // the install path so the UI can show it.
+    let install_path = if row.kind == tessari_chat_storage::engines::EngineKind::Remote {
+        row.source_url.clone()
+    } else {
+        row.install_path
+    };
     tessari_chat_ui::EngineItem {
         id: row.id,
+        kind: row.kind.as_str().to_string(),
         version: row.version,
-        install_path: row.install_path,
+        install_path,
     }
 }
 
@@ -578,6 +586,56 @@ impl ChatStore for StorageStore {
         })
         .await
         .map(|rows| rows.into_iter().map(to_engine_item).collect())
+    }
+
+    async fn save_remote_engine(
+        &self,
+        id: String,
+        url: String,
+        model: String,
+    ) -> std::result::Result<Vec<tessari_chat_ui::EngineItem>, String> {
+        let engines = self.services.engines.clone();
+        bridge(async move {
+            engines
+                .register(
+                    id,
+                    tessari_chat_storage::engines::EngineKind::Remote,
+                    model,
+                    String::new(),
+                    url,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            engines.list().await.map_err(|error| error.to_string())
+        })
+        .await
+        .map(|rows| rows.into_iter().map(to_engine_item).collect())
+    }
+
+    async fn connect_remote_engine(&self, id: String) -> std::result::Result<String, String> {
+        let record = self
+            .services
+            .engines
+            .get(&id)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("engine not found: {id}"))?;
+        let active = self.active.clone();
+        let model = record.version.clone();
+        bridge(async move {
+            let engine = tessari_chat_infrastructure::engines::OpenAiCompatibleEngine::new(
+                EngineId::new("remote"),
+                record.source_url.clone(),
+                model.clone(),
+            )
+            .map_err(|error| error.to_string())?;
+            let mut slot = active.write().await;
+            slot.engine = Some(Arc::new(engine));
+            slot.id = EngineId::new("remote");
+            slot.label = model.clone();
+            Ok(model)
+        })
+        .await
     }
 
     fn download_model(
