@@ -122,6 +122,27 @@ impl StorageStore {
     }
 }
 
+/// Formats the skills registry as one ephemeral system note so the model
+/// knows which skills exist and where each SKILL.md lives.
+fn skills_context_note(records: &[tessari_chat_storage::skills::SkillRecord]) -> String {
+    let items: Vec<String> = records
+        .iter()
+        .map(|record| {
+            format!(
+                "{} — {} [{}] {}",
+                record.name,
+                record.description,
+                record.source.as_str(),
+                record.path
+            )
+        })
+        .collect();
+    format!(
+        "[system] Available skills (read the SKILL.md in a skill's folder to use it): {}",
+        items.join("; ")
+    )
+}
+
 async fn refresh_skills_inner(
     skills: tessari_chat_storage::skills::SkillsService,
     skill_dirs: Vec<(&'static str, PathBuf)>,
@@ -536,6 +557,7 @@ impl ChatStore for StorageStore {
         attachment_path: Option<String>,
     ) -> futures::stream::BoxStream<'static, std::result::Result<StreamEvent, String>> {
         let chats = self.chats.clone();
+        let skills_service = self.skills.clone();
         let fallback = (self.engine.clone(), self.engine_id.clone());
         let active_slot = self.active.clone();
         let cancel = self.reply_cancel.clone();
@@ -577,15 +599,32 @@ impl ChatStore for StorageStore {
             // message, until a round produces no tool calls (bounded).
             let working_dir = chat.working_dir().map(str::to_string);
             send(Ok(StreamEvent::Chat(chat)));
+            // Ephemeral system note (never persisted): tells the model which
+            // skills exist and where each SKILL.md lives.
+            let skills_note = match skills_service.list().await {
+                Ok(records) if !records.is_empty() => Some(skills_context_note(&records)),
+                _ => None,
+            };
             let mut final_text = String::new();
             for round in 0..6 {
-                let history = match chats.get_chat(chat_id).await {
+                let mut history = match chats.get_chat(chat_id).await {
                     Ok(chat) => chat.messages().to_vec(),
                     Err(error) => {
                         send(Err(error.to_string()));
                         return;
                     }
                 };
+                if let Some(note) = &skills_note {
+                    if let Ok(message) = tessari_chat_core::chats::ChatMessage::new(
+                        tessari_chat_types::MessageId::new(),
+                        chat_id,
+                        tessari_chat_core::chats::Role::System,
+                        note.clone(),
+                        std::time::SystemTime::now(),
+                    ) {
+                        history.push(message);
+                    }
+                }
                 let request =
                     match ChatRequest::new(chat_id, engine_id.clone(), history, model.clone())
                         .map(|request| {
@@ -754,5 +793,34 @@ impl ChatStore for StorageStore {
             }
         });
         Box::pin(receiver)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::skills_context_note;
+    use tessari_chat_storage::skills::{SkillRecord, SkillSource};
+
+    #[test]
+    fn skills_note_lists_every_record_with_its_path() {
+        let records = vec![
+            SkillRecord {
+                id: "system:skills/review".to_string(),
+                name: "review".to_string(),
+                description: "Reviews code".to_string(),
+                source: SkillSource::System,
+                path: "skills/review".to_string(),
+            },
+            SkillRecord {
+                id: "custom:/opt/notes".to_string(),
+                name: "notes".to_string(),
+                description: "Note taking".to_string(),
+                source: SkillSource::Custom,
+                path: "/opt/notes".to_string(),
+            },
+        ];
+        let note = skills_context_note(&records);
+        assert!(note.contains("review — Reviews code [system] skills/review"));
+        assert!(note.contains("notes — Note taking [custom] /opt/notes"));
     }
 }
