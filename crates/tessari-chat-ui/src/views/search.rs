@@ -383,7 +383,8 @@ fn select_label(this: &RootView) -> String {
 }
 
 /// The opened file select: the option list expands INLINE under the select
-/// (an absolutely positioned menu misdraws inside the scrolling results).
+/// (an absolutely positioned menu misdraws inside the scrolling results),
+/// bounded to a small scrollable height.
 fn file_select_menu(
     this: &RootView,
     theme: &crate::theme::Theme,
@@ -392,6 +393,9 @@ fn file_select_menu(
     let t = theme.colors;
     let selected = this.state.catalog_download_choice.clone();
     v_flex()
+        .id("file-select-menu")
+        .max_h(px(240.0))
+        .overflow_y_scroll()
         .gap(px(2.0))
         .rounded(px(theme.radius_card))
         .border_1()
