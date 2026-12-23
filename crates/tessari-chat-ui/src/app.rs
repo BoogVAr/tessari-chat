@@ -134,10 +134,10 @@ pub struct AppState {
     pub pending_approvals: Vec<ToolApprovalRequest>,
     /// User message shown immediately after sending, before storage confirms it.
     pub pending_user: Option<String>,
-    /// Attachment path riding with the pending/sent user message.
-    pub pending_attachment: Option<String>,
-    /// Attachment staged in the composer (drag & drop), not sent yet.
-    pub draft_attachment: Option<String>,
+    /// Attachments riding with the pending/sent user message.
+    pub pending_attachments: Vec<String>,
+    /// Attachments staged in the composer (files / photos), not sent yet.
+    pub draft_attachments: Vec<String>,
     /// Active engine model label.
     pub engine_label: Option<String>,
     /// Sidebar navigation.
@@ -298,6 +298,8 @@ pub enum ComposerMenu {
     Effort,
     /// The mode selector menu.
     Mode,
+    /// The attachments "+" menu (files / photos).
+    Attach,
 }
 
 /// Sidebar sections.
@@ -391,8 +393,10 @@ pub enum Message {
     SetMode(ComposerMode),
     /// User message shown immediately after sending (cleared when stored).
     PendingUser(Option<String>),
-    /// Stages or clears a composer attachment (drag & drop).
-    SetDraftAttachment(Option<String>),
+    /// Stages a composer attachment (files / photos picker, drag & drop).
+    AddDraftAttachment(String),
+    /// Removes a staged composer attachment (the chip's ✕).
+    RemoveDraftAttachment(String),
     /// Filter changed.
     FilterChanged(String),
     /// A chat was persisted (created or appended).
@@ -569,7 +573,14 @@ impl AppState {
                 self.composer_menu = None;
             }
             Message::PendingUser(message) => self.pending_user = message,
-            Message::SetDraftAttachment(path) => self.draft_attachment = path,
+            Message::AddDraftAttachment(path) => {
+                if !self.draft_attachments.contains(&path) {
+                    self.draft_attachments.push(path);
+                }
+            }
+            Message::RemoveDraftAttachment(path) => {
+                self.draft_attachments.retain(|staged| staged != &path);
+            }
             Message::FilterChanged(filter) => self.chat_filter = filter,
             Message::EngineLabel(label) => self.engine_label = Some(label),
             Message::Nav(nav) => self.nav = nav,
@@ -602,7 +613,7 @@ impl AppState {
                 self.current = Some(self.chats[0].id());
                 self.last_error = None;
                 self.pending_user = None;
-                self.pending_attachment = None;
+                self.pending_attachments.clear();
                 if self.renaming == Some(RenameSubject::Chat(id)) {
                     self.renaming = None;
                 }
@@ -804,12 +815,12 @@ impl AppState {
                 }
                 self.streaming = None;
                 self.pending_user = None;
-                self.pending_attachment = None;
+                self.pending_attachments.clear();
             }
             Message::Error(message) => {
                 self.streaming = None;
                 self.pending_user = None;
-                self.pending_attachment = None;
+                self.pending_attachments.clear();
                 self.engine_busy = false;
                 self.error_expanded = false;
                 self.last_error = Some(message);

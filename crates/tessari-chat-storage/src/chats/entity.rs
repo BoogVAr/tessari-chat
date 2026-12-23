@@ -46,8 +46,12 @@ pub(crate) struct MessageEntity {
     /// Message body.
     pub content: String,
     /// Attached file/image path (drag & drop), when present.
+    /// Legacy single-attachment slot: the first of `attachments`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment_path: Option<String>,
+    /// Every attached file/image path (empty when none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
     /// Creation time (unix millis).
     pub created_at_millis: i64,
 }

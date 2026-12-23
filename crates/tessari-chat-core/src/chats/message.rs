@@ -45,6 +45,7 @@ pub struct ChatMessage {
     content: String,
     created_at: SystemTime,
     attachment_path: Option<String>,
+    attachments: Vec<String>,
 }
 
 impl ChatMessage {
@@ -67,6 +68,7 @@ impl ChatMessage {
             content,
             created_at,
             attachment_path: None,
+            attachments: Vec::new(),
         })
     }
 
@@ -76,9 +78,26 @@ impl ChatMessage {
         self
     }
 
-    /// Attached file/image path, when the message carries one.
+    /// Attaches several file/image paths; the first also fills the legacy
+    /// single-attachment slot. Builder style.
+    pub fn with_attachments(mut self, paths: Vec<String>) -> Self {
+        self.attachment_path = paths.first().cloned();
+        self.attachments = paths;
+        self
+    }
+
+    /// Attached file/image path, when the message carries one (the first of
+    /// [`Self::attachments`]).
     pub fn attachment_path(&self) -> Option<&str> {
         self.attachment_path.as_deref()
+    }
+
+    /// Every attached file/image path (empty when none).
+    pub fn attachments(&self) -> Vec<String> {
+        if self.attachments.is_empty() {
+            return self.attachment_path.clone().into_iter().collect();
+        }
+        self.attachments.clone()
     }
 
     /// Message id.

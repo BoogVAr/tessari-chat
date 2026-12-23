@@ -113,7 +113,7 @@ pub trait ChatStore: Send + Sync {
         &self,
         chat_id: ChatId,
         content: String,
-        attachment_path: Option<String>,
+        attachments: Vec<String>,
     ) -> std::result::Result<Chat, String>;
     /// Sets the chat's working directory (file/tools work happens there).
     async fn set_chat_working_dir(
@@ -154,7 +154,7 @@ pub trait ChatStore: Send + Sync {
         &self,
         chat_id: ChatId,
         content: String,
-        attachment_path: Option<String>,
+        attachments: Vec<String>,
     ) -> futures::stream::BoxStream<'static, std::result::Result<StreamEvent, String>>;
 }
 
@@ -566,6 +566,30 @@ impl RootView {
         .detach();
     }
 
+    /// Opens the native file picker (multiple allowed) and stages every
+    /// picked file/photo as a composer attachment.
+    pub(crate) fn pick_attachments(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Add files or photos".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let picked = match receiver.await {
+                Ok(Ok(Some(paths))) => paths,
+                _ => Vec::new(),
+            };
+            for path in picked {
+                let path = path.to_string_lossy().into_owned();
+                let _ = this.update(&mut *cx, |this, cx| {
+                    this.dispatch(Message::AddDraftAttachment(path), cx)
+                });
+            }
+        })
+        .detach();
+    }
+
     /// Re-scans the skill folders and reloads the registry.
     pub(crate) fn refresh_skills(&mut self, cx: &mut Context<Self>) {
         let store = self.store.clone();
@@ -747,6 +771,53 @@ impl RootView {
         self.send_draft(window, cx);
     }
 
+    /// Copies a message's text to the clipboard.
+    pub(crate) fn copy_message(
+        &mut self,
+        message_id: tessari_chat_types::MessageId,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self
+            .state
+            .chats
+            .iter()
+            .flat_map(|chat| chat.messages().iter())
+            .find(|message| message.id() == message_id)
+            .map(|message| message.content().to_string());
+        if let Some(text) = text {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+    }
+
+    /// Re-sends the user message that preceded this assistant reply
+    /// (the "Retry" action under a reply).
+    pub(crate) fn retry_message(
+        &mut self,
+        message_id: tessari_chat_types::MessageId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let preceding_user = self.state.chats.iter().find_map(|chat| {
+            let messages = chat.messages();
+            let position = messages.iter().position(|m| m.id() == message_id)?;
+            messages[..position]
+                .iter()
+                .rev()
+                .find(|m| m.role() == tessari_chat_core::chats::Role::User)
+                .map(|m| m.content().to_string())
+        });
+        let Some(content) = preceding_user else {
+            return;
+        };
+        self.composer
+            .update(cx, |input, cx| input.set_value(content, window, cx));
+        self.dispatch(
+            Message::DraftChanged(self.composer.read(cx).value().to_string()),
+            cx,
+        );
+        self.send_draft(window, cx);
+    }
+
     /// Shared send path for the button and the Cmd+Enter shortcut.
     fn send_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.state.draft.trim().to_string();
@@ -762,9 +833,8 @@ impl RootView {
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.dispatch(Message::DraftChanged(String::new()), cx);
         // Show the user's message immediately; storage confirms it later.
-        let attachment = self.state.draft_attachment.take();
-        self.state.pending_attachment = attachment.clone();
-        self.dispatch(Message::SetDraftAttachment(None), cx);
+        let attachments = std::mem::take(&mut self.state.draft_attachments);
+        self.state.pending_attachments = attachments.clone();
         self.dispatch(Message::PendingUser(Some(draft.clone())), cx);
         cx.spawn(async move |this, cx| {
             let chat_id = match chat_id {
@@ -785,7 +855,7 @@ impl RootView {
                 let _ = this.update(&mut *cx, |this, cx| {
                     this.dispatch(Message::ReplyStarted, cx)
                 });
-                let mut stream = store.stream_reply(chat_id, draft, attachment);
+                let mut stream = store.stream_reply(chat_id, draft, attachments);
                 use futures::StreamExt;
                 while let Some(event) = stream.next().await {
                     let message = match event {
@@ -839,9 +909,9 @@ fn composer_bar(
         .relative()
         .on_drop(
             cx.listener(|this, event: &gpui::ExternalPaths, _window, cx| {
-                if let Some(path) = event.paths().first() {
+                for path in event.paths() {
                     this.dispatch(
-                        Message::SetDraftAttachment(Some(path.to_string_lossy().into_owned())),
+                        Message::AddDraftAttachment(path.to_string_lossy().into_owned()),
                         cx,
                     );
                 }
@@ -864,6 +934,14 @@ fn composer_bar(
                     this,
                     theme,
                     cx,
+                    "attach-chip",
+                    ComposerMenu::Attach,
+                    "\u{ff0b}".to_string(),
+                ))
+                .child(tools_chip(
+                    this,
+                    theme,
+                    cx,
                     "effort-chip",
                     ComposerMenu::Effort,
                     format!("{} ⌄", this.state.effort.label()),
@@ -876,11 +954,12 @@ fn composer_bar(
                     ComposerMenu::Mode,
                     format!("{} ⌄", this.state.mode.label()),
                 ))
-                .children(this.state.draft_attachment.as_ref().map(|path| {
+                .children(this.state.draft_attachments.iter().map(|path| {
                     let file_name = std::path::Path::new(path)
                         .file_name()
                         .map(|name| name.to_string_lossy().into_owned())
                         .unwrap_or_else(|| path.clone());
+                    let staged = path.clone();
                     h_flex()
                         .items_center()
                         .gap(px(theme.space_1))
@@ -890,16 +969,18 @@ fn composer_bar(
                         .text_xs()
                         .bg(t.surface_hover)
                         .text_color(t.text_secondary)
-                        .child(format!("\u{1F4CE} {file_name}"))
+                        .child(format!("\u{2261} {file_name}"))
                         .child(
                             div()
-                                .id("clear-attachment")
+                                .id(gpui::SharedString::from(format!("clear-{staged}")))
                                 .role(gpui::Role::Button)
                                 .cursor_pointer()
                                 .child("\u{2715}")
                                 .on_click(cx.listener(move |this, _event, _window, cx| {
-                                    let _ = &file_name;
-                                    this.dispatch(Message::SetDraftAttachment(None), cx);
+                                    this.dispatch(
+                                        Message::RemoveDraftAttachment(staged.clone()),
+                                        cx,
+                                    );
                                 })),
                         )
                         .into_any_element()
@@ -960,9 +1041,9 @@ fn folder_chip(
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| dir.to_string());
-            (format!("\u{1F4C1} {name}"), true)
+            (format!("\u{25a4} {name}"), true)
         }
-        None => ("\u{1F4C1} Select a folder".to_string(), false),
+        None => ("\u{25a4} Select a folder".to_string(), false),
     };
     div()
         .id("working-folder-chip")
@@ -1020,7 +1101,7 @@ fn attachment_element(path: &str, theme: &crate::theme::Theme) -> gpui::AnyEleme
             .bg(t.surface_hover)
             .text_color(t.text_secondary)
             .text_xs()
-            .child(format!("\u{1F4CE} {file_name}"))
+            .child(format!("\u{2261} {file_name}"))
             .into_any_element()
     }
 }
@@ -1070,9 +1151,39 @@ fn composer_menu(
     cx: &mut Context<RootView>,
 ) -> gpui::AnyElement {
     let t = theme.colors;
+    if menu == ComposerMenu::Attach {
+        return div()
+            .absolute()
+            .bottom(px(72.0))
+            .left(px(12.0))
+            .min_w(px(180.0))
+            .rounded(px(theme.radius_card))
+            .border_1()
+            .border_color(t.border)
+            .bg(t.surface_raised)
+            .p_1()
+            .child(
+                div()
+                    .id("attach-files")
+                    .role(gpui::Role::Button)
+                    .cursor_pointer()
+                    .rounded(px(theme.radius_interactive))
+                    .px_2p5()
+                    .py_1p5()
+                    .text_sm()
+                    .text_color(t.text_primary)
+                    .child("Add files or photos…")
+                    .on_click(cx.listener(|this, _event, window, cx| {
+                        this.dispatch(Message::ToggleComposerMenu(ComposerMenu::Attach), cx);
+                        this.pick_attachments(window, cx);
+                    })),
+            )
+            .into_any_element();
+    }
     let (options, selected): (Vec<&str>, &str) = match menu {
         ComposerMenu::Effort => (vec!["Low", "Balanced", "High"], this.state.effort.label()),
         ComposerMenu::Mode => (vec!["Auto", "Chat", "Code"], this.state.mode.label()),
+        ComposerMenu::Attach => unreachable!("handled above"),
     };
     div()
         .absolute()
@@ -1119,6 +1230,7 @@ fn composer_menu(
                         };
                         this.dispatch(Message::SetMode(mode), cx);
                     }
+                    ComposerMenu::Attach => unreachable!("handled above"),
                 }))
         }))
         .into_any_element()
@@ -1285,7 +1397,7 @@ impl Render for RootView {
                             } else {
                                 bubble = bubble.text_color(t.text_primary);
                             }
-                            bubble
+                            let bubble = bubble
                                 .child(if collapsed {
                                     format!("{}…", preview)
                                 } else {
@@ -1293,14 +1405,61 @@ impl Render for RootView {
                                 })
                                 .children(
                                     (!collapsed)
-                                        .then(|| message.attachment_path())
-                                        .flatten()
-                                        .map(|path| attachment_element(path, &theme)),
+                                        .then(|| {
+                                            message
+                                                .attachments()
+                                                .iter()
+                                                .map(|path| attachment_element(path, &theme))
+                                                .collect::<Vec<_>>()
+                                        })
+                                        .into_iter()
+                                        .flatten(),
                                 )
                                 .on_click(cx.listener(move |this, _event, _window, cx| {
                                     this.dispatch(Message::ToggleMessageCollapsed(message_id), cx);
-                                }))
-                                .into_any_element()
+                                }));
+                            let mut column = v_flex().gap(px(2.0)).child(bubble);
+                            if !collapsed {
+                                let is_assistant =
+                                    message.role() == tessari_chat_core::chats::Role::Assistant;
+                                let copy_id =
+                                    gpui::SharedString::from(format!("copy-{message_id}"));
+                                let retry_id =
+                                    gpui::SharedString::from(format!("retry-{message_id}"));
+                                let mut actions = h_flex()
+                                    .gap(px(theme.space_3))
+                                    .items_center()
+                                    .text_xs()
+                                    .text_color(t.text_secondary)
+                                    .child(
+                                        div()
+                                            .id(copy_id)
+                                            .role(gpui::Role::Button)
+                                            .cursor_pointer()
+                                            .child("\u{29c9} Copy")
+                                            .on_click(cx.listener(
+                                                move |this, _event, _window, cx| {
+                                                    this.copy_message(message_id, cx);
+                                                },
+                                            )),
+                                    );
+                                if is_assistant {
+                                    actions = actions.child(
+                                        div()
+                                            .id(retry_id)
+                                            .role(gpui::Role::Button)
+                                            .cursor_pointer()
+                                            .child("\u{27f3} Retry")
+                                            .on_click(cx.listener(
+                                                move |this, _event, window, cx| {
+                                                    this.retry_message(message_id, window, cx);
+                                                },
+                                            )),
+                                    );
+                                }
+                                column = column.child(actions);
+                            }
+                            column.into_any_element()
                         }))
                         .children(self.state.pending_user.as_ref().map(|content| {
                             div()
@@ -1315,8 +1474,8 @@ impl Render for RootView {
                                 .child(content.clone())
                                 .children(
                                     self.state
-                                        .pending_attachment
-                                        .as_deref()
+                                        .pending_attachments
+                                        .iter()
                                         .map(|path| attachment_element(path, &theme)),
                                 )
                                 .into_any_element()

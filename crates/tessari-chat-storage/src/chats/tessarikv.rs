@@ -270,6 +270,7 @@ mod tests {
             role: "user".to_string(),
             content: String::new(),
             attachment_path: None,
+            attachments: Vec::new(),
             created_at_millis: millis,
         }
     }

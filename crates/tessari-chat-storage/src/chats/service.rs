@@ -50,7 +50,7 @@ impl ChatService {
         chat_id: ChatId,
         role: Role,
         content: impl Into<String>,
-        attachment_path: Option<String>,
+        attachments: Vec<String>,
     ) -> Result<ChatMessage> {
         let content = content.into();
         let entity = MessageEntity {
@@ -58,7 +58,8 @@ impl ChatService {
             chat_id: chat_id.to_string(),
             role: role.as_str().to_string(),
             content,
-            attachment_path,
+            attachment_path: attachments.first().cloned(),
+            attachments,
             created_at_millis: now_millis()?,
         };
         let message = Self::entity_to_message(&entity)?;
@@ -256,9 +257,15 @@ impl ChatService {
             entity.content.clone(),
             millis_to_system(entity.created_at_millis)?,
         )
-        .map(|message| match &entity.attachment_path {
-            Some(path) => message.with_attachment(path.clone()),
-            None => message,
+        .map(|message| {
+            if entity.attachments.is_empty() {
+                match &entity.attachment_path {
+                    Some(path) => message.with_attachment(path.clone()),
+                    None => message,
+                }
+            } else {
+                message.with_attachments(entity.attachments.clone())
+            }
         })
         .map_err(|error| crate::Error::Decode(error.to_string()))
     }
@@ -309,7 +316,7 @@ mod tests {
         let service = service();
         let chat = service.create_chat(None, None).await.unwrap();
         service
-            .append_message(chat.id(), Role::User, "Hello tessari", None)
+            .append_message(chat.id(), Role::User, "Hello tessari", Vec::new())
             .await
             .unwrap();
         let loaded = service.get_chat(chat.id()).await.unwrap();
@@ -329,7 +336,7 @@ mod tests {
             .await
             .unwrap();
         service
-            .append_message(first.id(), Role::User, "bump", None)
+            .append_message(first.id(), Role::User, "bump", Vec::new())
             .await
             .unwrap();
         let chats = service.list_chats().await.unwrap();
@@ -360,7 +367,7 @@ mod tests {
         let service = service();
         let chat = service.create_chat(None, None).await.unwrap();
         service
-            .append_message(chat.id(), Role::User, "to be deleted", None)
+            .append_message(chat.id(), Role::User, "to be deleted", Vec::new())
             .await
             .unwrap();
         service.delete_chat(chat.id()).await.unwrap();
@@ -437,7 +444,7 @@ mod tests {
                 chat.id(),
                 Role::User,
                 "see this",
-                Some("/tmp/work/pic.png".to_string()),
+                vec!["/tmp/work/pic.png".to_string()],
             )
             .await
             .unwrap();

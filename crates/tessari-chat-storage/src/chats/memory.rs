@@ -152,6 +152,7 @@ mod tests {
             role: "user".to_string(),
             content: "hi".to_string(),
             attachment_path: None,
+            attachments: Vec::new(),
             created_at_millis: 2,
         };
         repo.append_message(&message).await.unwrap();

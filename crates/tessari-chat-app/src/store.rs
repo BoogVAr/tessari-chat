@@ -567,11 +567,11 @@ impl ChatStore for StorageStore {
         &self,
         chat_id: ChatId,
         content: String,
-        attachment_path: Option<String>,
+        attachments: Vec<String>,
     ) -> std::result::Result<Chat, String> {
         self.services
             .chats
-            .append_message(chat_id, Role::User, content, attachment_path)
+            .append_message(chat_id, Role::User, content, attachments)
             .await
             .map_err(|error| error.to_string())?;
         self.services
@@ -708,7 +708,7 @@ impl ChatStore for StorageStore {
         &self,
         chat_id: ChatId,
         content: String,
-        attachment_path: Option<String>,
+        attachments: Vec<String>,
     ) -> futures::stream::BoxStream<'static, std::result::Result<StreamEvent, String>> {
         let chats = self.services.chats.clone();
         let skills_service = self.services.skills.clone();
@@ -737,7 +737,7 @@ impl ChatStore for StorageStore {
                 }
             };
             if let Err(error) = chats
-                .append_message(chat_id, Role::User, content, attachment_path)
+                .append_message(chat_id, Role::User, content, attachments)
                 .await
                 .map_err(|error| error.to_string())
             {
@@ -837,7 +837,7 @@ impl ChatStore for StorageStore {
                 if tool_calls.is_empty() {
                     if !text.trim().is_empty() {
                         if let Err(error) = chats
-                            .append_message(chat_id, Role::Assistant, text, None)
+                            .append_message(chat_id, Role::Assistant, text, Vec::new())
                             .await
                             .map_err(|error| error.to_string())
                         {
@@ -860,7 +860,7 @@ impl ChatStore for StorageStore {
                                 chat_id,
                                 Role::System,
                                 "[tool todo_write] ok".to_string(),
-                                None,
+                                Vec::new(),
                             )
                             .await
                             .map_err(|error| error.to_string())
@@ -944,7 +944,7 @@ impl ChatStore for StorageStore {
                             chat_id,
                             Role::System,
                             format!("[tool {name}] {output}"),
-                            None,
+                            Vec::new(),
                         )
                         .await
                         .map_err(|error| error.to_string())
@@ -956,7 +956,7 @@ impl ChatStore for StorageStore {
                 // Persist the round's assistant text so the history stays complete.
                 if !text.trim().is_empty() {
                     if let Err(error) = chats
-                        .append_message(chat_id, Role::Assistant, text, None)
+                        .append_message(chat_id, Role::Assistant, text, Vec::new())
                         .await
                         .map_err(|error| error.to_string())
                     {
