@@ -107,6 +107,8 @@ pub struct StorageServices {
     pub skills: tessari_chat_storage::skills::SkillsService,
     /// Installed engines registry.
     pub engines: tessari_chat_storage::engines::EnginesService,
+    /// Per-model launch settings.
+    pub model_settings: tessari_chat_storage::model_settings::ModelSettingsService,
 }
 
 pub struct StorageStore {
@@ -313,85 +315,59 @@ fn to_engine_item(row: tessari_chat_storage::engines::EngineRecord) -> tessari_c
     }
 }
 
-/// On-disk shape of the per-model settings sidecar (`model-settings.json` in
-/// the data root). String encodings keep serde off the UI/core enums.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-struct ModelSettingsFile {
-    preset: String,
-    context_k: u32,
-    gpu_layers: String,
-    threads: u32,
-    mlock: bool,
-    draft_model_path: Option<String>,
-    draft_max_tokens: u8,
-}
-
-impl ModelSettingsFile {
-    fn from_settings(settings: &tessari_chat_ui::ModelLoadSettings) -> Self {
-        Self {
-            preset: match settings.preset {
-                tessari_chat_ui::views::LoadPreset::Balanced => "balanced",
-                tessari_chat_ui::views::LoadPreset::FullPerformance => "full",
-                tessari_chat_ui::views::LoadPreset::LeaveRoom => "room",
-            }
-            .to_string(),
-            context_k: settings.context_k,
-            gpu_layers: match settings.gpu_layers {
-                tessari_chat_core::engines::GpuLayers::All => "all".to_string(),
-                tessari_chat_core::engines::GpuLayers::None => "none".to_string(),
-                tessari_chat_core::engines::GpuLayers::Count(count) => format!("count:{count}"),
-            },
-            threads: settings.threads,
-            mlock: settings.mlock,
-            draft_model_path: settings.draft_model_path.clone(),
-            draft_max_tokens: settings.draft_max_tokens,
+/// UI settings <-> storage record conversions (string encodings keep serde
+/// off the UI/core enums; the storage row lives in the `model_settings`
+/// keyspace).
+fn record_from_settings(
+    settings: &tessari_chat_ui::ModelLoadSettings,
+) -> tessari_chat_storage::model_settings::ModelSettingsRecord {
+    tessari_chat_storage::model_settings::ModelSettingsRecord {
+        model_path: String::new(),
+        preset: match settings.preset {
+            tessari_chat_ui::views::LoadPreset::Balanced => "balanced",
+            tessari_chat_ui::views::LoadPreset::FullPerformance => "full",
+            tessari_chat_ui::views::LoadPreset::LeaveRoom => "room",
         }
-    }
-
-    fn to_settings(&self) -> Option<tessari_chat_ui::ModelLoadSettings> {
-        let preset = match self.preset.as_str() {
-            "balanced" => tessari_chat_ui::views::LoadPreset::Balanced,
-            "full" => tessari_chat_ui::views::LoadPreset::FullPerformance,
-            "room" => tessari_chat_ui::views::LoadPreset::LeaveRoom,
-            _ => return None,
-        };
-        let gpu_layers = match self.gpu_layers.as_str() {
-            "all" => tessari_chat_core::engines::GpuLayers::All,
-            "none" => tessari_chat_core::engines::GpuLayers::None,
-            value => {
-                let count = value.strip_prefix("count:")?.parse().ok()?;
-                tessari_chat_core::engines::GpuLayers::Count(count)
-            }
-        };
-        Some(tessari_chat_ui::ModelLoadSettings {
-            preset,
-            context_k: self.context_k,
-            gpu_layers,
-            threads: self.threads,
-            mlock: self.mlock,
-            draft_model_path: self.draft_model_path.clone(),
-            draft_max_tokens: self.draft_max_tokens,
-        })
+        .to_string(),
+        context_k: settings.context_k,
+        gpu_layers: match settings.gpu_layers {
+            tessari_chat_core::engines::GpuLayers::All => "all".to_string(),
+            tessari_chat_core::engines::GpuLayers::None => "none".to_string(),
+            tessari_chat_core::engines::GpuLayers::Count(count) => format!("count:{count}"),
+        },
+        threads: settings.threads,
+        mlock: settings.mlock,
+        draft_model_path: settings.draft_model_path.clone(),
+        draft_max_tokens: settings.draft_max_tokens,
     }
 }
 
-/// The settings sidecar lives next to the engines registry in the data root.
-fn model_settings_path(engines_root: &std::path::Path) -> std::path::PathBuf {
-    engines_root
-        .parent()
-        .unwrap_or(engines_root)
-        .join("model-settings.json")
-}
-
-fn read_settings_file(
-    engines_root: &std::path::Path,
-) -> std::collections::HashMap<String, ModelSettingsFile> {
-    let path = model_settings_path(engines_root);
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+fn settings_from_record(
+    record: tessari_chat_storage::model_settings::ModelSettingsRecord,
+) -> Option<tessari_chat_ui::ModelLoadSettings> {
+    let preset = match record.preset.as_str() {
+        "balanced" => tessari_chat_ui::views::LoadPreset::Balanced,
+        "full" => tessari_chat_ui::views::LoadPreset::FullPerformance,
+        "room" => tessari_chat_ui::views::LoadPreset::LeaveRoom,
+        _ => return None,
+    };
+    let gpu_layers = match record.gpu_layers.as_str() {
+        "all" => tessari_chat_core::engines::GpuLayers::All,
+        "none" => tessari_chat_core::engines::GpuLayers::None,
+        value => {
+            let count = value.strip_prefix("count:")?.parse().ok()?;
+            tessari_chat_core::engines::GpuLayers::Count(count)
+        }
+    };
+    Some(tessari_chat_ui::ModelLoadSettings {
+        preset,
+        context_k: record.context_k,
+        gpu_layers,
+        threads: record.threads,
+        mlock: record.mlock,
+        draft_model_path: record.draft_model_path,
+        draft_max_tokens: record.draft_max_tokens,
+    })
 }
 
 #[async_trait::async_trait]
@@ -723,10 +699,13 @@ impl ChatStore for StorageStore {
         &self,
         path: String,
     ) -> std::result::Result<Option<tessari_chat_ui::ModelLoadSettings>, String> {
-        let settings = read_settings_file(&self.engines_root)
+        let record = self
+            .services
+            .model_settings
             .get(&path)
-            .and_then(|file| file.to_settings());
-        Ok(settings)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(record.and_then(settings_from_record))
     }
 
     async fn save_model_settings(
@@ -734,10 +713,12 @@ impl ChatStore for StorageStore {
         path: String,
         settings: tessari_chat_ui::ModelLoadSettings,
     ) -> std::result::Result<(), String> {
-        let mut all = read_settings_file(&self.engines_root);
-        all.insert(path, ModelSettingsFile::from_settings(&settings));
-        let text = serde_json::to_string_pretty(&all).map_err(|error| error.to_string())?;
-        std::fs::write(model_settings_path(&self.engines_root), text)
+        let mut record = record_from_settings(&settings);
+        record.model_path = path;
+        self.services
+            .model_settings
+            .save(&record)
+            .await
             .map_err(|error| error.to_string())
     }
 
@@ -822,6 +803,9 @@ impl ChatStore for StorageStore {
     }
 
     async fn discover_models(&self) -> std::result::Result<Vec<ModelListItem>, String> {
+        // Settings of models that no longer exist on disk are dropped here
+        // (periodic prune, cheap: one list plus per-row existence checks).
+        let _ = self.services.model_settings.prune_missing().await;
         Ok(self
             .discovery
             .scan()
@@ -837,8 +821,14 @@ impl ChatStore for StorageStore {
 
     async fn delete_model(&self, path: String) -> std::result::Result<(), String> {
         // A single local file unlink; fast enough to run inline like the
-        // other storage-service calls (no engine bridging needed).
-        std::fs::remove_file(std::path::PathBuf::from(path)).map_err(|error| error.to_string())
+        // other storage-service calls (no engine bridging needed). The saved
+        // launch settings go with it.
+        std::fs::remove_file(std::path::PathBuf::from(&path)).map_err(|error| error.to_string())?;
+        self.services
+            .model_settings
+            .remove(&path)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     async fn load_model(

@@ -86,7 +86,46 @@ impl Accelerators {
 }
 
 impl RootView {
+    /// Restores the launch settings saved for a picked model, when present.
+    pub(super) fn apply_model_settings(&mut self, path: String, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(settings)) = store.load_model_settings(path).await else {
+                return;
+            };
+            let _ = this.update(&mut *cx, |this, cx| {
+                this.preset = settings.preset;
+                this.context_k = settings.context_k;
+                this.state.context_custom_mode = false;
+                this.gpu_layers = settings.gpu_layers;
+                this.threads = settings.threads;
+                this.mlock = settings.mlock;
+                this.draft_model_path = settings.draft_model_path;
+                this.draft_max_tokens = settings.draft_max_tokens;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn load_model(&mut self, path: String, preset: LoadPreset, cx: &mut Context<Self>) {
+        // Remember the launch choices under this model; picking it again
+        // restores them (apply_model_settings below).
+        let settings = crate::app::ModelLoadSettings {
+            preset,
+            context_k: effective_context_k(self, cx),
+            gpu_layers: self.gpu_layers,
+            threads: self.threads,
+            mlock: self.mlock,
+            draft_model_path: self.draft_model_path.clone(),
+            draft_max_tokens: self.draft_max_tokens,
+        };
+        let store = self.store.clone();
+        let save_path = path.clone();
+        cx.spawn(async move |_this, _cx| {
+            let _ = store.save_model_settings(save_path, settings).await;
+        })
+        .detach();
         self.dispatch(Message::ModelLoadStarted(path.clone()), cx);
         let store = self.store.clone();
         let context_tokens = u64::from(effective_context_k(self, cx)) * 1024;
@@ -639,6 +678,7 @@ fn model_menu(
                 .on_click(cx.listener(move |this, _event, _window, cx| {
                     this.selected_model_path = Some(path.clone());
                     this.state.model_menu_open = false;
+                    super::RootView::apply_model_settings(this, path.clone(), cx);
                     cx.notify();
                 }))
         }))

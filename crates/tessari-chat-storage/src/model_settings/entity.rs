@@ -1,0 +1,43 @@
+//! DB row representations (exact copies of what is stored).
+
+use serde::{Deserialize, Serialize};
+
+/// Stored per-model load-settings row. The key is the absolute model path.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct ModelSettingsEntity {
+    /// Absolute model file/directory path (the row key).
+    pub model_path: String,
+    /// Placement preset: `balanced` | `full` | `room`.
+    pub preset: String,
+    /// Context window in thousands of tokens.
+    pub context_k: u32,
+    /// GPU layer offload encoding: `all` | `none` | `count:<n>`.
+    pub gpu_layers: String,
+    /// CPU threads; 0 = auto.
+    pub threads: u32,
+    /// Pin the model in RAM.
+    pub mlock: bool,
+    /// Speculative-decoding draft model path, when set.
+    pub draft_model_path: Option<String>,
+    /// Draft tokens per verification step.
+    pub draft_max_tokens: u8,
+    /// Last update time (unix millis).
+    pub updated_at_millis: i64,
+}
+
+impl Default for ModelSettingsEntity {
+    fn default() -> Self {
+        Self {
+            model_path: String::new(),
+            preset: "balanced".to_string(),
+            context_k: 16,
+            gpu_layers: "all".to_string(),
+            threads: 0,
+            mlock: false,
+            draft_model_path: None,
+            draft_max_tokens: 3,
+            updated_at_millis: 0,
+        }
+    }
+}

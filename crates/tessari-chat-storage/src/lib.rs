@@ -5,6 +5,7 @@ mod storage;
 
 pub mod chats;
 pub mod engines;
+pub mod model_settings;
 pub mod settings;
 pub mod skills;
 

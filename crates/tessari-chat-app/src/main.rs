@@ -141,6 +141,7 @@ fn main() -> Result<()> {
             chats: storage.chats(),
             skills: storage.skills(),
             engines: storage.engines(),
+            model_settings: storage.model_settings(),
         },
         root.join(tessari_chat_constants::ENGINES_DIR),
         skill_dirs,

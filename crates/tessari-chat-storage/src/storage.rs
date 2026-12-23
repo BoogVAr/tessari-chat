@@ -4,8 +4,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use tessari_chat_constants::{
-    CHATS_KEYSPACE, ENGINES_KEYSPACE, MESSAGES_KEYSPACE, PROJECTS_KEYSPACE, SETTINGS_KEYSPACE,
-    SKILLS_KEYSPACE,
+    CHATS_KEYSPACE, ENGINES_KEYSPACE, MESSAGES_KEYSPACE, MODEL_SETTINGS_KEYSPACE,
+    PROJECTS_KEYSPACE, SETTINGS_KEYSPACE, SKILLS_KEYSPACE,
 };
 use tessarikv::{Db, DbOptions};
 
@@ -13,6 +13,10 @@ use crate::chats::{keyspace_options, ChatRepository, ChatService, TessariKvChatR
 use crate::engines::{
     keyspace_options as engines_keyspace_options, EngineRepository, EnginesService,
     TessariKvEngineRepository,
+};
+use crate::model_settings::{
+    keyspace_options as model_settings_keyspace_options, ModelSettingsRepository,
+    ModelSettingsService, TessariKvModelSettingsRepository,
 };
 use crate::settings::{SettingsRepository, SettingsService, TessariKvSettingsRepository};
 use crate::skills::{
@@ -28,6 +32,7 @@ pub struct Storage {
     settings: SettingsService,
     skills: SkillsService,
     engines: EnginesService,
+    model_settings: ModelSettingsService,
 }
 
 impl Storage {
@@ -60,6 +65,7 @@ impl Storage {
             .keyspace(SETTINGS_KEYSPACE, keyspace_options())
             .keyspace(SKILLS_KEYSPACE, skills_keyspace_options())
             .keyspace(ENGINES_KEYSPACE, engines_keyspace_options())
+            .keyspace(MODEL_SETTINGS_KEYSPACE, model_settings_keyspace_options())
             .build()
             .map_err(|error| crate::Error::Engine(error.to_string()))
     }
@@ -73,8 +79,10 @@ impl Storage {
         let skills: Arc<dyn SkillRepository> =
             Arc::new(TessariKvSkillRepository::new(db.clone()).await?);
         let engines: Arc<dyn EngineRepository> =
-            Arc::new(TessariKvEngineRepository::new(db).await?);
-        Ok(Self::new(chats, settings, skills, engines))
+            Arc::new(TessariKvEngineRepository::new(db.clone()).await?);
+        let model_settings: Arc<dyn ModelSettingsRepository> =
+            Arc::new(TessariKvModelSettingsRepository::new(db).await?);
+        Ok(Self::new(chats, settings, skills, engines, model_settings))
     }
 
     fn new(
@@ -82,12 +90,14 @@ impl Storage {
         settings: Arc<dyn SettingsRepository>,
         skills: Arc<dyn SkillRepository>,
         engines: Arc<dyn EngineRepository>,
+        model_settings: Arc<dyn ModelSettingsRepository>,
     ) -> Self {
         Self {
             chats: ChatService::new(chats),
             settings: SettingsService::new(settings),
             skills: SkillsService::new(skills),
             engines: EnginesService::new(engines),
+            model_settings: ModelSettingsService::new(model_settings),
         }
     }
 
@@ -109,6 +119,11 @@ impl Storage {
     /// Installed engines registry service.
     pub fn engines(&self) -> EnginesService {
         self.engines.clone()
+    }
+
+    /// Per-model launch-settings service.
+    pub fn model_settings(&self) -> ModelSettingsService {
+        self.model_settings.clone()
     }
 }
 

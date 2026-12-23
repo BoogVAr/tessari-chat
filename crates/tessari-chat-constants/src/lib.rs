@@ -35,6 +35,7 @@ pub const PROJECTS_KEYSPACE: &str = "projects";
 pub const SETTINGS_KEYSPACE: &str = "settings";
 pub const SKILLS_KEYSPACE: &str = "skills";
 pub const ENGINES_KEYSPACE: &str = "engines";
+pub const MODEL_SETTINGS_KEYSPACE: &str = "model_settings";
 
 /// Page size for storage scans (entries per scan call).
 pub const SCAN_PAGE_LIMIT: usize = 256;
