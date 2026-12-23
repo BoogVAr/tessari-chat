@@ -45,6 +45,16 @@ impl CacheType {
             CacheType::Q4_0 => "q4_0",
         }
     }
+
+    /// Strata `--kv` conversation-memory format (Strata names the same
+    /// trade-off differently: int8 is its default, fp16 is full precision).
+    pub fn as_strata_kv(&self) -> &'static str {
+        match self {
+            CacheType::F16 => "fp16",
+            CacheType::Q8_0 => "int8",
+            CacheType::Q4_0 => "q4_0",
+        }
+    }
 }
 
 /// What memory holds what, and how much.
@@ -128,6 +138,13 @@ mod tests {
         assert_eq!(CacheType::F16.as_flag_value(), "f16");
         assert_eq!(CacheType::Q8_0.as_flag_value(), "q8_0");
         assert_eq!(CacheType::Q4_0.as_flag_value(), "q4_0");
+    }
+
+    #[test]
+    fn cache_type_formats_map_to_strata() {
+        assert_eq!(CacheType::F16.as_strata_kv(), "fp16");
+        assert_eq!(CacheType::Q8_0.as_strata_kv(), "int8");
+        assert_eq!(CacheType::Q4_0.as_strata_kv(), "q4_0");
     }
 
     #[test]

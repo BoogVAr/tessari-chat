@@ -22,12 +22,47 @@ const START_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long `strata launch --stop` gets to bring the server down.
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Launch-tuning flags handed to `strata launch` (W-X4 accelerators).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StrataOptions {
+    /// Conversation memory format for `--kv` (Strata names: int8, q4_0, k8v4,
+    /// fp16).
+    pub kv: Option<String>,
+    /// MTP draft tokens per verify window for `--draft-tokens` (1..=7);
+    /// selects `--drafting mtp`.
+    pub draft_tokens: Option<u8>,
+}
+
+impl StrataOptions {
+    /// Validates the option values (constructor contract).
+    fn validate(&self) -> tessari_chat_core::Result<()> {
+        if self
+            .kv
+            .as_deref()
+            .is_some_and(|value| value.trim().is_empty())
+        {
+            return Err(tessari_chat_core::Error::Validation(
+                "strata kv format is empty",
+            ));
+        }
+        if let Some(tokens) = self.draft_tokens {
+            if !(1..=7).contains(&tokens) {
+                return Err(tessari_chat_core::Error::Validation(
+                    "strata draft tokens outside 1..=7",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// An engine backed by a Strata-managed model server.
 pub struct StrataEngine {
     binary: PathBuf,
     model_path: String,
     port: u16,
     context_tokens: u64,
+    options: StrataOptions,
     attached: Arc<AtomicBool>,
     inner: OpenAiCompatibleEngine,
 }
@@ -64,6 +99,7 @@ impl StrataEngine {
         model_path: impl Into<String>,
         port: u16,
         context_tokens: u64,
+        options: StrataOptions,
     ) -> tessari_chat_core::Result<Self> {
         let model_path = model_path.into();
         if model_path.trim().is_empty() {
@@ -71,6 +107,7 @@ impl StrataEngine {
                 "strata model path is empty",
             ));
         }
+        options.validate()?;
         let label = PathBuf::from(&model_path)
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
@@ -81,9 +118,39 @@ impl StrataEngine {
             model_path,
             port,
             context_tokens: context_tokens.max(1),
+            options,
             attached: Arc::new(AtomicBool::new(false)),
             inner,
         })
+    }
+
+    /// The `strata launch` argument vector (extracted for testing).
+    fn launch_args(&self) -> Vec<String> {
+        let mut args = vec![
+            "launch".to_string(),
+            "--model-path".to_string(),
+            self.model_path.clone(),
+            "--context".to_string(),
+            self.context_tokens.to_string(),
+            "--port".to_string(),
+            self.port.to_string(),
+            // Local-only launch managed by us: no key on loopback, same
+            // default-trust level as the other local sidecars.
+            "--no-api-key".to_string(),
+            "--yes".to_string(),
+            "--no-tui".to_string(),
+        ];
+        if let Some(kv) = &self.options.kv {
+            args.push("--kv".to_string());
+            args.push(kv.clone());
+        }
+        if let Some(tokens) = self.options.draft_tokens {
+            args.push("--drafting".to_string());
+            args.push("mtp".to_string());
+            args.push("--draft-tokens".to_string());
+            args.push(tokens.to_string());
+        }
+        args
     }
 
     /// Starts the server (or attaches to one already answering on the port).
@@ -93,18 +160,7 @@ impl StrataEngine {
             return Ok(());
         }
         let mut child = Command::new(&self.binary)
-            .arg("launch")
-            .arg("--model-path")
-            .arg(&self.model_path)
-            .arg("--context")
-            .arg(self.context_tokens.to_string())
-            .arg("--port")
-            .arg(self.port.to_string())
-            // Local-only launch managed by us: no key on loopback, same
-            // default-trust level as the other local sidecars.
-            .arg("--no-api-key")
-            .arg("--yes")
-            .arg("--no-tui")
+            .args(self.launch_args())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -207,11 +263,84 @@ mod tests {
             " ",
             47931,
             8192,
+            StrataOptions::default(),
         );
         assert!(matches!(
             result,
             Err(tessari_chat_core::Error::Validation(_))
         ));
+    }
+
+    #[test]
+    fn validates_option_ranges() {
+        for tokens in [0, 8] {
+            let result = StrataEngine::new(
+                tessari_chat_types::EngineId::new("strata"),
+                "/usr/bin/strata",
+                "/models/pack.strata",
+                47931,
+                8192,
+                StrataOptions {
+                    kv: Some("q4_0".to_string()),
+                    draft_tokens: Some(tokens),
+                },
+            );
+            assert!(matches!(
+                result,
+                Err(tessari_chat_core::Error::Validation(_))
+            ));
+        }
+        let empty_kv = StrataEngine::new(
+            tessari_chat_types::EngineId::new("strata"),
+            "/usr/bin/strata",
+            "/models/pack.strata",
+            47931,
+            8192,
+            StrataOptions {
+                kv: Some(" ".to_string()),
+                draft_tokens: None,
+            },
+        );
+        assert!(matches!(
+            empty_kv,
+            Err(tessari_chat_core::Error::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn launch_args_carry_accelerator_flags() {
+        let engine = StrataEngine::new(
+            tessari_chat_types::EngineId::new("strata"),
+            "/usr/bin/strata",
+            "/models/pack.strata",
+            47931,
+            32768,
+            StrataOptions {
+                kv: Some("q4_0".to_string()),
+                draft_tokens: Some(4),
+            },
+        )
+        .unwrap();
+        let args = engine.launch_args();
+        let joined = args.join(" ");
+        assert!(joined.contains("--model-path /models/pack.strata"));
+        assert!(joined.contains("--context 32768"));
+        assert!(joined.contains("--kv q4_0"));
+        assert!(joined.contains("--drafting mtp --draft-tokens 4"));
+        assert!(joined.contains("--no-api-key"));
+
+        let plain = StrataEngine::new(
+            tessari_chat_types::EngineId::new("strata"),
+            "/usr/bin/strata",
+            "/models/pack.strata",
+            47931,
+            8192,
+            StrataOptions::default(),
+        )
+        .unwrap();
+        let plain = plain.launch_args().join(" ");
+        assert!(!plain.contains("--kv"));
+        assert!(!plain.contains("--drafting"));
     }
 
     #[test]
@@ -222,6 +351,7 @@ mod tests {
             "/models/pack.strata",
             47931,
             32768,
+            StrataOptions::default(),
         )
         .unwrap();
         assert_eq!(engine.context_window(), Some(32768));

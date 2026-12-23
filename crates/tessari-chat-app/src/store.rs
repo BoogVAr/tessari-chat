@@ -970,12 +970,20 @@ impl ChatStore for StorageStore {
                         .ok_or_else(|| {
                             "strata CLI not found (set TESSARI_CHAT_STRATA)".to_string()
                         })?;
+                    // W-X4 accelerators ride the same launch: the KV chip maps
+                    // to `--kv` (Strata format names), a drafter selects MTP
+                    // with the chosen tokens-per-verify-window.
+                    let options = tessari_chat_infrastructure::engines::StrataOptions {
+                        kv: Some(accelerators.kv_cache.as_strata_kv().to_string()),
+                        draft_tokens: accelerators.drafter.map(|drafter| drafter.draft_tokens),
+                    };
                     let engine = tessari_chat_infrastructure::engines::StrataEngine::new(
                         EngineId::new("strata"),
                         binary,
                         path.clone(),
                         port,
                         context_tokens,
+                        options,
                     )
                     .map_err(|error| error.to_string())?;
                     engine.start().await.map_err(|error| error.to_string())?;

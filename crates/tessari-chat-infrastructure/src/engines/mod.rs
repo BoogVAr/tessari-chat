@@ -18,4 +18,4 @@ pub use llamacpp::LlamaCppEngine;
 pub use mlx::{resolve_python, MlxEngine};
 pub use openai::OpenAiCompatibleEngine;
 pub use registry::EngineRegistry;
-pub use strata::{resolve_strata, StrataEngine};
+pub use strata::{resolve_strata, StrataEngine, StrataOptions};
