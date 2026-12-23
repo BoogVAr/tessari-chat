@@ -42,6 +42,11 @@ enum LoadRoute {
 
 /// Picks the engine family from the model path (W-X3 format routing).
 fn route_load(path: &std::path::Path) -> Result<LoadRoute, String> {
+    // `strata://<size>` names an INSTALLED Strata model (run config) — one
+    // entry per model, like the Strata app shows, not one per file.
+    if path.to_string_lossy().starts_with("strata://") {
+        return Ok(LoadRoute::Strata);
+    }
     if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
@@ -1333,10 +1338,21 @@ impl ChatStore for StorageStore {
         // Settings of models that no longer exist on disk are dropped here
         // (periodic prune, cheap: one list plus per-row existence checks).
         let _ = self.services.model_settings.prune_missing().await;
-        Ok(self
+        let mut items: Vec<ModelListItem> = self
             .discovery
             .scan()
             .into_iter()
+            .filter(|model| {
+                // Sidecars of a Strata model set (drafter, mmproj, PLE,
+                // MTP/vision packs, `.done` markers) are not models.
+                !tessari_chat_infrastructure::engines::strata_models::is_strata_sidecar(
+                    model
+                        .path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or_default(),
+                )
+            })
             .map(|model| ModelListItem {
                 name: model.name,
                 path: model.path.to_string_lossy().into_owned(),
@@ -1350,7 +1366,34 @@ impl ChatStore for StorageStore {
                     Err(_) => "unknown",
                 },
             })
-            .collect())
+            .collect();
+        // Installed Strata models: `strata models list` names ONE entry per
+        // model (the run config) — the same view the Strata app shows,
+        // launched with all its sidecars and tuning via `strata launch`.
+        if let Some(binary) = tessari_chat_infrastructure::engines::resolve_strata() {
+            if let Ok(output) = tokio::process::Command::new(&binary)
+                .args(["models", "list"])
+                .output()
+                .await
+            {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                for model in
+                    tessari_chat_infrastructure::engines::strata_models::parse_models_list(&stdout)
+                {
+                    items.push(ModelListItem {
+                        name: model.name.clone(),
+                        path: format!("strata://{}", model.size),
+                        size_mb: 0,
+                        source: "strata",
+                        publisher: None,
+                        engine: "Strata",
+                    });
+                }
+            }
+        }
+        items.sort_by(|a, b| a.name.cmp(&b.name));
+        items.dedup_by(|a, b| a.path == b.path);
+        Ok(items)
     }
 
     async fn delete_model(&self, path: String) -> std::result::Result<(), String> {
@@ -1386,9 +1429,14 @@ impl ChatStore for StorageStore {
                 .ok()
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(47931);
-            let label = PathBuf::from(&path)
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
+            let label = path
+                .strip_prefix("strata://")
+                .map(str::to_string)
+                .or_else(|| {
+                    PathBuf::from(&path)
+                        .file_stem()
+                        .map(|stem| stem.to_string_lossy().into_owned())
+                })
                 .unwrap_or_else(|| "model".to_string());
             match route {
                 LoadRoute::LlamaCpp => {
@@ -1662,6 +1710,38 @@ impl ChatStore for StorageStore {
                         .ok_or_else(|| {
                             "strata CLI not found (set TESSARI_CHAT_STRATA)".to_string()
                         })?;
+                    // Installed Strata model (`strata://<size>`): launch by the
+                    // feed size token; when the feed renamed the model since
+                    // the install, the CLI's "Did you mean" suggestion gives
+                    // the current token — follow it once.
+                    let installed_size = path.strip_prefix("strata://").map(str::to_string);
+                    let mut size_for_launch = installed_size.clone();
+                    if size_for_launch.is_some() {
+                        use tessari_chat_infrastructure::engines::strata_models::did_you_mean;
+                        let probe = tokio::process::Command::new(&binary)
+                            .args([
+                                "launch",
+                                "--model",
+                                size_for_launch.as_deref().unwrap_or_default(),
+                                "--plan",
+                            ])
+                            .output()
+                            .await;
+                        if let Ok(output) = probe {
+                            let stderr = String::from_utf8_lossy(&output.stderr);
+                            if !output.status.success() {
+                                if let Some(suggestion) = did_you_mean(&stderr) {
+                                    size_for_launch = Some(suggestion);
+                                }
+                            }
+                        }
+                        record_event(
+                            &event_log,
+                            &log_file,
+                            "load",
+                            &format!("strata model {} -> size {}", path, size_for_launch.as_deref().unwrap_or("?")),
+                        );
+                    }
                     // W-X4 accelerators ride the same launch: the KV chip maps
                     // to `--kv` (Strata format names), a drafter selects MTP
                     // with the chosen tokens-per-verify-window.
@@ -1683,6 +1763,10 @@ impl ChatStore for StorageStore {
                         options,
                     )
                     .map_err(|error| error.to_string())?;
+                    let engine = match size_for_launch {
+                        Some(size) => engine.with_model_size(size),
+                        None => engine,
+                    };
                     engine.start().await.map_err(|error| error.to_string())?;
                     let mut slot = active.write().await;
                     slot.engine = Some(Arc::new(engine));

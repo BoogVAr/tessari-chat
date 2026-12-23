@@ -77,6 +77,9 @@ pub struct StrataEngine {
     options: StrataOptions,
     attached: Arc<AtomicBool>,
     inner: OpenAiCompatibleEngine,
+    /// Installed-model launch: the feed size token (`strata launch
+    /// --model X`) instead of a raw model path.
+    model_size: Option<String>,
 }
 
 /// Resolves the Strata control CLI: `TESSARI_CHAT_STRATA` first, then the
@@ -143,15 +146,27 @@ impl StrataEngine {
             options,
             attached: Arc::new(AtomicBool::new(false)),
             inner,
+            model_size: None,
         })
+    }
+
+    /// Launches an INSTALLED Strata model by its feed size token.
+    pub fn with_model_size(mut self, size: impl Into<String>) -> Self {
+        self.model_size = Some(size.into());
+        self
     }
 
     /// The `strata launch` argument vector (extracted for testing).
     fn launch_args(&self) -> Vec<String> {
-        let mut args = vec![
-            "launch".to_string(),
-            "--model-path".to_string(),
-            self.model_path.clone(),
+        let mut args = vec!["launch".to_string()];
+        if let Some(size) = &self.model_size {
+            args.push("--model".to_string());
+            args.push(size.clone());
+        } else {
+            args.push("--model-path".to_string());
+            args.push(self.model_path.clone());
+        }
+        args.extend([
             "--context".to_string(),
             self.context_tokens.to_string(),
             "--port".to_string(),
@@ -161,7 +176,7 @@ impl StrataEngine {
             "--no-api-key".to_string(),
             "--yes".to_string(),
             "--no-tui".to_string(),
-        ];
+        ]);
         if let Some(kv) = &self.options.kv {
             args.push("--kv".to_string());
             args.push(kv.clone());

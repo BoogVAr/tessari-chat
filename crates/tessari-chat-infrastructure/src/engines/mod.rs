@@ -11,6 +11,7 @@ mod registry;
 pub mod sidecar;
 mod sse;
 mod strata;
+pub mod strata_models;
 
 pub use echo::EchoEngine;
 pub use install::{
