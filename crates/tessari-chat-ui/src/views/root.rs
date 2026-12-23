@@ -166,6 +166,8 @@ pub enum StreamEvent {
         /// Arguments as a JSON object string.
         arguments: String,
     },
+    /// The model published the live task checklist.
+    TodoList(Vec<crate::app::TaskItem>),
     /// Conversation state after persistence.
     Chat(Chat),
 }
@@ -696,6 +698,7 @@ impl RootView {
                             name,
                             arguments,
                         },
+                        Ok(StreamEvent::TodoList(tasks)) => Message::TodoList(tasks),
                         Ok(StreamEvent::Usage {
                             prompt_tokens,
                             completion_tokens,
@@ -1262,6 +1265,54 @@ impl Render for RootView {
                                             .child(reply.reasoning.clone()),
                                     );
                                 }
+                            }
+                            if !reply.tasks.is_empty() {
+                                let done = reply.tasks.iter().filter(|task| task.done).count();
+                                column = column.child(
+                                    v_flex()
+                                        .rounded(px(theme.radius_card))
+                                        .px_3()
+                                        .py_2()
+                                        .gap(px(theme.space_1))
+                                        .max_w(px(640.0))
+                                        .bg(t.surface_raised)
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(t.text_primary)
+                                                .child(format!(
+                                                    "Tasks · {}/{} done",
+                                                    done,
+                                                    reply.tasks.len()
+                                                )),
+                                        )
+                                        .children(reply.tasks.iter().map(|task| {
+                                            h_flex()
+                                                .gap(px(theme.space_2))
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(if task.done {
+                                                            t.success
+                                                        } else {
+                                                            t.text_secondary
+                                                        })
+                                                        .child(if task.done {
+                                                            "\u{2611}"
+                                                        } else {
+                                                            "\u{2610}"
+                                                        }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(t.text_secondary)
+                                                        .child(task.content.clone()),
+                                                )
+                                        })),
+                                );
                             }
                             if !reply.tools_used.is_empty() {
                                 column = column.child(

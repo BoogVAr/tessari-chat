@@ -138,6 +138,13 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             description: "Returns the absolute path of the chat's working directory.".to_string(),
             parameters_json: object(""),
         },
+        ToolSpec {
+            name: "todo_write".to_string(),
+            description: "Publishes the task checklist for the current work: an array of {content, status} items (status: pending or done). The user sees it as a live checklist.".to_string(),
+            parameters_json: object(
+                "\"tasks\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"content\":{\"type\":\"string\"},\"status\":{\"type\":\"string\",\"enum\":[\"pending\",\"done\"]}},\"required\":[\"content\",\"status\"]}}",
+            ),
+        },
     ]
     .to_vec()
 }
@@ -213,6 +220,9 @@ pub fn execute_tool(
         "dir_size" => fs::dir_size(&arg_path("path")?),
         "diff_files" => search::diff_files(&arg_path("path_a")?, &arg_path("to")?),
         "get_working_dir" => Ok(root.display().to_string()),
+        // The agent loop intercepts todo_write before dispatching here; the
+        // arm exists so a direct call still answers instead of erroring.
+        "todo_write" => Ok("ok".to_string()),
         other => Err(format!("unknown tool: {other}")),
     }
 }
@@ -270,6 +280,7 @@ pub fn is_read_only(name: &str) -> bool {
             | "dir_size"
             | "diff_files"
             | "get_working_dir"
+            | "todo_write"
     )
 }
 
@@ -482,22 +493,26 @@ mod tests {
 
     #[test]
     fn read_only_classification_matches_specs() {
+        let write_tools = [
+            "write_file",
+            "append_file",
+            "edit_file",
+            "create_dir",
+            "delete_file",
+            "move_file",
+            "copy_file",
+        ];
         for spec in tool_specs() {
-            let read_only = is_read_only(&spec.name);
-            let writes = spec.name.contains("write")
-                || spec.name.contains("append")
-                || spec.name.contains("edit")
-                || spec.name.contains("create")
-                || spec.name.contains("delete")
-                || spec.name.contains("move")
-                || spec.name.contains("copy");
+            let write_tool = write_tools.contains(&spec.name.as_str());
             assert_ne!(
-                read_only, writes,
+                is_read_only(&spec.name),
+                write_tool,
                 "tool {} must be exactly one of read-only / write",
                 spec.name
             );
         }
         assert!(is_read_only("read_file"));
+        assert!(is_read_only("todo_write"));
         assert!(!is_read_only("write_file"));
     }
 }

@@ -122,6 +122,29 @@ impl StorageStore {
     }
 }
 
+/// Parses todo_write arguments (`{"tasks": [{content, status}]}`) into the
+/// checklist items shown in the chat; unknown shapes yield an empty list.
+fn parse_todo_tasks(arguments: &str) -> Vec<tessari_chat_ui::TaskItem> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(arguments) else {
+        return Vec::new();
+    };
+    value
+        .get("tasks")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let content = item.get("content")?.as_str()?.to_string();
+                    let done =
+                        item.get("status").and_then(serde_json::Value::as_str) == Some("done");
+                    Some(tessari_chat_ui::TaskItem { content, done })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Formats the skills registry as one ephemeral system note so the model
 /// knows which skills exist and where each SKILL.md lives.
 fn skills_context_note(records: &[tessari_chat_storage::skills::SkillRecord]) -> String {
@@ -693,6 +716,25 @@ impl ChatStore for StorageStore {
                 // back. Read-only tools run directly; write tools wait on the
                 // approvals dock (unless the user chose Always).
                 for (index, (name, arguments)) in tool_calls.into_iter().enumerate() {
+                    // todo_write is intercepted: it updates the live
+                    // checklist in the UI instead of touching the disk.
+                    if name == "todo_write" {
+                        send(Ok(StreamEvent::TodoList(parse_todo_tasks(&arguments))));
+                        if let Err(error) = chats
+                            .append_message(
+                                chat_id,
+                                Role::System,
+                                "[tool todo_write] ok".to_string(),
+                                None,
+                            )
+                            .await
+                            .map_err(|error| error.to_string())
+                        {
+                            send(Err(error));
+                            return;
+                        }
+                        continue;
+                    }
                     let read_only = tessari_chat_infrastructure::tools::is_read_only(&name);
                     let remembered = always_allowed
                         .lock()
@@ -822,5 +864,23 @@ mod tests {
         let note = skills_context_note(&records);
         assert!(note.contains("review — Reviews code [system] skills/review"));
         assert!(note.contains("notes — Note taking [custom] /opt/notes"));
+    }
+}
+
+#[cfg(test)]
+mod todo_tests {
+    use super::parse_todo_tasks;
+
+    #[test]
+    fn parses_task_checklist_arguments() {
+        let tasks = parse_todo_tasks(
+            r#"{"tasks":[{"content":"scan folder","status":"done"},{"content":"write summary","status":"pending"}]}"#,
+        );
+        assert_eq!(tasks.len(), 2);
+        assert!(tasks[0].done);
+        assert!(!tasks[1].done);
+        assert_eq!(tasks[1].content, "write summary");
+        assert!(parse_todo_tasks("not json").is_empty());
+        assert!(parse_todo_tasks(r#"{"tasks":"nope"}"#).is_empty());
     }
 }

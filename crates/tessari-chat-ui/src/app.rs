@@ -296,6 +296,15 @@ pub struct ToolApprovalRequest {
     pub arguments: String,
 }
 
+/// One task of the live checklist published via the todo_write tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskItem {
+    /// Task text.
+    pub content: String,
+    /// Whether the task is done.
+    pub done: bool,
+}
+
 /// A reply being streamed in, with live throughput.
 #[derive(Debug, Clone)]
 pub struct StreamingReply {
@@ -313,6 +322,8 @@ pub struct StreamingReply {
     pub started_millis: i64,
     /// Tools the model called during this reply.
     pub tools_used: Vec<String>,
+    /// Live task checklist published via todo_write.
+    pub tasks: Vec<TaskItem>,
 }
 
 impl StreamingReply {
@@ -471,6 +482,8 @@ pub enum Message {
         /// Approval request id.
         id: String,
     },
+    /// The model published the live task checklist.
+    TodoList(Vec<TaskItem>),
     /// Assistant reply finished.
     ReplyFinished,
     /// An operation failed; the message is user-facing.
@@ -666,6 +679,7 @@ impl AppState {
                     prompt_tokens: 0,
                     started_millis: now_millis(),
                     tools_used: Vec::new(),
+                    tasks: Vec::new(),
                 });
                 self.pending_approvals.clear();
             }
@@ -705,6 +719,11 @@ impl AppState {
             }
             Message::ApprovalResolved { id } => {
                 self.pending_approvals.retain(|request| request.id != id);
+            }
+            Message::TodoList(tasks) => {
+                if let Some(reply) = &mut self.streaming {
+                    reply.tasks = tasks;
+                }
             }
             Message::ReplyUsage {
                 prompt_tokens,
