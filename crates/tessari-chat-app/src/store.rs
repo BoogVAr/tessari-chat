@@ -965,6 +965,7 @@ impl ChatStore for StorageStore {
         // the caller is the GPUI executor, so the work is bridged.
         let active = self.active.clone();
         let engines_root = self.engines_root.clone();
+        let engines_service = self.services.engines.clone();
         bridge(async move {
             let route = route_load(std::path::Path::new(&path))?;
             let port: u16 = std::env::var("TESSARI_CHAT_PORT")
@@ -978,13 +979,43 @@ impl ChatStore for StorageStore {
             match route {
                 LoadRoute::LlamaCpp => {
                     // Our own engines-registry install wins over the dev
-                    // fallback bundle (W-X3).
-                    let binary = registry_llama_server(&engines_root)
-                        .or_else(llama_server_binary)
-                        .ok_or_else(|| {
-                            "llama-server binary not found (set TESSARI_CHAT_LLAMA_SERVER)"
-                                .to_string()
-                        })?;
+                    // fallback bundle (W-X3); with neither present, the
+                    // newest known prebuilt is downloaded and installed
+                    // automatically, then used for this load.
+                    let mut binary =
+                        registry_llama_server(&engines_root).or_else(llama_server_binary);
+                    if binary.is_none() {
+                        let release = tessari_chat_infrastructure::engines::latest_release()
+                            .await
+                            .map_err(|error| error.to_string())?
+                            .ok_or_else(|| {
+                                "no prebuilt llama.cpp build for this platform".to_string()
+                            })?;
+                        let installed = tessari_chat_infrastructure::engines::install_llamacpp(
+                            &release,
+                            &engines_root,
+                        )
+                        .await
+                        .map_err(|error| error.to_string())?;
+                        engines_service
+                            .register(
+                                "llama.cpp".to_string(),
+                                tessari_chat_storage::engines::EngineKind::Language,
+                                installed.tag.clone(),
+                                installed.install_path.to_string_lossy().into_owned(),
+                                release.asset_url.clone(),
+                            )
+                            .await
+                            .map_err(|error| error.to_string())?;
+                        binary = Some(
+                            installed
+                                .install_path
+                                .join("bin")
+                                .join(tessari_chat_infrastructure::engines::server_binary_name()),
+                        );
+                    }
+                    let binary =
+                        binary.ok_or_else(|| "llama-server binary unavailable".to_string())?;
                     let mut placement = match preset {
                         LoadPreset::Balanced => {
                             tessari_chat_core::engines::MemoryPlacement::balanced()
