@@ -251,8 +251,10 @@ pub struct SkillItem {
 /// Skills tab selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SkillsTab {
-    /// Skills copied into the user's skills folder.
+    /// Every skill from every source, one list.
     #[default]
+    All,
+    /// Skills copied into the user's skills folder.
     Installed,
     /// Skills shipped with the application.
     System,

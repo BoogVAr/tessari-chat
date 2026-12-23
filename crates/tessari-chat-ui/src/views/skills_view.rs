@@ -23,7 +23,10 @@ pub(super) fn skills_panel(
         .state
         .skills
         .iter()
-        .filter(|skill| skill.source == tab_source(this.state.skills_tab))
+        .filter(|skill| match tab_source(this.state.skills_tab) {
+            Some(source) => skill.source == source,
+            None => true,
+        })
         .cloned()
         .collect();
     v_flex()
@@ -74,6 +77,7 @@ pub(super) fn skills_panel(
         .child(
             h_flex()
                 .gap(px(theme.space_2))
+                .child(tab_button(this, SkillsTab::All, "All", theme, cx))
                 .child(tab_button(this, SkillsTab::Installed, "Installed", theme, cx))
                 .child(tab_button(this, SkillsTab::System, "System", theme, cx))
                 .child(tab_button(this, SkillsTab::Custom, "Custom", theme, cx)),
@@ -139,11 +143,12 @@ pub(super) fn skills_panel(
         )
 }
 
-fn tab_source(tab: SkillsTab) -> &'static str {
+fn tab_source(tab: SkillsTab) -> Option<&'static str> {
     match tab {
-        SkillsTab::Installed => "installed",
-        SkillsTab::System => "system",
-        SkillsTab::Custom => "custom",
+        SkillsTab::All => None,
+        SkillsTab::Installed => Some("installed"),
+        SkillsTab::System => Some("system"),
+        SkillsTab::Custom => Some("custom"),
     }
 }
 
