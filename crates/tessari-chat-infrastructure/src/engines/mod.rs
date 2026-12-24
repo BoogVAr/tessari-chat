@@ -11,7 +11,11 @@ mod registry;
 pub mod sidecar;
 mod sse;
 mod strata;
+pub mod strata_catalog;
+pub mod strata_download;
+pub mod strata_download_stream;
 pub mod strata_models;
+pub mod strata_python;
 mod wire_history;
 
 pub use echo::EchoEngine;

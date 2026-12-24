@@ -71,119 +71,183 @@ pub(super) fn sidebar(
                 .overflow_y_scroll()
                 .child(super::chat_tree::chat_tree(this, theme, cx)),
         )
-        // Everything else (navigation, active model) sits below.
-        .child(
-            v_flex()
-                .gap(px(theme.space_1))
-                .child(nav_entry(
-                    this,
-                    "nav-chats",
-                    "\u{25a4}",
-                    "Chats",
-                    crate::app::NavSection::Chats,
-                    theme,
-                    cx,
-                ))
-                .child(nav_entry(
-                    this,
-                    "nav-library",
-                    "\u{2b21}",
-                    "Library",
-                    crate::app::NavSection::Library,
-                    theme,
-                    cx,
-                ))
-                .child(nav_entry(
-                    this,
-                    "nav-search",
-                    "\u{2315}",
-                    "Model Search",
-                    crate::app::NavSection::ModelSearch,
-                    theme,
-                    cx,
-                ))
-                .child(nav_entry(
-                    this,
-                    "nav-engines",
-                    "\u{25a3}",
-                    "Engines",
-                    crate::app::NavSection::Engines,
-                    theme,
-                    cx,
-                ))
-                .child(nav_entry(
-                    this,
-                    "nav-skills",
-                    "\u{2692}",
-                    "Skills",
-                    crate::app::NavSection::Skills,
-                    theme,
-                    cx,
-                ))
-                .child(nav_entry(
-                    this,
-                    "nav-settings",
-                    "\u{2699}",
-                    "Settings",
-                    crate::app::NavSection::Settings,
-                    theme,
-                    cx,
-                ))
-                .child(nav_entry(
-                    this,
-                    "nav-monitor",
-                    "\u{25f7}",
-                    "Monitor",
-                    crate::app::NavSection::Monitor,
-                    theme,
-                    cx,
-                )),
-        )
+        // Bottom navigation bar + active model card (active model stays last).
+        .child(bottom_nav_bar(this, theme, cx))
         .child(loaded_model_block(this, theme, cx))
 }
 
-/// One sidebar menu entry (Chats / Models / Monitor) — a row, not a tab.
-fn nav_entry(
-    this: &RootView,
-    id: &'static str,
-    icon: &'static str,
+fn bottom_nav_bar(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> impl IntoElement {
+    let mut bar = h_flex().w_full().gap(px(theme.space_1));
+    for (section, label, icon) in crate::app::sidebar_primary_nav() {
+        bar = bar.child(nav_cell(this, label, icon, label, section, theme, cx));
+    }
+    let more_active = this.state.sidebar_more_open
+        || crate::app::sidebar_more_nav()
+            .iter()
+            .any(|(section, _, _)| *section == this.state.nav);
+    bar = bar.child(more_cell(this, more_active, theme, cx));
+
+    let wrapper = div()
+        .relative()
+        .w_full()
+        .child(bar)
+        .on_mouse_down_out(cx.listener(|this, _event, _window, cx| {
+            if this.state.sidebar_more_open {
+                this.dispatch(Message::CloseSidebarMore, cx);
+            }
+        }));
+    if this.state.sidebar_more_open {
+        wrapper.child(more_popup(theme, cx)).into_any_element()
+    } else {
+        wrapper.into_any_element()
+    }
+}
+
+fn nav_cell(
+    _this: &RootView,
     label: &'static str,
+    icon: &'static str,
+    id_prefix: &'static str,
     section: crate::app::NavSection,
     theme: &Theme,
     cx: &mut Context<RootView>,
-) -> impl IntoElement {
+) -> gpui::AnyElement {
     let t = theme.colors;
-    let selected = this.state.nav == section;
+    let selected = _this.state.nav == section;
     div()
-        .id(id)
+        .id(gpui::SharedString::from(format!("bottom-nav-{id_prefix}")))
         .role(Role::Button)
-        .rounded(px(theme.radius_interactive))
-        .px_3()
-        .py_2()
+        .aria_label(label)
+        .flex_1()
+        .min_w(px(0.0))
         .cursor_pointer()
-        .text_sm()
+        .rounded(px(theme.radius_interactive))
+        .py_1p5()
         .bg(if selected {
             t.surface_hover
         } else {
             gpui::transparent_black()
         })
-        .text_color(t.text_primary)
         .child(
-            h_flex()
-                .gap(px(theme.space_2))
+            v_flex()
                 .items_center()
+                .justify_center()
+                .gap(px(1.0))
                 .child(
                     div()
-                        .text_xl()
-                        .flex_none()
-                        .text_color(t.text_secondary)
+                        .text_base()
+                        .text_color(if selected { t.accent } else { t.text_secondary })
                         .child(icon),
                 )
-                .child(label),
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .font_weight(if selected {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(t.text_primary)
+                        .child(label),
+                ),
         )
         .on_click(cx.listener(move |this, _event, _window, cx| {
             this.dispatch(Message::Nav(section), cx);
         }))
+        .into_any_element()
+}
+
+fn more_cell(
+    _this: &RootView,
+    active: bool,
+    theme: &Theme,
+    cx: &mut Context<RootView>,
+) -> gpui::AnyElement {
+    let t = theme.colors;
+    div()
+        .id("bottom-nav-more")
+        .role(Role::Button)
+        .aria_label("More")
+        .flex_1()
+        .min_w(px(0.0))
+        .cursor_pointer()
+        .rounded(px(theme.radius_interactive))
+        .py_1p5()
+        .bg(if active {
+            t.surface_hover
+        } else {
+            gpui::transparent_black()
+        })
+        .child(
+            v_flex()
+                .items_center()
+                .justify_center()
+                .gap(px(1.0))
+                .child(
+                    div()
+                        .text_base()
+                        .text_color(if active { t.accent } else { t.text_secondary })
+                        .child("\u{22ef}"),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .font_weight(if active {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(t.text_primary)
+                        .child("More"),
+                ),
+        )
+        .on_click(cx.listener(|this, _event, _window, cx| {
+            this.dispatch(Message::ToggleSidebarMore, cx);
+        }))
+        .into_any_element()
+}
+
+fn more_popup(theme: &Theme, cx: &mut Context<RootView>) -> impl IntoElement {
+    let t = theme.colors;
+    let mut menu = v_flex()
+        .id("sidebar-more-menu")
+        .role(Role::Menu)
+        .aria_label("More navigation")
+        .absolute()
+        .bottom(px(58.0))
+        .left(px(0.0))
+        .w_full()
+        .rounded(px(theme.radius_card))
+        .border_1()
+        .border_color(t.border)
+        .bg(t.surface_raised)
+        .p_1()
+        .gap(px(2.0));
+    for (section, label, icon) in crate::app::sidebar_more_nav() {
+        menu = menu.child(
+            div()
+                .id(gpui::SharedString::from(format!("more-item-{label}")))
+                .role(Role::MenuItem)
+                .aria_label(label)
+                .cursor_pointer()
+                .rounded(px(theme.radius_interactive))
+                .px_3()
+                .py_2()
+                .text_sm()
+                .text_color(t.text_primary)
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(theme.space_2))
+                        .child(div().text_color(t.text_secondary).child(icon))
+                        .child(label),
+                )
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.dispatch(Message::Nav(section), cx);
+                })),
+        );
+    }
+    menu
 }
 
 /// Bottom-left card: the active model and its key parameters. Clicking it

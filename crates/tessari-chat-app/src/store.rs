@@ -957,6 +957,36 @@ fn settings_from_record(
     })
 }
 
+impl StorageStore {
+    fn stream_hf_download(
+        &self,
+        repo_id: &str,
+        file: String,
+        dest_dir: std::path::PathBuf,
+    ) -> futures::stream::BoxStream<'static, std::result::Result<DownloadEvent, String>> {
+        let stream = {
+            let _runtime = tokio_runtime().enter();
+            tessari_chat_infrastructure::hf::download_file(repo_id, &file, dest_dir)
+        };
+        use futures::StreamExt;
+        stream
+            .map(|event| {
+                event.map(|progress| match progress {
+                    tessari_chat_infrastructure::hf::DownloadProgress::Total(total) => {
+                        DownloadEvent::Total { total }
+                    }
+                    tessari_chat_infrastructure::hf::DownloadProgress::Bytes(downloaded) => {
+                        DownloadEvent::Progress { downloaded }
+                    }
+                    tessari_chat_infrastructure::hf::DownloadProgress::Finished(_) => {
+                        DownloadEvent::Finished
+                    }
+                })
+            })
+            .boxed()
+    }
+}
+
 #[async_trait::async_trait]
 impl ChatStore for StorageStore {
     async fn load_chats(&self) -> std::result::Result<Vec<Chat>, String> {
@@ -1038,9 +1068,17 @@ impl ChatStore for StorageStore {
         &self,
         query: &str,
     ) -> std::result::Result<Vec<tessari_chat_ui::ModelSearchItem>, String> {
+        self.search_catalog_author(None, query).await
+    }
+
+    async fn search_catalog_author(
+        &self,
+        author: Option<String>,
+        query: &str,
+    ) -> std::result::Result<Vec<tessari_chat_ui::ModelSearchItem>, String> {
         let query = query.to_string();
         bridge(async move {
-            tessari_chat_infrastructure::hf::search_models(&query, 25)
+            tessari_chat_infrastructure::hf::search_models_filtered(author.as_deref(), &query, 25)
                 .await
                 .map(|models| {
                     models
@@ -1055,6 +1093,78 @@ impl ChatStore for StorageStore {
                 })
         })
         .await
+    }
+
+    async fn list_strata_catalog(
+        &self,
+    ) -> std::result::Result<Vec<tessari_chat_ui::model_tabs::StrataCatalogRow>, String> {
+        bridge(async move {
+            let items =
+                tessari_chat_infrastructure::engines::strata_python::fetch_strata_catalog().await?;
+            Ok(items
+                .into_iter()
+                .map(|item| tessari_chat_ui::model_tabs::StrataCatalogRow {
+                    family: item.family,
+                    family_title: item.family_title,
+                    model: item.model,
+                    catalog_id: item.catalog_id,
+                    about: item.about,
+                    download_bytes: item.download_bytes,
+                    ram_needed_gb: item.ram_needed_gb,
+                    on_this_pc: item.on_this_pc,
+                    installed: item.installed,
+                })
+                .collect())
+        })
+        .await
+    }
+
+    fn download_strata_model(
+        &self,
+        family: String,
+        model: String,
+        catalog_id: String,
+        expected_total: u64,
+    ) -> futures::stream::BoxStream<'static, std::result::Result<DownloadEvent, String>> {
+        let root = self
+            .discovery
+            .tessari_root()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(std::env::temp_dir);
+        let raw_folder = if catalog_id.trim().is_empty() {
+            format!("{family}-{model}")
+        } else {
+            catalog_id
+        };
+        let folder = tessari_chat_infrastructure::engines::strata_catalog::safe_model_folder_name(
+            &raw_folder,
+        );
+        let models_dir = root.join("strata").join(folder);
+        let stream = {
+            let _runtime = tokio_runtime().enter();
+            tessari_chat_infrastructure::engines::strata_download_stream::download_strata_stream(
+                &family,
+                &model,
+                models_dir,
+                expected_total,
+            )
+        };
+        use futures::StreamExt;
+        stream
+            .map(|event| {
+                event.map(|progress| match progress {
+                    tessari_chat_infrastructure::hf::DownloadProgress::Total(total) => {
+                        DownloadEvent::Total { total }
+                    }
+                    tessari_chat_infrastructure::hf::DownloadProgress::Bytes(downloaded) => {
+                        DownloadEvent::Progress { downloaded }
+                    }
+                    tessari_chat_infrastructure::hf::DownloadProgress::Finished(_) => {
+                        DownloadEvent::Finished
+                    }
+                })
+            })
+            .boxed()
     }
 
     async fn catalog_files(
@@ -1492,32 +1602,24 @@ impl ChatStore for StorageStore {
             .tessari_root()
             .map(|root| root.to_path_buf())
             .unwrap_or_else(std::env::temp_dir);
-        // hf::download_file spawns its segment tasks with tokio::spawn, which
-        // needs a reactor: constructing the stream on the GPUI executor would
-        // panic (the earlier SIGABRT class). Enter the shared runtime for the
-        // construction; the stream itself is executor-agnostic afterwards.
-        let stream = {
-            let _runtime = tokio_runtime().enter();
-            tessari_chat_infrastructure::hf::download_file(repo_id, &file, dest_dir)
-        };
-        // hf::download_file already runs on the shared tokio runtime; here we
-        // only translate its event type.
-        use futures::StreamExt;
-        stream
-            .map(|event| {
-                event.map(|progress| match progress {
-                    tessari_chat_infrastructure::hf::DownloadProgress::Total(total) => {
-                        DownloadEvent::Total { total }
-                    }
-                    tessari_chat_infrastructure::hf::DownloadProgress::Bytes(downloaded) => {
-                        DownloadEvent::Progress { downloaded }
-                    }
-                    tessari_chat_infrastructure::hf::DownloadProgress::Finished(_) => {
-                        DownloadEvent::Finished
-                    }
-                })
-            })
-            .boxed()
+        self.stream_hf_download(repo_id, file, dest_dir)
+    }
+
+    fn download_tessari_ai_model(
+        &self,
+        repo_id: &str,
+        file: String,
+    ) -> futures::stream::BoxStream<'static, std::result::Result<DownloadEvent, String>> {
+        let root = self
+            .discovery
+            .tessari_root()
+            .map(|root| root.to_path_buf())
+            .unwrap_or_else(std::env::temp_dir);
+        let repo_name = repo_id.rsplit('/').next().unwrap_or(repo_id);
+        let folder =
+            tessari_chat_infrastructure::engines::strata_catalog::safe_model_folder_name(repo_name);
+        let dest_dir = root.join("tessari.ai").join(folder);
+        self.stream_hf_download(repo_id, file, dest_dir)
     }
 
     async fn append_user_message(
@@ -1589,7 +1691,7 @@ impl ChatStore for StorageStore {
             .map(|model| ModelListItem {
                 name: model.name,
                 path: model.path.to_string_lossy().into_owned(),
-                size_mb: model.size_bytes / 1_048_576,
+                size_bytes: model.size_bytes,
                 source: model.source.as_str(),
                 publisher: model.publisher,
                 engine: match route_load(&model.path) {
@@ -1608,6 +1710,14 @@ impl ChatStore for StorageStore {
         // (an unbridged `tokio::process` here panicked with "no reactor
         // running" and aborted the app at startup).
         if let Some(binary) = tessari_chat_infrastructure::engines::resolve_strata() {
+            let disk_map = bridge(async {
+                Ok::<_, String>(
+                    tessari_chat_infrastructure::engines::strata_python::fetch_strata_installed_disk_bytes()
+                        .await,
+                )
+            })
+            .await
+            .unwrap_or_default();
             let listing = bridge(async move {
                 let output = tokio::process::Command::new(&binary)
                     .args(["models", "list"])
@@ -1624,10 +1734,26 @@ impl ChatStore for StorageStore {
                 for model in
                     tessari_chat_infrastructure::engines::strata_models::parse_models_list(&stdout)
                 {
+                    let size_bytes = disk_map
+                        .get(&model.name)
+                        .copied()
+                        .filter(|bytes| *bytes > 0)
+                        .unwrap_or_else(|| {
+                            tessari_chat_infrastructure::engines::strata_models::install_config(
+                                &model.name,
+                            )
+                            .and_then(|path| std::fs::read_to_string(path).ok())
+                            .map(|text| {
+                                tessari_chat_infrastructure::engines::strata_catalog::fallback_config_size_bytes(
+                                    &text,
+                                )
+                            })
+                            .unwrap_or(0)
+                        });
                     items.push(ModelListItem {
                         name: model.name.clone(),
                         path: format!("strata://{}", model.size),
-                        size_mb: 0,
+                        size_bytes,
                         source: "strata",
                         publisher: None,
                         engine: "Strata",

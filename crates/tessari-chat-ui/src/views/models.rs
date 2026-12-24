@@ -21,8 +21,8 @@ pub struct ModelListItem {
     pub name: String,
     /// Absolute path.
     pub path: String,
-    /// Size in megabytes.
-    pub size_mb: u64,
+    /// Exact size in bytes (0 only when size cannot be determined).
+    pub size_bytes: u64,
     /// Which program's layout it came from.
     pub source: &'static str,
     /// Publisher from the GGUF header, when known.
@@ -326,29 +326,73 @@ pub(super) fn library_panel(
                 ),
         );
 
-    let (downloaded, found): (Vec<&ModelListItem>, Vec<&ModelListItem>) = this
-        .state
-        .models
-        .iter()
-        .partition(|model| model.source == DOWNLOADED_SOURCE);
-    panel = panel
-        .child(model_section_label("Downloaded", downloaded.len(), theme))
-        .children(
-            downloaded
+    panel = panel.child(super::model_tab_views::model_tab_chips(
+        this,
+        this.state.library_tab,
+        true,
+        theme,
+        cx,
+    ));
+    match this.state.library_tab {
+        crate::model_tabs::ModelTab::All => {
+            let (downloaded, found): (Vec<&ModelListItem>, Vec<&ModelListItem>) = this
+                .state
+                .models
                 .iter()
-                .map(|model| library_row(this, model, theme, cx)),
-        );
-    panel = panel
-        .child(model_section_label(
-            "Found on this computer",
-            found.len(),
-            theme,
-        ))
-        .children(
-            found
+                .partition(|model| model.source == DOWNLOADED_SOURCE);
+            panel = panel
+                .child(model_section_label("Downloaded", downloaded.len(), theme))
+                .children(
+                    downloaded
+                        .iter()
+                        .map(|model| library_row(this, model, theme, cx)),
+                );
+            panel = panel
+                .child(model_section_label(
+                    "Found on this computer",
+                    found.len(),
+                    theme,
+                ))
+                .children(
+                    found
+                        .iter()
+                        .map(|model| library_row(this, model, theme, cx)),
+                );
+        }
+        tab => {
+            let matching: Vec<&ModelListItem> = this
+                .state
+                .models
                 .iter()
-                .map(|model| library_row(this, model, theme, cx)),
-        );
+                .filter(|model| {
+                    crate::model_tabs::library_tab_matches(
+                        tab,
+                        model.source,
+                        model.engine,
+                        model.publisher.as_deref(),
+                        &model.path,
+                    )
+                })
+                .collect();
+            if matching.is_empty() {
+                let hint = match tab {
+                    crate::model_tabs::ModelTab::TessariAi => {
+                        "No Tessari.AI models yet. Download them from Model Search -> Tessari.AI (saved to models/tessari.ai/)."
+                    }
+                    _ => "No Strata models found yet. Download them from Model Search -> Strata.",
+                };
+                panel = panel.child(div().text_sm().text_color(t.text_secondary).child(hint));
+            } else {
+                panel = panel
+                    .child(model_section_label(tab.label(), matching.len(), theme))
+                    .children(
+                        matching
+                            .iter()
+                            .map(|model| library_row(this, model, theme, cx)),
+                    );
+            }
+        }
+    }
     panel
 }
 
@@ -1058,7 +1102,7 @@ fn library_row(
     let t = theme.colors;
     let expanded = this.state.expanded_models.contains(&model.path);
     let path = model.path.clone();
-    let size_gb = model.size_mb as f64 / 1024.0;
+    let size_label = crate::model_tabs::download_size_label(model.size_bytes);
 
     let mut info = v_flex()
         .id(SharedString::from(format!("model-row-{}", model.path)))
@@ -1075,7 +1119,7 @@ fn library_row(
                 .child(model.name.clone()),
         )
         .child({
-            let mut subtitle = format!("{} · {} · {:.1} GB", model.engine, model.source, size_gb);
+            let mut subtitle = format!("{} · {} · {}", model.engine, model.source, size_label);
             if let Some(publisher) = &model.publisher {
                 subtitle = format!("{publisher} · {subtitle}");
             }

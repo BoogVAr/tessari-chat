@@ -2,10 +2,12 @@
 
 mod chat_tree;
 mod engines;
+mod model_tab_views;
 mod models;
 mod monitor;
 mod root;
 mod search;
+mod search_options;
 mod settings;
 mod sidebar;
 mod skills_view;

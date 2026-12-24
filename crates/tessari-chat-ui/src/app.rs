@@ -223,6 +223,14 @@ pub struct AppState {
     pub downloads: Vec<ActiveDownload>,
     /// Whether the downloads queue window is visible.
     pub show_downloads: bool,
+    pub catalog_tab: crate::model_tabs::ModelTab,
+    pub library_tab: crate::model_tabs::ModelTab,
+    pub strata_catalog: Vec<crate::model_tabs::StrataCatalogRow>,
+    pub strata_catalog_loading: bool,
+    pub strata_catalog_loaded: bool,
+    pub sidebar_more_open: bool,
+    pub copy_toast_visible: bool,
+    pub copy_toast_seq: u64,
 }
 
 /// Composer effort selector (strata-style reasoning effort). Wired into the
@@ -587,6 +595,22 @@ pub enum Message {
     CatalogFilesLoaded(Vec<CatalogFileInfo>),
     /// Toggles the download-file select menu.
     ToggleCatalogFileMenu,
+    /// Selects the active search tab (`All`, `Tessari.AI`, `Strata`).
+    SelectCatalogTab(crate::model_tabs::ModelTab),
+    /// Selects the active Library tab.
+    SelectLibraryTab(crate::model_tabs::ModelTab),
+    /// Marks the Strata catalog load as started.
+    StrataCatalogLoading,
+    /// Delivers loaded Strata catalog rows.
+    StrataCatalogLoaded(Vec<crate::model_tabs::StrataCatalogRow>),
+    /// Toggles the sidebar `More` popup menu.
+    ToggleSidebarMore,
+    /// Closes the sidebar `More` popup menu.
+    CloseSidebarMore,
+    /// Shows the centered `Copied` toast with a new sequence number.
+    ShowCopyToast,
+    /// Hides the `Copied` toast only if its sequence is still current.
+    HideCopyToast(u64),
     /// Chooses which GGUF file the Download button fetches.
     SetCatalogDownloadChoice(String),
     /// A file download started.
@@ -845,7 +869,10 @@ impl AppState {
             }
             Message::FilterChanged(filter) => self.chat_filter = filter,
             Message::EngineLabel(label) => self.engine_label = Some(label),
-            Message::Nav(nav) => self.nav = nav,
+            Message::Nav(nav) => {
+                self.nav = nav;
+                self.sidebar_more_open = false;
+            }
             Message::ModelsLoaded(models) => {
                 self.models = models;
                 self.models_loaded = true;
@@ -958,6 +985,30 @@ impl AppState {
                 self.catalog_download_choice =
                     self.catalog_files.first().map(|file| file.name.clone());
                 self.catalog_file_menu_open = false;
+            }
+            Message::SelectCatalogTab(tab) => {
+                self.catalog_tab = tab;
+                self.catalog_selected = None;
+                self.catalog_files = Vec::new();
+                self.catalog_file_menu_open = false;
+            }
+            Message::SelectLibraryTab(tab) => self.library_tab = tab,
+            Message::StrataCatalogLoading => self.strata_catalog_loading = true,
+            Message::StrataCatalogLoaded(rows) => {
+                self.strata_catalog = rows;
+                self.strata_catalog_loading = false;
+                self.strata_catalog_loaded = true;
+            }
+            Message::ToggleSidebarMore => self.sidebar_more_open = !self.sidebar_more_open,
+            Message::CloseSidebarMore => self.sidebar_more_open = false,
+            Message::ShowCopyToast => {
+                self.copy_toast_seq = self.copy_toast_seq.wrapping_add(1);
+                self.copy_toast_visible = true;
+            }
+            Message::HideCopyToast(seq) => {
+                if self.copy_toast_seq == seq {
+                    self.copy_toast_visible = false;
+                }
             }
             Message::ToggleCatalogFileMenu => {
                 self.catalog_file_menu_open = !self.catalog_file_menu_open;
@@ -1232,6 +1283,42 @@ fn now_millis() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
         .unwrap_or_default()
+}
+
+/// Bottom bar primary sections: (section, label, monochrome text icon).
+pub fn sidebar_primary_nav() -> [(NavSection, &'static str, &'static str); 4] {
+    [
+        (NavSection::Library, "Library", "\u{2b21}"),
+        (NavSection::ModelSearch, "Search", "\u{2315}"),
+        (NavSection::Monitor, "Monitor", "\u{25f7}"),
+        (NavSection::Settings, "Settings", "\u{2699}"),
+    ]
+}
+
+/// Sections moved under the bottom bar `More` popup menu.
+pub fn sidebar_more_nav() -> [(NavSection, &'static str, &'static str); 3] {
+    [
+        (NavSection::Chats, "Chats", "\u{25a4}"),
+        (NavSection::Engines, "Engines", "\u{25a3}"),
+        (NavSection::Skills, "Skills", "\u{2692}"),
+    ]
+}
+
+/// Text to send again for a message row: the user message itself, or the nearest preceding user turn for an assistant reply.
+pub fn resend_target_text(
+    messages: &[tessari_chat_core::chats::ChatMessage],
+    target: tessari_chat_types::MessageId,
+) -> Option<String> {
+    use tessari_chat_core::chats::Role;
+    let position = messages.iter().position(|m| m.id() == target)?;
+    if messages[position].role() == Role::User {
+        return Some(messages[position].content().to_string());
+    }
+    messages[..position]
+        .iter()
+        .rev()
+        .find(|m| m.role() == Role::User)
+        .map(|m| m.content().to_string())
 }
 
 #[cfg(test)]
@@ -1566,5 +1653,137 @@ mod tests {
         assert_eq!(reply.live_drafts.len(), 2);
         assert_eq!(reply.live_drafts[0].bytes, 35);
         assert_eq!(reply.live_drafts[1].target, "b.rs");
+    }
+
+    #[test]
+    fn model_tabs_update_independently_and_strata_catalog_lifecycle() {
+        use crate::model_tabs::{ModelTab, StrataCatalogRow};
+        let mut state = AppState::default();
+        assert_eq!(state.catalog_tab, ModelTab::All);
+        assert_eq!(state.library_tab, ModelTab::All);
+
+        state.update(Message::SelectLibraryTab(ModelTab::Strata));
+        assert_eq!(state.library_tab, ModelTab::Strata);
+        assert_eq!(state.catalog_tab, ModelTab::All);
+
+        state.catalog_selected = Some("org/repo".to_string());
+        state.update(Message::SelectCatalogTab(ModelTab::TessariAi));
+        assert_eq!(state.catalog_tab, ModelTab::TessariAi);
+        assert_eq!(state.library_tab, ModelTab::Strata);
+        assert_eq!(state.catalog_selected, None);
+
+        state.update(Message::StrataCatalogLoading);
+        assert!(state.strata_catalog_loading);
+        assert!(!state.strata_catalog_loaded);
+        let row = StrataCatalogRow {
+            family: "qwen".to_string(),
+            family_title: "Qwen".to_string(),
+            model: "Q2_0".to_string(),
+            catalog_id: "q2_0".to_string(),
+            about: "a".to_string(),
+            download_bytes: 100,
+            ram_needed_gb: None,
+            on_this_pc: "fits".to_string(),
+            installed: false,
+        };
+        state.update(Message::StrataCatalogLoaded(vec![row.clone()]));
+        assert!(!state.strata_catalog_loading);
+        assert!(state.strata_catalog_loaded);
+        assert_eq!(state.strata_catalog, vec![row]);
+    }
+
+    #[test]
+    fn sidebar_bottom_nav_split_and_more_popup_transitions() {
+        let primary = sidebar_primary_nav();
+        assert_eq!(
+            primary.map(|(_, label, _)| label),
+            ["Library", "Search", "Monitor", "Settings"]
+        );
+        assert_eq!(
+            primary.map(|(s, _, _)| s),
+            [
+                NavSection::Library,
+                NavSection::ModelSearch,
+                NavSection::Monitor,
+                NavSection::Settings
+            ]
+        );
+        let more = sidebar_more_nav();
+        assert_eq!(
+            more.map(|(s, _, _)| s),
+            [NavSection::Chats, NavSection::Engines, NavSection::Skills]
+        );
+
+        let mut state = AppState::default();
+        assert!(!state.sidebar_more_open);
+        state.update(Message::ToggleSidebarMore);
+        assert!(state.sidebar_more_open);
+        state.update(Message::ToggleSidebarMore);
+        assert!(!state.sidebar_more_open);
+        state.update(Message::ToggleSidebarMore);
+        assert!(state.sidebar_more_open);
+        state.update(Message::Nav(NavSection::Skills));
+        assert!(!state.sidebar_more_open);
+        assert_eq!(state.nav, NavSection::Skills);
+        state.update(Message::ToggleSidebarMore);
+        state.update(Message::CloseSidebarMore);
+        assert!(!state.sidebar_more_open);
+    }
+
+    #[test]
+    fn copy_toast_only_hides_for_latest_sequence() {
+        let mut state = AppState::default();
+        assert!(!state.copy_toast_visible);
+        state.update(Message::ShowCopyToast);
+        assert!(state.copy_toast_visible);
+        let first = state.copy_toast_seq;
+        state.update(Message::ShowCopyToast);
+        let second = state.copy_toast_seq;
+        assert!(second > first);
+        state.update(Message::HideCopyToast(first));
+        assert!(
+            state.copy_toast_visible,
+            "stale timer must not hide newer toast"
+        );
+        state.update(Message::HideCopyToast(second));
+        assert!(!state.copy_toast_visible);
+    }
+
+    #[test]
+    fn resend_target_text_picks_user_message_or_preceding_user_turn() {
+        use tessari_chat_core::chats::{ChatMessage, Role};
+        let mk = |role, text: &str| {
+            ChatMessage::new(
+                tessari_chat_types::MessageId::new(),
+                tessari_chat_types::ChatId::new(),
+                role,
+                text,
+                std::time::SystemTime::now(),
+            )
+            .expect("valid message")
+        };
+        let u1 = mk(Role::User, "first question");
+        let u1_id = u1.id();
+        let a1 = mk(Role::Assistant, "first answer");
+        let a1_id = a1.id();
+        let u2 = mk(Role::User, "second question");
+        let u2_id = u2.id();
+        let messages = vec![u1, a1, u2];
+        assert_eq!(
+            resend_target_text(&messages, u1_id).as_deref(),
+            Some("first question")
+        );
+        assert_eq!(
+            resend_target_text(&messages, a1_id).as_deref(),
+            Some("first question")
+        );
+        assert_eq!(
+            resend_target_text(&messages, u2_id).as_deref(),
+            Some("second question")
+        );
+        assert_eq!(
+            resend_target_text(&messages, tessari_chat_types::MessageId::new()),
+            None
+        );
     }
 }

@@ -54,6 +54,48 @@ pub trait ChatStore: Send + Sync {
         query: &str,
     ) -> std::result::Result<Vec<crate::app::ModelSearchItem>, String>;
 
+    /// Searches HF models optionally restricted to one `author` account.
+    async fn search_catalog_author(
+        &self,
+        author: Option<String>,
+        query: &str,
+    ) -> std::result::Result<Vec<crate::app::ModelSearchItem>, String> {
+        let _ = author;
+        self.search_catalog(query).await
+    }
+
+    /// Fetches the official Strata catalog with full download byte sizes.
+    async fn list_strata_catalog(
+        &self,
+    ) -> std::result::Result<Vec<crate::model_tabs::StrataCatalogRow>, String> {
+        Err("Strata catalog is unavailable in this store".to_string())
+    }
+
+    /// Downloads a full Strata model set into `<models>/strata/<catalog_id>` via `strata install`.
+    fn download_strata_model(
+        &self,
+        family: String,
+        model: String,
+        catalog_id: String,
+        expected_total: u64,
+    ) -> futures::stream::BoxStream<'static, std::result::Result<DownloadEvent, String>> {
+        let _ = (family, model, catalog_id, expected_total);
+        use futures::StreamExt;
+        futures::stream::once(async {
+            Err("Strata downloads are unavailable in this store".to_string())
+        })
+        .boxed()
+    }
+
+    /// Downloads one HF file into `<models>/tessari.ai/<repo_name>` for the Tessari.AI tab.
+    fn download_tessari_ai_model(
+        &self,
+        repo_id: &str,
+        file: String,
+    ) -> futures::stream::BoxStream<'static, std::result::Result<DownloadEvent, String>> {
+        self.download_model(repo_id, file)
+    }
+
     /// Lists the GGUF files (quant variants) of a catalog repo.
     async fn catalog_files(
         &self,
@@ -414,6 +456,13 @@ impl RootView {
             cx.new(|cx| InputState::new(window, cx).placeholder("Model name (e.g. qwen2.5)"));
         let catalog_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search models on Hugging Face…"));
+        cx.subscribe(
+            &catalog_search_input,
+            |_this, _input, _event: &InputEvent, cx| {
+                cx.notify();
+            },
+        )
+        .detach();
         let mut view = Self {
             state: AppState::default(),
             store: store.clone(),
@@ -535,7 +584,21 @@ impl RootView {
             }
             _ => {}
         }
+        let selected_catalog_tab = match &message {
+            Message::SelectCatalogTab(tab) => Some(*tab),
+            _ => None,
+        };
         self.state.update(message);
+        if let Some(tab) = selected_catalog_tab {
+            match tab {
+                crate::model_tabs::ModelTab::Strata => {
+                    if !self.state.strata_catalog_loaded && !self.state.strata_catalog_loading {
+                        self.load_strata_catalog(cx);
+                    }
+                }
+                _ => self.run_catalog_search(cx),
+            }
+        }
         cx.notify();
     }
 
@@ -805,10 +868,26 @@ impl RootView {
                     div()
                         .id(copy_id)
                         .role(gpui::Role::Button)
+                        .aria_label("Copy message")
                         .cursor_pointer()
                         .child("\u{29c9}")
                         .on_click(cx.listener(move |this, _event, _window, cx| {
                             this.copy_message(message_id, cx);
+                        })),
+                )
+                .child(
+                    div()
+                        .id(retry_id)
+                        .role(gpui::Role::Button)
+                        .aria_label(if is_assistant {
+                            "Retry reply"
+                        } else {
+                            "Send message again"
+                        })
+                        .cursor_pointer()
+                        .child("\u{27f3}")
+                        .on_click(cx.listener(move |this, _event, window, cx| {
+                            this.resend_message(message_id, window, cx);
                         })),
                 );
             if !is_assistant {
@@ -816,18 +895,6 @@ impl RootView {
                 // its actions must sit under it, not on
                 // the far left of the window.
                 actions = actions.justify_end();
-            }
-            if is_assistant {
-                actions = actions.child(
-                    div()
-                        .id(retry_id)
-                        .role(gpui::Role::Button)
-                        .cursor_pointer()
-                        .child("\u{27f3}")
-                        .on_click(cx.listener(move |this, _event, window, cx| {
-                            this.retry_message(message_id, window, cx);
-                        })),
-                );
             }
             column = column.child(actions);
             if is_assistant {
@@ -1372,17 +1439,112 @@ impl RootView {
 
     /// Runs the online catalog search from the search box.
     pub(crate) fn run_catalog_search(&mut self, cx: &mut Context<Self>) {
+        if self.state.catalog_tab == crate::model_tabs::ModelTab::Strata {
+            cx.notify();
+            return;
+        }
         let query = self.catalog_search_input.read(cx).value().to_string();
+        let author = if self.state.catalog_tab == crate::model_tabs::ModelTab::TessariAi {
+            Some("tessari-ai".to_string())
+        } else {
+            None
+        };
         self.dispatch(Message::CatalogSearchStarted, cx);
         let store = self.store.clone();
         cx.spawn(async move |this, cx| {
-            let message = match store.search_catalog(&query).await {
+            let message = match store.search_catalog_author(author, &query).await {
                 Ok(results) => Message::CatalogSearched(results),
                 Err(error) => Message::Error(error),
             };
             let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
         })
         .detach();
+    }
+
+    /// Loads (or refreshes) the official Strata catalog on a background worker.
+    pub(crate) fn load_strata_catalog(&mut self, cx: &mut Context<Self>) {
+        if self.state.strata_catalog_loading {
+            return;
+        }
+        self.dispatch(Message::StrataCatalogLoading, cx);
+        let store = self.store.clone();
+        cx.spawn(
+            async move |this, cx| match store.list_strata_catalog().await {
+                Ok(rows) => {
+                    let _ = this.update(&mut *cx, |this, cx| {
+                        this.dispatch(Message::StrataCatalogLoaded(rows), cx)
+                    });
+                }
+                Err(error) => {
+                    let _ = this.update(&mut *cx, |this, cx| {
+                        this.dispatch(Message::StrataCatalogLoaded(Vec::new()), cx);
+                        this.dispatch(Message::Error(error), cx);
+                    });
+                }
+            },
+        )
+        .detach();
+    }
+
+    /// Starts an official full Strata model download into `models/strata/<model>`.
+    pub(crate) fn download_strata_row(
+        &mut self,
+        row: crate::model_tabs::StrataCatalogRow,
+        cx: &mut Context<Self>,
+    ) {
+        let key = format!("strata/{}", row.catalog_id);
+        self.dispatch(
+            Message::DownloadStarted {
+                key: key.clone(),
+                file_name: row.catalog_id.clone(),
+                engine: "Strata".to_string(),
+            },
+            cx,
+        );
+        let store = self.store.clone();
+        let task_key = key.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let mut stream = store.download_strata_model(
+                row.family,
+                row.model,
+                row.catalog_id,
+                row.download_bytes,
+            );
+            use futures::StreamExt;
+            while let Some(event) = stream.next().await {
+                let message = match event {
+                    Ok(DownloadEvent::Total { total }) => Message::DownloadTotal {
+                        key: task_key.clone(),
+                        total,
+                    },
+                    Ok(DownloadEvent::Progress { downloaded }) => Message::DownloadProgress {
+                        key: task_key.clone(),
+                        downloaded,
+                    },
+                    Ok(DownloadEvent::Finished) => Message::DownloadFinished {
+                        key: task_key.clone(),
+                    },
+                    Err(error) => Message::Error(error),
+                };
+                let done = matches!(
+                    message,
+                    Message::DownloadFinished { .. } | Message::Error(_)
+                );
+                let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+                if done {
+                    break;
+                }
+            }
+            let _ = this.update(&mut *cx, |this, cx| this.reload_models(cx));
+            let refreshed = store.list_strata_catalog().await;
+            let _ = this.update(&mut *cx, |this, cx| {
+                if let Ok(rows) = refreshed {
+                    this.dispatch(Message::StrataCatalogLoaded(rows), cx);
+                }
+                this.download_tasks.remove(&task_key);
+            });
+        });
+        self.download_tasks.insert(key, task);
     }
 
     /// Expands a catalog repo and loads its GGUF file list.
@@ -1426,10 +1588,15 @@ impl RootView {
             },
             cx,
         );
+        let is_tessari_ai = self.state.catalog_tab == crate::model_tabs::ModelTab::TessariAi;
         let store = self.store.clone();
         let task_key = key.clone();
         let task = cx.spawn(async move |this, cx| {
-            let mut stream = store.download_model(&repo, file);
+            let mut stream = if is_tessari_ai {
+                store.download_tessari_ai_model(&repo, file)
+            } else {
+                store.download_model(&repo, file)
+            };
             use futures::StreamExt;
             while let Some(event) = stream.next().await {
                 let message = match event {
@@ -1499,27 +1666,33 @@ impl RootView {
             .map(|message| message.content().to_string());
         if let Some(text) = text {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            self.dispatch(Message::ShowCopyToast, cx);
+            let seq = self.state.copy_toast_seq;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1500))
+                    .await;
+                let _ = this.update(&mut *cx, |this, cx| {
+                    this.dispatch(Message::HideCopyToast(seq), cx)
+                });
+            })
+            .detach();
         }
     }
 
-    /// Re-sends the user message that preceded this assistant reply
-    /// (the "Retry" action under a reply).
-    pub(crate) fn retry_message(
+    /// Sends a message's text again: the user message itself, or the user turn preceding an assistant reply.
+    pub(crate) fn resend_message(
         &mut self,
         message_id: tessari_chat_types::MessageId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let preceding_user = self.state.chats.iter().find_map(|chat| {
-            let messages = chat.messages();
-            let position = messages.iter().position(|m| m.id() == message_id)?;
-            messages[..position]
-                .iter()
-                .rev()
-                .find(|m| m.role() == tessari_chat_core::chats::Role::User)
-                .map(|m| m.content().to_string())
-        });
-        let Some(content) = preceding_user else {
+        let target_text = self
+            .state
+            .chats
+            .iter()
+            .find_map(|chat| crate::app::resend_target_text(chat.messages(), message_id));
+        let Some(content) = target_text else {
             return;
         };
         self.composer
@@ -3360,6 +3533,31 @@ impl RootView {
                 .into_any_element()
         });
 
+        let copy_toast = self.state.copy_toast_visible.then(|| {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .id("copy-toast")
+                        .role(gpui::Role::Status)
+                        .aria_label("Message copied")
+                        .rounded(px(theme.radius_card))
+                        .border_1()
+                        .border_color(t.accent)
+                        .bg(t.surface_raised)
+                        .px_4()
+                        .py_2p5()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.text_primary)
+                        .child("Copied"),
+                )
+        });
+
         let downloads_window_el = self
             .state
             .show_downloads
@@ -3368,6 +3566,7 @@ impl RootView {
         // First visit to Model Search preloads the popular list (empty query
         // sorts by downloads on the API side).
         if self.state.nav == crate::app::NavSection::ModelSearch
+            && self.state.catalog_tab == crate::model_tabs::ModelTab::All
             && !self.state.catalog_searched
             && !self.state.catalog_searching
         {
@@ -3455,19 +3654,15 @@ impl RootView {
                                                     .child(engine_label.clone()),
                                             )
                                             .child(top_bar_stats(&self.state, &theme))
-                                            .child(download_badge(&self.state, &theme, cx))
-                                            .child(
-                                                Button::new("choose-model")
-                                                    .outline()
-                                                    .label("Choose a model"),
-                                            ),
+                                            .child(download_badge(&self.state, &theme, cx)),
                                     ),
                             )
                             .children(error_banner)
                             .child(conversation),
                     )
                     .children(confirm_dialog)
-                    .children(downloads_window_el),
+                    .children(downloads_window_el)
+                    .children(copy_toast),
             )
     }
 }

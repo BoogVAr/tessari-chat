@@ -125,13 +125,24 @@ impl Drop for DownloadStream {
 }
 
 /// Searches public HF models.
-pub async fn search_models(query: &str, limit: usize) -> Result<Vec<HfModel>, String> {
-    let url = format!(
-        "{}/models?search={}&sort=downloads&direction=-1&limit={}",
-        HF_API,
-        urlencoding(query),
-        limit
-    );
+pub fn models_search_url(author: Option<&str>, query: &str, limit: usize) -> String {
+    let mut url = format!("{HF_API}/models?sort=downloads&direction=-1&limit={limit}");
+    if let Some(author) = author.map(str::trim).filter(|a| !a.is_empty()) {
+        url.push_str(&format!("&author={}", urlencoding(author)));
+    }
+    let query = query.trim();
+    if !query.is_empty() {
+        url.push_str(&format!("&search={}", urlencoding(query)));
+    }
+    url
+}
+
+pub async fn search_models_filtered(
+    author: Option<&str>,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<HfModel>, String> {
+    let url = models_search_url(author, query, limit);
     let response = reqwest::Client::new()
         .get(&url)
         .send()
@@ -142,6 +153,10 @@ pub async fn search_models(query: &str, limit: usize) -> Result<Vec<HfModel>, St
         .json::<Vec<HfModel>>()
         .await
         .map_err(|error| error.to_string())
+}
+
+pub async fn search_models(query: &str, limit: usize) -> Result<Vec<HfModel>, String> {
+    search_models_filtered(None, query, limit).await
 }
 
 /// Downloads one file from a repo into `dest_dir`, streaming progress events.
@@ -419,6 +434,33 @@ fn urlencoding(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn models_search_url_filters_author_and_handles_blank_query() {
+        let all = models_search_url(None, "", 25);
+        assert!(
+            all.starts_with("https://huggingface.co/api/models?"),
+            "{all}"
+        );
+        assert!(
+            !all.contains("author="),
+            "All tab must not filter author: {all}"
+        );
+        assert!(
+            !all.contains("search="),
+            "blank query omits search param: {all}"
+        );
+        assert!(all.contains("limit=25"), "{all}");
+
+        let tessari = models_search_url(Some("tessari-ai"), "", 25);
+        assert!(tessari.contains("author=tessari-ai"), "{tessari}");
+        assert!(!tessari.contains("search="), "{tessari}");
+
+        let q = models_search_url(Some("tessari-ai"), "my model", 10);
+        assert!(q.contains("author=tessari-ai"), "{q}");
+        assert!(q.contains("search=my%20model"), "{q}");
+        assert!(q.contains("limit=10"), "{q}");
+    }
 
     #[test]
     fn urlencodes_query() {
