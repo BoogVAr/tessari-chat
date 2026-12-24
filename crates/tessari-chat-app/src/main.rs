@@ -9,6 +9,111 @@ use tessari_chat_ui::views::RootView;
 
 use tessari_chat_app::{tokio_runtime, Error, Result, StorageStore};
 
+/// Commands the tray menu/thread send to the app.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy)]
+enum TrayCommand {
+    /// Bring the (possibly hidden) window back.
+    Show,
+    /// Terminate the app (the on_app_quit hook shuts the engine down).
+    Quit,
+}
+
+/// Installs the status-bar tray icon (Show / Quit menu) for the process
+/// lifetime. The tray thread only sends [`TrayCommand`]s over a channel; an
+/// `App::spawn` task on the main thread applies them, so no `Rc`-bound GPUI
+/// handle ever crosses a thread boundary. The tray thread blocks on the
+/// menu channel — that is its only job, no runtime worker is occupied.
+#[cfg(target_os = "macos")]
+fn setup_tray(sender: futures::channel::mpsc::UnboundedSender<TrayCommand>) {
+    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::{Icon, TrayIconBuilder, TrayIconEvent};
+
+    // 32×32 accent square with a transparent margin, drawn pixel by pixel —
+    // no icon asset needed.
+    let size = 32_usize;
+    let mut rgba = vec![0_u8; size * size * 4];
+    for y in 0..size {
+        for x in 0..size {
+            let inside = (3..29).contains(&x) && (3..29).contains(&y);
+            let offset = (y * size + x) * 4;
+            if inside {
+                rgba[offset] = 0x7c; // R — the app accent (#7C6CFF)
+                rgba[offset + 1] = 0x6c;
+                rgba[offset + 2] = 0xff;
+                rgba[offset + 3] = 0xff;
+            }
+        }
+    }
+    let icon = match Icon::from_rgba(rgba, 32, 32) {
+        Ok(icon) => icon,
+        Err(error) => {
+            eprintln!("tray icon build failed: {error}");
+            return;
+        }
+    };
+    let menu = Menu::new();
+    let show = MenuItem::with_id("tray-show", "Show tessari-chat", true, None);
+    let quit = MenuItem::with_id("tray-quit", "Quit tessari-chat", true, None);
+    if menu
+        .append_items(&[&show, &PredefinedMenuItem::separator(), &quit])
+        .is_err()
+    {
+        eprintln!("tray menu build failed");
+        return;
+    }
+    let tray = match TrayIconBuilder::new()
+        .with_tooltip("tessari-chat")
+        .with_icon(icon)
+        .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
+        .with_menu_on_right_click(true)
+        .build()
+    {
+        Ok(tray) => tray,
+        Err(error) => {
+            eprintln!("tray install failed: {error}");
+            return;
+        }
+    };
+    // Keep the tray alive for the whole process.
+    Box::leak(Box::new(tray));
+
+    std::thread::Builder::new()
+        .name("tray-events".to_string())
+        .spawn(move || {
+            let menu_rx = MenuEvent::receiver();
+            let tray_rx = TrayIconEvent::receiver();
+            let sender = sender;
+            while let Ok(event) = menu_rx.recv() {
+                while let Ok(click) = tray_rx.try_recv() {
+                    if matches!(
+                        click,
+                        TrayIconEvent::DoubleClick {
+                            button: tray_icon::MouseButton::Left,
+                            ..
+                        }
+                    ) {
+                        let _ = sender.unbounded_send(TrayCommand::Show);
+                    }
+                }
+                let command = match event.id.as_ref() {
+                    "tray-show" => Some(TrayCommand::Show),
+                    "tray-quit" => Some(TrayCommand::Quit),
+                    _ => None,
+                };
+                if let Some(command) = command {
+                    let quit = matches!(command, TrayCommand::Quit);
+                    let _ = sender.unbounded_send(command);
+                    if quit {
+                        break;
+                    }
+                }
+            }
+        })
+        .expect("tray event thread");
+}
+
 /// Resolves the data root: env override, else `~/.tessari.ai/tessari-chat`.
 fn data_root() -> Result<PathBuf> {
     if let Ok(custom) = std::env::var(tessari_chat_constants::DATA_ROOT_ENV) {
@@ -187,6 +292,29 @@ fn main() -> Result<()> {
             gpui::point(gpui::px(120.0), gpui::px(90.0)),
             gpui::size(gpui::px(1280.0), gpui::px(840.0)),
         );
+        // Tray: right-click (or the Quit item) closes the app; Show/double
+        // click brings it back. The tray thread reports commands over a
+        // channel and this main-thread task applies them.
+        #[cfg(target_os = "macos")]
+        {
+            let (tray_tx, mut tray_rx) = futures::channel::mpsc::unbounded::<TrayCommand>();
+            setup_tray(tray_tx);
+            cx.spawn(async move |app| {
+                use futures::StreamExt;
+                while let Some(command) = tray_rx.next().await {
+                    match command {
+                        TrayCommand::Show => {
+                            app.update(|cx| cx.activate(true));
+                        }
+                        TrayCommand::Quit => {
+                            app.update(|cx| cx.quit());
+                            break;
+                        }
+                    }
+                }
+            })
+            .detach();
+        }
         cx.open_window(
             gpui::WindowOptions {
                 window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -196,7 +324,16 @@ fn main() -> Result<()> {
                 }),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| RootView::new(store, window, cx)),
+            |window, cx| {
+                // Close-to-tray: the red button hides the app instead of
+                // tearing the window down; Quit lives in the tray menu (and
+                // Cmd+Q still terminates normally).
+                window.on_window_should_close(cx, |_, cx| {
+                    cx.hide();
+                    false
+                });
+                cx.new(|cx| RootView::new(store, window, cx))
+            },
         )
         .detach();
     });
