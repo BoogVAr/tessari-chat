@@ -367,6 +367,82 @@ pub fn is_read_only(name: &str) -> bool {
     )
 }
 
+/// Extracts Hermes-style XML tool calls that a model may emit INLINE in its
+/// text (`<tool_call><function=name><parameter=k>v</parameter></tool_call>`)
+/// instead of structured OpenAI `tool_calls`. Seen live on the Strata engine:
+/// round one uses structured calls, but once the chat template renders tool
+/// history, the model switches to the XML dialect — agents that only parse
+/// the JSON form read an "empty" reply and the loop never ends. Returns the
+/// text with the XML blocks removed plus the recovered calls as
+/// (name, arguments_json).
+pub fn extract_xml_tool_calls(text: &str) -> (String, Vec<(String, String)>) {
+    let mut clean = String::with_capacity(text.len());
+    let mut calls = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("<tool_call>") {
+        clean.push_str(&rest[..start]);
+        let block_end = rest[start..]
+            .find("</tool_call>")
+            .map(|at| start + at + "</tool_call>".len())
+            .unwrap_or(rest.len());
+        let block = &rest[start..block_end];
+        rest = &rest[block_end..];
+        if let Some(call) = parse_xml_call(block) {
+            calls.push(call);
+        }
+    }
+    clean.push_str(rest);
+    (clean.trim().to_string(), calls)
+}
+
+/// One `<tool_call>…</tool_call>` block → (name, arguments JSON). Supports
+/// `<function=name>` + `<parameter=key>value</parameter>` and a raw
+/// `<json>{…}</json>` payload.
+fn parse_xml_call(block: &str) -> Option<(String, String)> {
+    let name = block
+        .split("<function=")
+        .nth(1)?
+        .split('>')
+        .next()?
+        .trim()
+        .to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let mut args = serde_json::Map::new();
+    let mut tail = block;
+    while let Some(at) = tail.find("<parameter=") {
+        let Some(key) = tail[at..]
+            .split("<parameter=")
+            .nth(1)
+            .and_then(|part| part.split('>').next())
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+        else {
+            break;
+        };
+        let key = key.to_string();
+        let value_start = at + "<parameter=".len() + key.len() + 1;
+        let Some(rel) = tail[value_start..].find("</parameter>") else {
+            break;
+        };
+        let value = tail[value_start..value_start + rel].trim().to_string();
+        args.insert(key, serde_json::Value::String(value));
+        tail = &tail[value_start + rel..];
+    }
+    if let Some(at) = block.find("<json>") {
+        if let Some(end) = block[at..].find("</json>") {
+            let raw = block[at + "<json>".len()..at + end].trim();
+            if let Ok(serde_json::Value::Object(map)) =
+                serde_json::from_str::<serde_json::Value>(raw)
+            {
+                args = map;
+            }
+        }
+    }
+    Some((name, serde_json::Value::Object(args).to_string()))
+}
+
 /// A one-line human summary of what a call touched — the file path for file
 /// tools, the command for `run_command`, the skill for skill tools — for
 /// the chat's tool-execution tree. Empty when the tool has no meaningful
@@ -806,6 +882,30 @@ mod tests {
         assert!(is_read_only("todo_write"));
         assert!(!is_read_only("write_file"));
         assert!(!is_read_only("run_command"));
+    }
+
+    #[test]
+    fn extract_xml_tool_calls_recovers_hermes_calls() {
+        // The exact dialect the Strata engine emitted in round two (seen
+        // live 2026-12-24): structured calls in round one, XML inline calls
+        // once tool history renders into the template.
+        let text = "<tool_call>\n<function=read_skill_ref>\n<parameter=skill>\nbgv-using-framework\n</parameter>\n<parameter=reference>\n*\n</parameter>\n</function>\n</tool_call>";
+        let (clean, calls) = extract_xml_tool_calls(text);
+        assert_eq!(clean, "");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "read_skill_ref");
+        let args: serde_json::Value = serde_json::from_str(&calls[0].1).unwrap();
+        assert_eq!(args["skill"], "bgv-using-framework");
+        assert_eq!(args["reference"], "*");
+        // Text around the block survives; no calls → text unchanged.
+        let (clean2, calls2) = extract_xml_tool_calls("just an answer");
+        assert_eq!(clean2, "just an answer");
+        assert!(calls2.is_empty());
+        // A json payload wins over parameters.
+        let (.., calls3) = extract_xml_tool_calls(
+            "<tool_call><function=f><json>{\"a\":1}</json></function></tool_call>",
+        );
+        assert_eq!(calls3[0].1, "{\"a\":1}");
     }
 
     #[test]

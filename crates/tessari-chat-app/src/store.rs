@@ -230,6 +230,16 @@ async fn stream_round(
             Err(error) => return Err(error.to_string()),
         }
     }
+    // Some engines answer tool rounds in the Hermes XML dialect
+    // (<tool_call><function=…>) written into the CONTENT instead of
+    // structured tool_calls — recovered here so the agent loop sees a real
+    // call (live finding 2026-12-24 on the Strata engine).
+    let (text, tool_calls) = {
+        let (clean, xml_calls) = tessari_chat_infrastructure::tools::extract_xml_tool_calls(&text);
+        let mut calls = tool_calls;
+        calls.extend(xml_calls);
+        (clean, calls)
+    };
     Ok((
         text,
         tool_calls,
