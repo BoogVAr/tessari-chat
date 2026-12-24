@@ -596,6 +596,19 @@ fn parse_todo_tasks(arguments: &str) -> Vec<tessari_chat_ui::TaskItem> {
         .unwrap_or_default()
 }
 
+/// Formats a finished tool call for the chat history. The target ("src/main.rs",
+/// a command) rides in the header line — `[tool read_file src/main.rs]` — so
+/// the model, and the chat's tool tree, sees WHICH file a result belongs to;
+/// that was missing before and left read_file results context-disconnected.
+fn tool_result_message(name: &str, arguments: &str, output: &str) -> String {
+    let target = tessari_chat_infrastructure::tools::describe_call(name, arguments);
+    if target.is_empty() {
+        format!("[tool {name}] {output}")
+    } else {
+        format!("[tool {name} {target}] {output}")
+    }
+}
+
 /// Formats the skills registry as one ephemeral system note so the model
 /// knows which skills exist and where each SKILL.md lives.
 fn skills_context_note(records: &[tessari_chat_storage::skills::SkillRecord]) -> String {
@@ -1338,6 +1351,11 @@ impl ChatStore for StorageStore {
         // Settings of models that no longer exist on disk are dropped here
         // (periodic prune, cheap: one list plus per-row existence checks).
         let _ = self.services.model_settings.prune_missing().await;
+        // Weights that belong to a Strata run config. The disk scan would
+        // list them as standalone GGUF models next to the `strata://`
+        // entries (the same model twice, under two names) — the run config
+        // IS the model, like in the Strata app, so the raw files are hidden.
+        let managed = tessari_chat_infrastructure::engines::strata_models::managed_model_dirs();
         let mut items: Vec<ModelListItem> = self
             .discovery
             .scan()
@@ -1351,7 +1369,7 @@ impl ChatStore for StorageStore {
                         .file_name()
                         .and_then(|name| name.to_str())
                         .unwrap_or_default(),
-                )
+                ) && !managed.iter().any(|dir| model.path.starts_with(dir))
             })
             .map(|model| ModelListItem {
                 name: model.name,
@@ -1402,7 +1420,20 @@ impl ChatStore for StorageStore {
                 }
             }
         }
-        items.sort_by(|a, b| a.name.cmp(&b.name));
+        // Name first; for equal names the run-config entry leads so the
+        // dedup below keeps it and drops the raw-weights row.
+        items.sort_by(|a, b| {
+            a.name.cmp(&b.name).then_with(|| {
+                b.path
+                    .starts_with("strata://")
+                    .cmp(&a.path.starts_with("strata://"))
+            })
+        });
+        // A Strata model and its on-disk weights can share a display name;
+        // the run-config entry wins, the raw file row drops.
+        items.dedup_by(|a, b| {
+            a.name == b.name && (a.path.starts_with("strata://") || b.path.starts_with("strata://"))
+        });
         items.dedup_by(|a, b| a.path == b.path);
         Ok(items)
     }
@@ -1927,6 +1958,10 @@ impl ChatStore for StorageStore {
         // the chat's working directory (the skills note gives their paths).
         let mut skill_roots: Vec<PathBuf> =
             self.skill_dirs.iter().map(|(_, dir)| dir.clone()).collect();
+        // Registry the skill tools (list_skills / list_skill_refs /
+        // read_skill_ref) answer from; filled when the stream worker reads
+        // the skills table for the ephemeral note.
+        let mut skill_entries: Vec<tessari_chat_infrastructure::tools::SkillEntry> = Vec::new();
         // Events are forwarded as they arrive (live tokens), not collected:
         // the worker sends into the channel right after each engine event.
         let (sender, receiver) = futures::channel::mpsc::unbounded();
@@ -1982,6 +2017,15 @@ impl ChatStore for StorageStore {
                             skill_roots.push(folder);
                         }
                     }
+                    // The skill tools answer from the same registry.
+                    skill_entries = records
+                        .iter()
+                        .map(|record| tessari_chat_infrastructure::tools::SkillEntry {
+                            name: record.name.clone(),
+                            description: record.description.clone(),
+                            folder: std::path::PathBuf::from(&record.path),
+                        })
+                        .collect();
                     Some(skills_context_note(&records))
                 }
                 _ => None,
@@ -2157,6 +2201,36 @@ impl ChatStore for StorageStore {
                 // Execute the calls inside the working dir and feed results
                 // back. Read-only tools run directly; write tools wait on the
                 // approvals dock (unless the user chose Always).
+                // The assistant's tool-call turn is persisted FIRST: without
+                // it the history jumped from the user straight to a system
+                // tool result, and the model could not tell the file content
+                // belonged to its own read_file call — it read as if the
+                // read had never happened.
+                let calls_line = tool_calls
+                    .iter()
+                    .map(|(name, arguments)| {
+                        let target =
+                            tessari_chat_infrastructure::tools::describe_call(name, arguments);
+                        if target.is_empty() {
+                            format!("\u{2692} {name}")
+                        } else {
+                            format!("\u{2692} {name} {target}")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                if !calls_line.is_empty() {
+                    match chats
+                        .append_message(chat_id, Role::Assistant, calls_line, Vec::new())
+                        .await
+                    {
+                        Ok(_) => {}
+                        Err(error) => {
+                            send(Err(error.to_string()));
+                            return;
+                        }
+                    }
+                }
                 for (index, (name, arguments)) in tool_calls.into_iter().enumerate() {
                     // todo_write is intercepted: it updates the live
                     // checklist in the UI instead of touching the disk.
@@ -2243,7 +2317,19 @@ impl ChatStore for StorageStore {
                             let arguments_for_call = arguments.clone();
                             let working_dir = working_dir.clone();
                             let skill_roots = skill_roots.clone();
+                            let skill_entries = skill_entries.clone();
                             tokio::task::spawn_blocking(move || {
+                                // Skill-registry tools answer from the
+                                // registry, not the filesystem roots.
+                                if tessari_chat_infrastructure::tools::is_skill_tool(
+                                    &name_for_call,
+                                ) {
+                                    return tessari_chat_infrastructure::tools::execute_skill_tool(
+                                        &name_for_call,
+                                        &arguments_for_call,
+                                        &skill_entries,
+                                    );
+                                }
                                 tessari_chat_infrastructure::tools::execute_tool_with_roots(
                                     &name_for_call,
                                     &arguments_for_call,
@@ -2299,7 +2385,7 @@ impl ChatStore for StorageStore {
                         .append_message(
                             chat_id,
                             Role::System,
-                            format!("[tool {name}] {output}"),
+                            tool_result_message(&name, &arguments, &output),
                             Vec::new(),
                         )
                         .await

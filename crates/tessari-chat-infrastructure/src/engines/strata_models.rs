@@ -74,6 +74,50 @@ pub fn install_config(name: &str) -> Option<PathBuf> {
     config.is_file().then_some(config)
 }
 
+/// Directories that hold Strata-managed model weights, read from every
+/// install run-config's argument list. The library scan walks the same disk
+/// and would list the main GGUFs as standalone llama.cpp models next to the
+/// Strata run-config entries — these dirs let the caller drop the duplicates
+/// (the run-config IS the model, like in the Strata app).
+pub fn managed_model_dirs() -> Vec<PathBuf> {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return Vec::new();
+    };
+    let install = home.join(".local/share/strata/install");
+    let Ok(entries) = std::fs::read_dir(&install) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        // The config's args name every weight/sidecar file; each file's
+        // ancestors (capped — never the disk root) are Strata-managed.
+        if let Some(args) = value.get("args").and_then(serde_json::Value::as_array) {
+            for arg in args.iter().filter_map(serde_json::Value::as_str) {
+                let file = PathBuf::from(arg);
+                if !file.is_absolute() {
+                    continue;
+                }
+                for ancestor in file.ancestors().take(4) {
+                    if !dirs.contains(&ancestor.to_path_buf()) {
+                        dirs.push(ancestor.to_path_buf());
+                    }
+                }
+            }
+        }
+    }
+    dirs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

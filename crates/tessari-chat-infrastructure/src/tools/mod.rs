@@ -17,6 +17,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         "\"path\":{\"type\":\"string\",\"description\":\"Path relative to the working directory\"}";
     let to_prop = "\"to\":{\"type\":\"string\",\"description\":\"Destination path\"}";
     let content_prop = "\"content\":{\"type\":\"string\"}";
+    let range_props = "\"start_line\":{\"type\":\"integer\",\"description\":\"1-indexed first line (optional)\"},\"end_line\":{\"type\":\"integer\",\"description\":\"1-indexed last line, inclusive (optional)\"}";
     [
         ToolSpec {
             name: "list_files".to_string(),
@@ -30,7 +31,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "read_lines".to_string(),
-            description: "Reads a line range (1-indexed, inclusive) from a text file.".to_string(),
+            description: "Reads a line range (1-indexed, inclusive) from a text file — use this (or head/tail) instead of read_file when the file may be large.".to_string(),
             parameters_json: object(&format!(
                 "{path_prop},\"start_line\":{{\"type\":\"integer\"}},\"end_line\":{{\"type\":\"integer\"}}"
             )),
@@ -137,6 +138,23 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             name: "get_working_dir".to_string(),
             description: "Returns the absolute path of the chat's working directory.".to_string(),
             parameters_json: object(""),
+        },
+        ToolSpec {
+            name: "list_skills".to_string(),
+            description: "Lists the registered skills (name, description, folder).".to_string(),
+            parameters_json: object(""),
+        },
+        ToolSpec {
+            name: "list_skill_refs".to_string(),
+            description: "Lists a skill's files (SKILL.md and its references) given the skill name.".to_string(),
+            parameters_json: object("\"skill\":{\"type\":\"string\",\"description\":\"Skill name from list_skills\"}"),
+        },
+        ToolSpec {
+            name: "read_skill_ref".to_string(),
+            description: "Reads a skill file (SKILL.md or a reference), whole or a line range.".to_string(),
+            parameters_json: object(&format!(
+                "\"skill\":{{\"type\":\"string\"}},\"file\":{{\"type\":\"string\",\"description\":\"File relative to the skill folder\"}},{range_props}"
+            )),
         },
         ToolSpec {
             name: "run_command".to_string(),
@@ -336,8 +354,159 @@ pub fn is_read_only(name: &str) -> bool {
             | "dir_size"
             | "diff_files"
             | "get_working_dir"
+            | "list_skills"
+            | "list_skill_refs"
+            | "read_skill_ref"
             | "todo_write"
     )
+}
+
+/// A one-line human summary of what a call touched — the file path for file
+/// tools, the command for `run_command`, the skill for skill tools — for
+/// the chat's tool-execution tree. Empty when the tool has no meaningful
+/// target.
+pub fn describe_call(name: &str, arguments_json: &str) -> String {
+    let Ok(args) = serde_json::from_str::<serde_json::Value>(arguments_json) else {
+        return String::new();
+    };
+    let target = match name {
+        "run_command" => args.get("command").and_then(serde_json::Value::as_str),
+        "list_skill_refs" | "read_skill_ref" => {
+            args.get("skill").and_then(serde_json::Value::as_str)
+        }
+        _ => args.get("path").and_then(serde_json::Value::as_str),
+    };
+    target
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| {
+            // One line, capped — the tree row is a single execution line.
+            let flat: String = text.chars().filter(|c| *c != '\n').collect();
+            flat.chars().take(64).collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A registered skill as the skill tools see it: display name, one-line
+/// description, absolute folder (SKILL.md lives directly inside).
+#[derive(Debug, Clone)]
+pub struct SkillEntry {
+    pub name: String,
+    pub description: String,
+    pub folder: PathBuf,
+}
+
+/// True for the skill-registry tools — they read the registered skill
+/// folders, not the working directory, so they run without approval like
+/// the other read-only tools.
+pub fn is_skill_tool(name: &str) -> bool {
+    matches!(name, "list_skills" | "list_skill_refs" | "read_skill_ref")
+}
+
+/// Executes one skill-registry tool against `skills` (from `list_skills`
+/// down). Kept separate from `execute_tool_with_roots`: the fs tools only
+/// know the skill folders as anonymous extra roots, while these need the
+/// names and descriptions.
+pub fn execute_skill_tool(
+    name: &str,
+    arguments_json: &str,
+    skills: &[SkillEntry],
+) -> Result<String, String> {
+    let args: serde_json::Value =
+        serde_json::from_str(arguments_json).map_err(|error| format!("bad arguments: {error}"))?;
+    let arg_str = |key: &str| -> String {
+        args.get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let find = |needle: &str| -> Option<&SkillEntry> {
+        let needle = needle.trim();
+        skills.iter().find(|skill| {
+            skill.name.eq_ignore_ascii_case(needle) || skill.folder.as_path() == Path::new(needle)
+        })
+    };
+    match name {
+        "list_skills" => {
+            if skills.is_empty() {
+                return Ok("No skills registered.".to_string());
+            }
+            Ok(skills
+                .iter()
+                .map(|skill| {
+                    format!(
+                        "{} — {} [{}]",
+                        skill.name,
+                        skill.description,
+                        skill.folder.display()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }
+        "list_skill_refs" => {
+            let skill = find(&arg_str("skill"))
+                .ok_or_else(|| format!("unknown skill: {}", arg_str("skill")))?;
+            let mut files: Vec<String> = Vec::new();
+            collect_markdown(&skill.folder, 0, &mut files)?;
+            if files.is_empty() {
+                Ok(format!("{} has no skill files", skill.name))
+            } else {
+                Ok(files.join("\n"))
+            }
+        }
+        "read_skill_ref" => {
+            let skill = find(&arg_str("skill"))
+                .ok_or_else(|| format!("unknown skill: {}", arg_str("skill")))?;
+            let relative = arg_str("file");
+            let joined = normalize(&skill.folder.join(&relative));
+            let canonical = joined.canonicalize().unwrap_or_else(|_| normalize(&joined));
+            let root = skill
+                .folder
+                .canonicalize()
+                .unwrap_or_else(|_| normalize(&skill.folder));
+            if canonical != root && !canonical.starts_with(&root) {
+                return Err(format!("file escapes the skill folder: {relative}"));
+            }
+            let start = args
+                .get("start_line")
+                .and_then(serde_json::Value::as_u64)
+                .map(|line| line.max(1));
+            match start {
+                None => fs::read_file(&joined),
+                Some(start) => {
+                    let end = args
+                        .get("end_line")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(u64::MAX);
+                    fs::read_lines(&joined, start, end)
+                }
+            }
+        }
+        _ => Err(format!("unknown skill tool: {name}")),
+    }
+}
+
+/// Lists SKILL.md plus every Markdown file under it (references live in
+/// subfolders like `references/`), relative to the skill folder.
+fn collect_markdown(dir: &Path, depth: usize, out: &mut Vec<String>) -> Result<(), String> {
+    if depth > 3 {
+        return Ok(());
+    }
+    let entries = std::fs::read_dir(dir).map_err(|error| error.to_string())?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() {
+            if !name.starts_with('.') {
+                collect_markdown(&path, depth.saturating_add(1), out)?;
+            }
+        } else if name.ends_with(".md") {
+            out.push(path.to_string_lossy().into_owned());
+        }
+    }
+    out.sort();
+    Ok(())
 }
 
 /// Lexically normalizes `.` and `..` without touching the filesystem.
@@ -621,5 +790,72 @@ mod tests {
         assert!(is_read_only("todo_write"));
         assert!(!is_read_only("write_file"));
         assert!(!is_read_only("run_command"));
+    }
+
+    #[test]
+    fn describe_call_names_the_target() {
+        assert_eq!(
+            describe_call("read_file", r#"{"path":"src/main.rs"}"#),
+            "src/main.rs"
+        );
+        assert_eq!(
+            describe_call("run_command", r#"{"command":"cargo build"}"#),
+            "cargo build"
+        );
+        assert_eq!(
+            describe_call("read_skill_ref", r#"{"skill":"rust-dev","file":"a.md"}"#),
+            "rust-dev"
+        );
+        // Unknown tool / bad JSON / missing key → no target line.
+        assert_eq!(describe_call("todo_write", r#"{"tasks":[]}"#), "");
+        assert_eq!(describe_call("read_file", "not json"), "");
+        assert_eq!(describe_call("read_file", r#"{"path":"  "}"#), "");
+        // Newlines flatten and the row cap applies.
+        let long = describe_call("read_file", &format!(r#"{{"path":"{}"}}"#, "x".repeat(100)));
+        assert_eq!(long.chars().count(), 64);
+    }
+
+    #[test]
+    fn skill_tools_list_and_read() {
+        let dir = root("skilltools");
+        let skill = dir.join("rust-dev");
+        std::fs::create_dir_all(skill.join("references")).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "# rust\n").unwrap();
+        std::fs::write(skill.join("references/tdd.md"), "red\ngreen\nrefactor\n").unwrap();
+        let skills = vec![SkillEntry {
+            name: "rust-dev".to_string(),
+            description: "Rust work".to_string(),
+            folder: skill.clone(),
+        }];
+        let listed = execute_skill_tool("list_skills", "{}", &skills).unwrap();
+        assert!(listed.contains("rust-dev — Rust work"), "{listed}");
+        let refs =
+            execute_skill_tool("list_skill_refs", r#"{"skill":"rust-dev"}"#, &skills).unwrap();
+        assert!(refs.contains("SKILL.md"), "{refs}");
+        assert!(refs.contains("references/tdd.md"), "{refs}");
+        // Whole read and ranged read.
+        let whole = execute_skill_tool(
+            "read_skill_ref",
+            r#"{"skill":"rust-dev","file":"references/tdd.md"}"#,
+            &skills,
+        )
+        .unwrap();
+        assert!(whole.contains("refactor"), "{whole}");
+        let ranged = execute_skill_tool(
+            "read_skill_ref",
+            r#"{"skill":"rust-dev","file":"references/tdd.md","start_line":2,"end_line":2}"#,
+            &skills,
+        )
+        .unwrap();
+        assert_eq!(ranged, "2: green");
+        // Unknown skill and escape attempts refuse.
+        assert!(execute_skill_tool("list_skill_refs", r#"{"skill":"nope"}"#, &skills).is_err());
+        assert!(execute_skill_tool(
+            "read_skill_ref",
+            r#"{"skill":"rust-dev","file":"../outside.md"}"#,
+            &skills
+        )
+        .is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

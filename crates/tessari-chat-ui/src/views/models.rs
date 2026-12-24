@@ -203,6 +203,20 @@ impl RootView {
         .detach();
     }
 
+    /// Re-runs model discovery (the Library refresh button): picks up models
+    /// installed or removed since the page last loaded.
+    pub(super) fn refresh_models(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.discover_models().await {
+                Ok(models) => Message::ModelsLoaded(models),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
     /// Removes a model file from disk, then refreshes the discovered list.
     pub(super) fn delete_model(&mut self, path: String, cx: &mut Context<Self>) {
         let store = self.store.clone();
@@ -258,11 +272,28 @@ pub(super) fn library_panel(
         .p_6()
         .gap(px(theme.space_4))
         .child(
-            div()
-                .text_base()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.text_primary)
-                .child("Library"),
+            h_flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child("Library"),
+                )
+                .child(
+                    div()
+                        .id("library-refresh")
+                        .role(gpui::Role::Button)
+                        .cursor_pointer()
+                        .text_sm()
+                        .text_color(t.text_secondary)
+                        .child("\u{21bb} Refresh")
+                        .on_click(cx.listener(|this, _event, _window, cx| {
+                            this.refresh_models(cx);
+                        })),
+                ),
         );
 
     let (downloaded, found): (Vec<&ModelListItem>, Vec<&ModelListItem>) = this

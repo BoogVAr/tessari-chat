@@ -806,20 +806,24 @@ impl RootView {
 
     /// A run of consecutive tool results as an execution tree: a group
     /// header (collapsed by default) and one row per call — each row a
-    /// single execution line that expands to the call's output on click.
+    /// single execution line (tool · target · status) that expands to the
+    /// call's output card on click.
     fn tool_group_row(
         &self,
-        calls: Vec<(tessari_chat_types::MessageId, String, bool, String)>,
+        calls: Vec<(tessari_chat_types::MessageId, String, String, bool, String)>,
         theme: &crate::theme::Theme,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme.colors;
-        let failed = calls.iter().filter(|(_, _, failed, _)| *failed).count();
+        let failed = calls.iter().filter(|(_, _, _, failed, _)| *failed).count();
         let group_open = calls
             .iter()
-            .any(|(id, _, _, _)| self.state.expanded_tool_groups.contains(id));
+            .any(|(id, _, _, _, _)| self.state.expanded_tool_groups.contains(id));
         let group_marker: &str = if group_open { "\u{25be}" } else { "\u{25b8}" };
-        let first_id = calls.first().map(|(id, _, _, _)| *id).expect("non-empty");
+        let first_id = calls
+            .first()
+            .map(|(id, _, _, _, _)| *id)
+            .expect("non-empty");
         let mut card = v_flex()
             .id(gpui::SharedString::from(format!("tool-group-{first_id}")))
             .rounded(px(theme.radius_card))
@@ -881,7 +885,7 @@ impl RootView {
                     })),
             );
         if group_open {
-            for (id, name, failed, output) in &calls {
+            for (id, name, target, failed, output) in &calls {
                 let id = *id;
                 let open = self.state.expanded_tool_groups.contains(&id);
                 let marker: &str = if open { "\u{25be}" } else { "\u{25b8}" };
@@ -892,36 +896,38 @@ impl RootView {
                         .cursor_pointer()
                         .child(
                             h_flex()
+                                .w_full()
                                 .items_center()
                                 .gap(px(theme.space_2))
                                 .child(
                                     div()
-                                        .text_color(if *failed { t.error } else { t.success })
                                         .text_xs()
-                                        .child("\u{25b8}"),
+                                        .text_color(if *failed { t.error } else { t.success })
+                                        .child(if *failed { "\u{2715}" } else { "\u{2713}" }),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(t.text_primary)
-                                        .child(format!("{marker} {name}")),
+                                        .child(name.clone()),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(if *failed {
-                                            t.error
-                                        } else {
-                                            t.text_secondary
-                                        })
-                                        .child(if *failed { "error" } else { "done" }),
-                                ),
+                                        .text_color(t.text_secondary)
+                                        .child(target.clone()),
+                                )
+                                .child(div().flex_1())
+                                .child(div().text_xs().text_color(t.text_secondary).child(marker)),
                         )
                         .on_click(cx.listener(move |this, _event, _window, cx| {
                             this.dispatch(Message::ToggleToolGroup(id), cx);
                         })),
                 );
                 if open {
+                    // Expanded card: the full target line with a copy
+                    // button, then the call's output (or its error).
+                    let copy_text = output.clone();
                     row = row.child(
                         div()
                             .ml(px(theme.space_4))
@@ -930,9 +936,45 @@ impl RootView {
                             .border_color(t.border)
                             .px_2p5()
                             .py_2()
-                            .text_xs()
-                            .text_color(t.text_secondary)
-                            .child(output.clone()),
+                            .gap(px(theme.space_2))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(theme.space_2))
+                                    .child(div().text_xs().text_color(t.text_secondary).child(
+                                        if target.is_empty() {
+                                            name.clone()
+                                        } else {
+                                            format!("{name} — {target}")
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .id(gpui::SharedString::from(format!("tool-copy-{id}")))
+                                            .role(gpui::Role::Button)
+                                            .cursor_pointer()
+                                            .text_color(t.text_secondary)
+                                            .child("\u{29c9}")
+                                            .on_click(cx.listener(
+                                                move |this, _event, _window, cx| {
+                                                    cx.write_to_clipboard(
+                                                        gpui::ClipboardItem::new_string(
+                                                            copy_text.clone(),
+                                                        ),
+                                                    );
+                                                    this.dispatch(Message::ToggleToolGroup(id), cx);
+                                                },
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_xs()
+                                    .text_color(t.text_secondary)
+                                    .child(output.clone()),
+                            ),
                     );
                 }
                 card = card.child(row);
@@ -2049,10 +2091,17 @@ fn folder_bar(
 }
 
 /// Attachment line for a message bubble: image preview or file chip.
-fn parse_tool_result(content: &str) -> Option<(&str, &str)> {
+/// Parses a persisted tool result into (tool name, target, output). The
+/// target ("src/main.rs") sits in the header line between the name and the
+/// closing bracket when the call had one (`[tool read_file src/main.rs]`);
+/// older messages without it parse with an empty target.
+fn parse_tool_result(content: &str) -> Option<(&str, &str, &str)> {
     let rest = content.strip_prefix("[tool ")?;
-    rest.split_once("] ")
-        .map(|(name, output)| (name.trim(), output))
+    let (head, output) = rest.split_once("] ")?;
+    match head.split_once(' ') {
+        Some((name, target)) => Some((name.trim(), target.trim(), output)),
+        None => Some((head.trim(), "", output)),
+    }
 }
 
 fn attachment_element(path: &str, theme: &crate::theme::Theme) -> gpui::AnyElement {
@@ -2571,6 +2620,7 @@ impl RootView {
                                     let mut calls: Vec<(
                                         tessari_chat_types::MessageId,
                                         String,
+                                        String,
                                         bool,
                                         String,
                                     )> = Vec::new();
@@ -2582,10 +2632,11 @@ impl RootView {
                                             break;
                                         }
                                         match parse_tool_result(current.content()) {
-                                            Some((name, output)) => {
+                                            Some((name, target, output)) => {
                                                 calls.push((
                                                     current.id(),
                                                     name.to_string(),
+                                                    target.to_string(),
                                                     output.starts_with("error:"),
                                                     output.chars().take(2_000).collect(),
                                                 ));
@@ -3442,13 +3493,19 @@ mod tests {
 
     #[test]
     fn parses_tool_result_system_messages() {
+        // New format: the target rides in the header line.
+        assert_eq!(
+            parse_tool_result("[tool read_file src/main.rs] fn main() {}"),
+            Some(("read_file", "src/main.rs", "fn main() {}"))
+        );
+        // Old messages, and tools without a target, parse with an empty one.
         assert_eq!(
             parse_tool_result("[tool list_files] notes/ src/"),
-            Some(("list_files", "notes/ src/"))
+            Some(("list_files", "", "notes/ src/"))
         );
         assert_eq!(
             parse_tool_result("[tool read_file] error: not a file"),
-            Some(("read_file", "error: not a file"))
+            Some(("read_file", "", "error: not a file"))
         );
         assert_eq!(parse_tool_result("plain system note"), None);
         assert_eq!(parse_tool_result("[tool loose]"), None);
