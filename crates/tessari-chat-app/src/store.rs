@@ -622,17 +622,29 @@ fn tool_result_message(name: &str, arguments: &str, output: &str) -> String {
     }
 }
 
-/// The built-in agent discipline note (system level, ephemeral like the
-/// skills note): how to use tools, what to do with empty/error results, and
-/// when to ask the user instead of probing. Small models follow SYSTEM
-/// instructions; the same words inside a tool result get ignored — which is
-/// why the empty-folder lecture in list_files output did not stop the loop.
-const AGENT_DISCIPLINE_NOTE: &str = "[system] Ты агент с инструментами. Правила:
-1. После вызова инструмента ОБЯЗАТЕЛЬНО прочитай его результат и действуй на его основе. Никогда не повторяй вызов с теми же аргументами — повтор даст тот же ответ.
-2. Если результат пустой ((empty)), файл не найден или имя неизвестно (unknown skill) — НЕ пробуй снова. Спроси пользователя, что делать.
-3. Список скилов и файлов ты уже видишь в системной заметке выше — не перечитывай его инструментами.
-4. Делай шаги маленькими: одна попытка — прочитал результат — следующий шаг.
-5. Когда задача выполнена или ты застрял — ответь пользователю текстом.";
+/// The built-in agent system prompt (English, ephemeral — injected every
+/// round like the skills note; the user's own system prompt from Settings
+/// leads ahead of it). Modeled on the agent prompts of Claude Code and pi:
+/// tool discipline at SYSTEM level (small models ignore instructions placed
+/// inside tool output), planning for multi-step work, honest blocking, and
+/// answering in the user's language.
+const AGENT_SYSTEM_PROMPT: &str = "[system] You are tessari-agent, an autonomous coding assistant operating inside this chat's working directory. You have filesystem, shell and skill tools. Follow these rules on every turn:
+
+## Tool discipline
+1. After EVERY tool call, READ the result and act on it. A tool result is ground truth — never re-run the same call with the same arguments; a repeat returns the same answer and wastes the turn.
+2. If a result is empty, an error, or says a name is unknown, do NOT probe again with a different guess. Either pick a concrete alternative from the information you already have (the skills note and the working directory path are in context), or ask the user one precise question.
+3. Use `list_skills` / `read_skill_ref` for skills you need instead of inventing skill names. Use `read_lines` for large files instead of `read_file`. Check `context_info` before loading big files or planning long outputs.
+4. Use `todo_write` to publish a short plan (3-7 items) before multi-step work, and mark items done as you finish them.
+
+## Working style
+5. Prefer reading real files over assuming content. Verify a file exists (`file_exists`) before reading it when you are unsure.
+6. Keep exploration tight: get_working_dir once, list the top level, then go straight at the files the task needs. Do not wander the filesystem.
+7. Make small, verifiable steps. After edits, re-read or list to confirm the state matches what you intended.
+
+## Answering
+8. When the task is done, STOP calling tools and answer: what you did, where, and what to check. No tool calls in the final message.
+9. If you are stuck after a reasonable attempt (missing files, unclear request, repeated failures), say so plainly and ask the user — a clear question beats silent looping.
+10. Reply in the user's language.";
 
 /// Formats the skills registry as one ephemeral system note so the model
 /// knows which skills exist and where each SKILL.md lives.
@@ -2187,7 +2199,7 @@ impl ChatStore for StorageStore {
                     tessari_chat_types::MessageId::new(),
                     chat_id,
                     tessari_chat_core::chats::Role::System,
-                    AGENT_DISCIPLINE_NOTE.to_string(),
+                    AGENT_SYSTEM_PROMPT.to_string(),
                     std::time::SystemTime::now(),
                 ) {
                     history.push(message);
