@@ -1948,6 +1948,9 @@ fn composer_bar(
         .border_color(t.border)
         .p_3()
         .gap(px(theme.space_2))
+        .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+            handle_palette_capture_key(this, event, window, cx);
+        }))
         .child(folder_bar(this, current_chat.as_ref(), theme, cx))
         .children((!this.state.draft_attachments.is_empty()).then(|| {
             h_flex()
@@ -2010,43 +2013,6 @@ fn composer_bar(
                 .w_full()
                 .items_center()
                 .gap(px(theme.space_2))
-                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                    // Command palette navigation. Textarea sees the key
-                    // first; accepting overwrites the whole value, which
-                    // also discards the newline Enter would have inserted.
-                    if !palette_rows(this).is_empty() {
-                        match event.keystroke.key.as_str() {
-                            "up" => {
-                                this.palette_index = this.palette_index.saturating_sub(1);
-                                return;
-                            }
-                            "down" => {
-                                this.palette_index = (this.palette_index + 1)
-                                    .min(palette_rows(this).len().saturating_sub(1));
-                                return;
-                            }
-                            "escape" => {
-                                this.palette_dismissed = true;
-                                return;
-                            }
-                            "enter"
-                                if !event.keystroke.modifiers.platform
-                                    && !event.keystroke.modifiers.control
-                                    && accept_palette(this, window, cx) =>
-                            {
-                                return;
-                            }
-                            _ => {}
-                        }
-                    }
-                    // Cmd+Enter (or Ctrl+Enter) sends from the keyboard; plain Enter stays a newline.
-                    let send = event.keystroke.key.as_str() == "enter"
-                        && (event.keystroke.modifiers.platform
-                            || event.keystroke.modifiers.control);
-                    if send {
-                        this.send_draft(window, cx);
-                    }
-                }))
                 .child(
                     Textarea::new(&this.composer)
                         .appearance(false)
@@ -2284,11 +2250,15 @@ fn folder_bar(
 /// Empty unless the draft is exactly one slash-word — the palette closes
 /// once a command is chosen and a space is typed.
 fn palette_rows(this: &RootView) -> Vec<(String, String, &'static str)> {
-    let draft = this.state.draft.trim_start();
-    if this.palette_dismissed || !draft.starts_with('/') || draft.chars().any(char::is_whitespace) {
+    if !crate::commands::palette_open_for_draft(&this.state.draft, this.palette_dismissed) {
         return Vec::new();
     }
-    let filter = draft.trim_start_matches('/').to_lowercase();
+    let filter = this
+        .state
+        .draft
+        .trim_start()
+        .trim_start_matches('/')
+        .to_lowercase();
     let mut rows: Vec<(String, String, &'static str)> = crate::commands::BUILTIN_COMMANDS
         .iter()
         .map(|(command, description)| {
@@ -2333,6 +2303,8 @@ fn command_palette(
     let highlight = this.palette_index.min(rows.len().saturating_sub(1));
     let mut list = v_flex()
         .id("command-palette")
+        .role(gpui::Role::Menu)
+        .aria_label("Slash commands")
         .w_full()
         .max_h(px(240.0))
         .overflow_y_scroll()
@@ -2346,6 +2318,8 @@ fn command_palette(
         list = list.child(
             h_flex()
                 .id(gpui::SharedString::from(format!("palette-{at}")))
+                .role(gpui::Role::MenuItem)
+                .aria_label(format!("Select command {command}"))
                 .w_full()
                 .items_center()
                 .gap(px(theme.space_2))
@@ -2362,7 +2336,11 @@ fn command_palette(
                 .child(
                     div()
                         .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(if at == highlight {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
                         .text_color(t.text_primary)
                         .child(command.clone()),
                 )
@@ -2374,33 +2352,104 @@ fn command_palette(
                         .child(description.clone()),
                 )
                 .on_click(cx.listener(move |this, _event, window, cx| {
-                    this.composer.update(cx, |input, cx| {
-                        input.set_value(format!("{command} "), window, cx)
-                    });
-                    this.dispatch(Message::DraftChanged(format!("{command} ")), cx);
-                    this.palette_index = 0;
+                    this.insert_palette_command(format!("{command} "), window, cx);
                 })),
         );
     }
+    list = list.child(
+        div()
+            .px_2()
+            .py_1()
+            .text_xs()
+            .text_color(t.text_secondary)
+            .child("Up/Down select | Tab insert | Enter run | Esc close"),
+    );
     Some(list.into_any_element())
 }
 
-/// Accepts the highlighted palette row from the keyboard: replaces the
-/// draft with the chosen command. Returns false when the palette is closed
-/// (the caller falls through to the normal Enter/newline handling).
-fn accept_palette(this: &mut RootView, window: &mut Window, cx: &mut Context<RootView>) -> bool {
-    let rows = palette_rows(this);
-    if rows.is_empty() {
-        return false;
+impl RootView {
+    /// Inserts a palette command with trailing space, cursor at end and focus on composer.
+    pub(crate) fn insert_palette_command(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let col = crate::commands::cursor_column_at_end(&text);
+        self.composer.update(cx, |input, cx| {
+            input.set_value(text.clone(), window, cx);
+            input.set_cursor_position(
+                gpui_component::input::Position {
+                    line: 0,
+                    character: col,
+                },
+                window,
+                cx,
+            );
+        });
+        self.dispatch(Message::DraftChanged(text), cx);
+        self.palette_index = 0;
+        self.palette_dismissed = false;
+        cx.notify();
     }
-    let at = this.palette_index.min(rows.len().saturating_sub(1));
-    let command = rows[at].0.clone();
-    this.composer.update(cx, |input, cx| {
-        input.set_value(format!("{command} "), window, cx)
-    });
-    this.dispatch(Message::DraftChanged(format!("{command} ")), cx);
-    this.palette_index = 0;
-    true
+}
+
+/// Capture-phase handler on `composer-card` so keys reach the palette before `Textarea`.
+fn handle_palette_capture_key(
+    this: &mut RootView,
+    event: &gpui::KeyDownEvent,
+    window: &mut Window,
+    cx: &mut Context<RootView>,
+) {
+    let rows = palette_rows(this);
+    let platform_or_ctrl = event.keystroke.modifiers.platform || event.keystroke.modifiers.control;
+    if rows.is_empty() {
+        if event.keystroke.key.as_str() == "enter" && platform_or_ctrl {
+            this.send_draft(window, cx);
+            cx.stop_propagation();
+        }
+        return;
+    }
+
+    let key = match event.keystroke.key.as_str() {
+        "up" => Some(crate::commands::PaletteKey::Up),
+        "down" => Some(crate::commands::PaletteKey::Down),
+        "escape" => Some(crate::commands::PaletteKey::Escape),
+        "tab" if !platform_or_ctrl => Some(crate::commands::PaletteKey::Tab),
+        "enter" if !platform_or_ctrl => Some(crate::commands::PaletteKey::Enter),
+        _ => None,
+    };
+    let Some(key) = key else {
+        return;
+    };
+    let commands: Vec<String> = rows.iter().map(|row| row.0.clone()).collect();
+    let action = crate::commands::palette_key_action(&commands, this.palette_index, key);
+    cx.stop_propagation();
+    match action {
+        crate::commands::PaletteAction::None => cx.notify(),
+        crate::commands::PaletteAction::Move(next) => {
+            this.palette_index = next;
+            cx.notify();
+        }
+        crate::commands::PaletteAction::Dismiss => {
+            this.palette_dismissed = true;
+            this.palette_index = 0;
+            cx.notify();
+        }
+        crate::commands::PaletteAction::InsertText(text) => {
+            this.insert_palette_command(text, window, cx);
+        }
+        crate::commands::PaletteAction::RunCommand(command) => {
+            this.palette_dismissed = true;
+            this.palette_index = 0;
+            this.composer
+                .update(cx, |input, cx| input.set_value(command.clone(), window, cx));
+            this.dispatch(Message::DraftChanged(command), cx);
+            this.palette_dismissed = true;
+            this.send_draft(window, cx);
+            cx.notify();
+        }
+    }
 }
 
 fn attachment_element(path: &str, theme: &crate::theme::Theme) -> gpui::AnyElement {
