@@ -140,6 +140,11 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             parameters_json: object(""),
         },
         ToolSpec {
+            name: "context_info".to_string(),
+            description: "Returns the context window: total size, tokens used so far, free tokens and percent used — check before loading large files or planning long outputs.".to_string(),
+            parameters_json: object(""),
+        },
+        ToolSpec {
             name: "list_skills".to_string(),
             description: "Lists the registered skills (name, description, folder).".to_string(),
             parameters_json: object(""),
@@ -354,6 +359,7 @@ pub fn is_read_only(name: &str) -> bool {
             | "dir_size"
             | "diff_files"
             | "get_working_dir"
+            | "context_info"
             | "list_skills"
             | "list_skill_refs"
             | "read_skill_ref"

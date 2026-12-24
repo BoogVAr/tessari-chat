@@ -141,7 +141,7 @@ async fn compact_history_for_chat(
     let summary_cancel = std::sync::atomic::AtomicBool::new(false);
     let outcome = stream_round(engine, request, &quiet, &summary_cancel).await;
     let mut compacted = false;
-    if let Ok((summary, _, _, _)) = outcome {
+    if let Ok((summary, _, _, _, _)) = outcome {
         let summary = summary.trim().to_string();
         if !summary.is_empty() {
             let _ = compactions.lock().map(|mut map| {
@@ -182,11 +182,12 @@ async fn stream_round(
     request: ChatRequest,
     send: &(dyn Fn(std::result::Result<StreamEvent, String>) + Sync),
     cancel: &std::sync::atomic::AtomicBool,
-) -> std::result::Result<(String, Vec<(String, String)>, u64, u64), String> {
+) -> std::result::Result<(String, Vec<(String, String)>, u64, u64, u64), String> {
     let mut text = String::new();
     let mut tool_calls: Vec<(String, String)> = Vec::new();
     let mut prompt_tokens: u64 = 0;
     let mut completion_tokens: u64 = 0;
+    let mut reasoning_tokens: u64 = 0;
     let mut stream = engine.stream_chat(request);
     while let Some(event) = stream.next().await {
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
@@ -214,19 +215,28 @@ async fn stream_round(
             Ok(EngineEvent::Usage {
                 prompt_tokens: round_prompt,
                 completion_tokens: round_completion,
+                reasoning_tokens: round_reasoning,
             }) => {
                 prompt_tokens = prompt_tokens.saturating_add(round_prompt);
                 completion_tokens = completion_tokens.saturating_add(round_completion);
+                reasoning_tokens = reasoning_tokens.saturating_add(round_reasoning);
                 send(Ok(StreamEvent::Usage {
                     prompt_tokens: round_prompt,
                     completion_tokens: round_completion,
+                    reasoning_tokens: round_reasoning,
                 }));
             }
             Ok(EngineEvent::Done) => break,
             Err(error) => return Err(error.to_string()),
         }
     }
-    Ok((text, tool_calls, prompt_tokens, completion_tokens))
+    Ok((
+        text,
+        tool_calls,
+        prompt_tokens,
+        completion_tokens,
+        reasoning_tokens,
+    ))
 }
 
 /// The newest installed binary of a registry engine family
@@ -2220,29 +2230,30 @@ impl ChatStore for StorageStore {
                 // reasoning effort, learn the supported set (surfaced to the
                 // UI) and re-run the round without the field.
                 let mut attempt_with_effort = true;
-                let (text, tool_calls, round_prompt_tokens, round_completion_tokens) = loop {
-                    match stream_round(&engine, request, &send, &cancel).await {
-                        Ok(outcome) => break outcome,
-                        Err(error) => {
-                            if attempt_with_effort {
-                                if let Some(levels) = parse_supported_efforts(&error) {
-                                    attempt_with_effort = false;
-                                    send(Ok(StreamEvent::SupportedEfforts(levels)));
-                                    request = match build_request(None) {
-                                        Ok(request) => request,
-                                        Err(error) => {
-                                            send(Err(error));
-                                            return;
-                                        }
-                                    };
-                                    continue;
+                let (text, tool_calls, round_prompt_tokens, round_completion_tokens, _round_reasoning) =
+                    loop {
+                        match stream_round(&engine, request, &send, &cancel).await {
+                            Ok(outcome) => break outcome,
+                            Err(error) => {
+                                if attempt_with_effort {
+                                    if let Some(levels) = parse_supported_efforts(&error) {
+                                        attempt_with_effort = false;
+                                        send(Ok(StreamEvent::SupportedEfforts(levels)));
+                                        request = match build_request(None) {
+                                            Ok(request) => request,
+                                            Err(error) => {
+                                                send(Err(error));
+                                                return;
+                                            }
+                                        };
+                                        continue;
+                                    }
                                 }
+                                send(Err(error));
+                                return;
                             }
-                            send(Err(error));
-                            return;
                         }
-                    }
-                };
+                    };
                 final_text.push_str(&text);
                 last_prompt_tokens = round_prompt_tokens;
                 if tool_calls.is_empty() {
@@ -2318,6 +2329,44 @@ impl ChatStore for StorageStore {
                                 chat_id,
                                 Role::System,
                                 "[tool todo_write] ok".to_string(),
+                                Vec::new(),
+                            )
+                            .await
+                            .map_err(|error| error.to_string())
+                        {
+                            send(Err(error));
+                            return;
+                        }
+                        continue;
+                    }
+                    // context_info is answered from the agent loop: only here
+                    // do we know the engine's window and the tokens the last
+                    // round actually sent.
+                    if name == "context_info" {
+                        let window = engine.context_window().unwrap_or(0);
+                        let used = last_prompt_tokens;
+                        let output = if window == 0 {
+                            format!(
+                                "context window size unknown; last request sent {used} tokens"
+                            )
+                        } else {
+                            let free = window.saturating_sub(used);
+                            let pct = used.saturating_mul(100) / window.max(1);
+                            format!(
+                                "context window: {window} tokens total; {used} used ({pct}%), {free} free. The last request sent {used} tokens."
+                            )
+                        };
+                        record_event(
+                            &event_log,
+                            &log_file,
+                            "tool",
+                            &format!("context_info -> {} chars", output.len()),
+                        );
+                        if let Err(error) = chats
+                            .append_message(
+                                chat_id,
+                                Role::System,
+                                tool_result_message(&name, &arguments, &output),
                                 Vec::new(),
                             )
                             .await

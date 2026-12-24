@@ -50,6 +50,7 @@ mod tests {
                 Ok(EngineEvent::Usage {
                     prompt_tokens: 1,
                     completion_tokens: 1,
+                    reasoning_tokens: 0,
                 }),
                 Ok(EngineEvent::Done),
             ]))

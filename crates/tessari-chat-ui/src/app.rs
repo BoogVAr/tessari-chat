@@ -194,7 +194,9 @@ pub struct AppState {
     /// Session token totals (prompt, completion) for the current chat.
     pub session_tokens: (u64, u64),
     /// Stats of the most recent finished reply: (tokens, tok/s, elapsed ms).
-    pub last_reply_stats: Option<(u64, f64, i64)>,
+    /// Final stats of the last finished reply: (visible tokens, tok/s of
+    /// visible tokens, elapsed ms, reasoning tokens kept apart).
+    pub last_reply_stats: Option<(u64, f64, i64, u64)>,
     /// tok/s of the most recent finished reply (top bar figure after close).
     pub last_tok_per_second: Option<f64>,
     /// Online catalog (Hugging Face) search results.
@@ -464,6 +466,9 @@ pub struct StreamingReply {
     pub tokens: u64,
     /// Prompt tokens reported by the engine.
     pub prompt_tokens: u64,
+    /// Reasoning tokens reported inside the completion count — kept apart
+    /// so the visible-token stats and tok/s stay honest.
+    pub reasoning_tokens: u64,
     /// Stream started at (for tok/s).
     pub started_millis: i64,
     /// Tools the model called during this reply.
@@ -474,9 +479,17 @@ pub struct StreamingReply {
 
 impl StreamingReply {
     /// Tokens per second over the elapsed wall time (tabular display value).
+    /// Visible tokens generated (completion minus reasoning): what actually
+    /// reached the user. Reasoning is metered separately.
+    pub fn visible_tokens(&self) -> u64 {
+        self.tokens.saturating_sub(self.reasoning_tokens)
+    }
+
+    /// Throughput of VISIBLE tokens — reasoning tokens are metered apart
+    /// and must not inflate the generation speed the user sees.
     pub fn tokens_per_second(&self, now_millis: i64) -> f64 {
         let elapsed_ms = now_millis.saturating_sub(self.started_millis).max(1);
-        self.tokens as f64 / (elapsed_ms as f64 / 1000.0)
+        self.visible_tokens() as f64 / (elapsed_ms as f64 / 1000.0)
     }
 }
 
@@ -651,8 +664,10 @@ pub enum Message {
     ReplyUsage {
         /// Prompt tokens.
         prompt_tokens: u64,
-        /// Completion tokens.
+        /// Completion tokens (including reasoning, when reported).
         completion_tokens: u64,
+        /// Reasoning tokens inside the completion count.
+        reasoning_tokens: u64,
     },
     /// The model called a tool during the reply.
     ReplyTool {
@@ -982,6 +997,7 @@ impl AppState {
                     reasoning_shown: false,
                     tokens: 0,
                     prompt_tokens: 0,
+                    reasoning_tokens: 0,
                     started_millis: now_millis(),
                     tools_used: Vec::new(),
                     tasks: Vec::new(),
@@ -1040,10 +1056,13 @@ impl AppState {
             Message::ReplyUsage {
                 prompt_tokens,
                 completion_tokens,
+                reasoning_tokens,
             } => {
                 if let Some(reply) = &mut self.streaming {
                     reply.prompt_tokens = prompt_tokens;
                     reply.tokens = completion_tokens.max(reply.tokens);
+                    reply.reasoning_tokens =
+                        reply.reasoning_tokens.saturating_add(reasoning_tokens);
                 }
                 self.last_usage = Some((prompt_tokens, completion_tokens));
                 // Prompt tokens are RE-SENT every agent round, so summing
@@ -1061,10 +1080,13 @@ impl AppState {
                 // and totals stay visible under the message list.
                 if let Some(reply) = &self.streaming {
                     let elapsed = now_millis().saturating_sub(reply.started_millis);
-                    let tokens = reply.prompt_tokens.saturating_add(reply.tokens);
                     self.last_tok_per_second = Some(reply.tokens_per_second(now_millis()));
-                    self.last_reply_stats =
-                        Some((tokens, reply.tokens_per_second(now_millis()), elapsed));
+                    self.last_reply_stats = Some((
+                        reply.visible_tokens(),
+                        reply.tokens_per_second(now_millis()),
+                        elapsed,
+                        reply.reasoning_tokens,
+                    ));
                 }
                 self.streaming = None;
                 self.pending_user = None;
@@ -1182,6 +1204,7 @@ mod tests {
         state.update(Message::ReplyUsage {
             prompt_tokens: 3,
             completion_tokens: 2,
+            reasoning_tokens: 0,
         });
         let reply = state.streaming.as_ref().unwrap();
         assert_eq!(reply.text, "hello");
@@ -1199,9 +1222,11 @@ mod tests {
         state.update(Message::ReplyUsage {
             prompt_tokens: 28_800,
             completion_tokens: 120,
+            reasoning_tokens: 40,
         });
         assert_eq!(state.context_window, Some(262_144));
         assert_eq!(state.last_usage, Some((28_800, 120)));
+        assert_eq!(state.streaming.as_ref().unwrap().reasoning_tokens, 40);
         state.update(Message::ReplyFinished);
         // The figure persists after the reply closes.
         assert_eq!(state.last_usage, Some((28_800, 120)));

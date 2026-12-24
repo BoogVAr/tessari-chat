@@ -27,6 +27,7 @@ impl Engine for EchoEngine {
             Ok(EngineEvent::Usage {
                 prompt_tokens: 0,
                 completion_tokens: tokens,
+                reasoning_tokens: 0,
             }),
             Ok(EngineEvent::Done),
         ]))

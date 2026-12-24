@@ -240,6 +240,9 @@ pub enum StreamEvent {
         prompt_tokens: u64,
         /// Completion tokens.
         completion_tokens: u64,
+        /// Reasoning tokens inside the completion count (0 when the engine
+        /// does not break the completion down).
+        reasoning_tokens: u64,
     },
     /// The model asked for a tool (it runs next, inside the working dir).
     ToolCall {
@@ -1828,9 +1831,11 @@ impl RootView {
                         Ok(StreamEvent::Usage {
                             prompt_tokens,
                             completion_tokens,
+                            reasoning_tokens,
                         }) => Message::ReplyUsage {
                             prompt_tokens,
                             completion_tokens,
+                            reasoning_tokens,
                         },
                         Ok(StreamEvent::Chat(chat)) => Message::ChatUpserted(chat),
                         Ok(StreamEvent::ToolCall { name, target }) => {
@@ -2922,6 +2927,11 @@ impl RootView {
                         .children(self.state.streaming.as_ref().map(|reply| {
                             let now = now_millis();
                             let elapsed = now.saturating_sub(reply.started_millis);
+                            let reasoning_block = if reply.reasoning_tokens > 0 {
+                                format!(" (+{} reasoning)", format_count(reply.reasoning_tokens))
+                            } else {
+                                String::new()
+                            };
                             let mut column = v_flex().gap(px(theme.space_2)).items_start().child(
                                 h_flex()
                                     .gap(px(theme.space_3))
@@ -2931,10 +2941,11 @@ impl RootView {
                                     )
                                     .child(div().text_xs().text_color(t.text_secondary).child(
                                         format!(
-                                            "Thinking…  {:.1} tok/s  {}  {} tokens  ·  {} this chat",
+                                            "Thinking…  {:.1} tok/s  {}  {} tokens{}  ·  {} this chat",
                                             reply.tokens_per_second(now),
                                             format_elapsed(elapsed),
-                                            format_count(reply.tokens),
+                                            format_count(reply.visible_tokens()),
+                                            reasoning_block,
                                             format_count(
                                                 self.state.session_tokens.0
                                                     .saturating_add(self.state.session_tokens.1),
@@ -3233,24 +3244,32 @@ impl RootView {
                         .into_any_element()
                 }))
                 .children((self.state.streaming.is_none()).then(|| {
-                    self.state.last_reply_stats.map(|(tokens, tok_per_s, elapsed)| {
-                        h_flex()
-                            .gap(px(theme.space_2))
-                            .items_center()
-                            .text_xs()
-                            .text_color(t.text_secondary)
-                            .child(format!(
-                                "{} · {:.1} tok/s · {} · {} this chat",
-                                format_count(tokens),
-                                tok_per_s,
-                                format_elapsed(elapsed),
-                                format_count(
-                                    self.state.session_tokens.0
-                                        .saturating_add(self.state.session_tokens.1),
-                                ),
-                            ))
-                            .into_any_element()
-                    })
+                    self.state.last_reply_stats.map(
+                        |(tokens, tok_per_s, elapsed, reasoning)| {
+                            let reasoning_block = if reasoning > 0 {
+                                format!(" · {} reasoning", format_count(reasoning))
+                            } else {
+                                String::new()
+                            };
+                            h_flex()
+                                .gap(px(theme.space_2))
+                                .items_center()
+                                .text_xs()
+                                .text_color(t.text_secondary)
+                                .child(format!(
+                                    "{} · {:.1} tok/s · {}{} · {} this chat",
+                                    format_count(tokens),
+                                    tok_per_s,
+                                    format_elapsed(elapsed),
+                                    reasoning_block,
+                                    format_count(
+                                        self.state.session_tokens.0
+                                            .saturating_add(self.state.session_tokens.1),
+                                    ),
+                                ))
+                                .into_any_element()
+                        },
+                    )
                 }).into_iter().flatten())
                 .child(self.context_notice_bar(&theme, cx))
                 .child(composer_bar(self, &theme, cx))

@@ -185,6 +185,14 @@ struct ApiToolCallFunction {
 struct ApiUsage {
     prompt_tokens: u64,
     completion_tokens: u64,
+    /// OpenAI/DeepSeek breakdown: reasoning tokens inside the completion
+    /// count (reported by llama.cpp b13640+ and Strata's serve layer).
+    completion_tokens_details: Option<ApiCompletionDetails>,
+}
+
+#[derive(serde::Deserialize)]
+struct ApiCompletionDetails {
+    reasoning_tokens: Option<u64>,
 }
 
 impl Engine for OpenAiCompatibleEngine {
@@ -472,6 +480,10 @@ fn push_event(
                 output.push_back(Ok(EngineEvent::Usage {
                     prompt_tokens: usage.prompt_tokens,
                     completion_tokens: usage.completion_tokens,
+                    reasoning_tokens: usage
+                        .completion_tokens_details
+                        .and_then(|details| details.reasoning_tokens)
+                        .unwrap_or(0),
                 }));
             }
             for choice in chunk.choices {

@@ -155,6 +155,11 @@ fn main() -> Result<()> {
 
     gpui_platform::application().run(move |cx: &mut gpui::App| {
         gpui_component::init(cx);
+        // The component library boots its theme in LIGHT mode; the app is
+        // dark-primary, and light-theme foregrounds (ghost-button labels,
+        // secondary text) render invisible on our dark surfaces until hover
+        // inverts them. Switch the component theme to dark at startup.
+        gpui_component::Theme::change(gpui_component::theme::ThemeMode::Dark, None, cx);
         // Input caret color: the component theme's default caret is tuned for
         // its own editor background and turns invisible on our dark surfaces
         // (the app is dark-primary; revisit when a light switch ships).

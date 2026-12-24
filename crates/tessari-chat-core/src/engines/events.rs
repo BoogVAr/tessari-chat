@@ -26,8 +26,12 @@ pub enum EngineEvent {
     Usage {
         /// Tokens in the prompt.
         prompt_tokens: u64,
-        /// Tokens generated.
+        /// Tokens generated (including reasoning, when the engine counts it).
         completion_tokens: u64,
+        /// Tokens spent on reasoning/thinking inside the completion count —
+        /// 0 when the engine does not break the completion down. Surfaced
+        /// separately so the visible-token stats stay honest.
+        reasoning_tokens: u64,
     },
     /// Stream finished cleanly.
     Done,
@@ -42,14 +46,17 @@ mod tests {
         let event = EngineEvent::Usage {
             prompt_tokens: 12,
             completion_tokens: 34,
+            reasoning_tokens: 7,
         };
         match event {
             EngineEvent::Usage {
                 prompt_tokens,
                 completion_tokens,
+                reasoning_tokens,
             } => {
                 assert_eq!(prompt_tokens, 12);
                 assert_eq!(completion_tokens, 34);
+                assert_eq!(reasoning_tokens, 7);
             }
             other => panic!("unexpected event: {other:?}"),
         }
