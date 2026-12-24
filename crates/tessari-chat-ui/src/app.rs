@@ -658,6 +658,8 @@ pub enum Message {
     ReplyTool {
         /// Tool name.
         name: String,
+        /// What the call targets (file path, command) for the live row.
+        target: String,
     },
     /// A write tool needs the user's decision.
     ToolApproval {
@@ -1002,10 +1004,17 @@ impl AppState {
                     reply.reasoning_shown = !reply.reasoning_shown;
                 }
             }
-            Message::ReplyTool { name } => {
+            Message::ReplyTool { name, target } => {
                 if let Some(reply) = &mut self.streaming {
-                    if !reply.tools_used.contains(&name) {
-                        reply.tools_used.push(name);
+                    // One row per call (same tool, different files = two
+                    // rows) so the live tree mirrors the persisted one.
+                    let line = if target.is_empty() {
+                        name
+                    } else {
+                        format!("{name} {target}")
+                    };
+                    if !reply.tools_used.contains(&line) {
+                        reply.tools_used.push(line);
                     }
                 }
             }

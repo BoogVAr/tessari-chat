@@ -231,6 +231,8 @@ pub enum StreamEvent {
     ToolCall {
         /// Tool name.
         name: String,
+        /// What the call targets (file path, command) for the live row.
+        target: String,
     },
     /// A write tool needs the user's decision (approvals dock).
     ToolApproval {
@@ -1741,7 +1743,9 @@ impl RootView {
                             completion_tokens,
                         },
                         Ok(StreamEvent::Chat(chat)) => Message::ChatUpserted(chat),
-                        Ok(StreamEvent::ToolCall { name }) => Message::ReplyTool { name },
+                        Ok(StreamEvent::ToolCall { name, target }) => {
+                            Message::ReplyTool { name, target }
+                        }
                         Ok(StreamEvent::SupportedEfforts(levels)) => {
                             Message::SupportedEfforts(levels)
                         }

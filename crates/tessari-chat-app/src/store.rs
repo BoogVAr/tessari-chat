@@ -205,7 +205,10 @@ async fn stream_round(
             Ok(EngineEvent::ToolCall {
                 name, arguments, ..
             }) => {
-                send(Ok(StreamEvent::ToolCall { name: name.clone() }));
+                send(Ok(StreamEvent::ToolCall {
+                    name: name.clone(),
+                    target: tessari_chat_infrastructure::tools::describe_call(&name, &arguments),
+                }));
                 tool_calls.push((name, arguments));
             }
             Ok(EngineEvent::Usage {
