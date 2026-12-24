@@ -78,22 +78,11 @@ pub(super) fn sidebar(
 
 fn bottom_nav_bar(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> impl IntoElement {
     let mut col = v_flex().w_full().gap(px(theme.space_1));
-    if this.state.sidebar_more_open {
-        col = col.child(more_popup(this, theme, cx));
-    }
     for (section, label, icon) in crate::app::sidebar_primary_nav() {
         col = col.child(vertical_nav_row(this, label, icon, section, theme, cx));
     }
-    let more_active = this.state.sidebar_more_open
-        || crate::app::sidebar_more_nav()
-            .iter()
-            .any(|(section, _, _)| *section == this.state.nav);
-    col = col.child(more_vertical_row(this, more_active, theme, cx));
-    col.on_mouse_down_out(cx.listener(|this, _event, _window, cx| {
-        if this.state.sidebar_more_open {
-            this.dispatch(Message::CloseSidebarMore, cx);
-        }
-    }))
+    col = col.child(more_block(this, theme, cx));
+    col
 }
 
 fn vertical_nav_row(
@@ -142,14 +131,13 @@ fn vertical_nav_row(
         .into_any_element()
 }
 
-fn more_vertical_row(
-    this: &RootView,
-    active: bool,
-    theme: &Theme,
-    cx: &mut Context<RootView>,
-) -> gpui::AnyElement {
+fn more_block(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> gpui::AnyElement {
     let t = theme.colors;
-    div()
+    let active = this.state.sidebar_more_open
+        || crate::app::sidebar_more_nav()
+            .iter()
+            .any(|(section, _, _)| *section == this.state.nav);
+    let row = div()
         .id("bottom-nav-more")
         .role(Role::Button)
         .aria_label("More")
@@ -178,35 +166,45 @@ fn more_vertical_row(
                         .child("\u{22ef}"),
                 )
                 .child(div().flex_1().child("More"))
-                .child(div().text_xs().text_color(t.text_secondary).child(
-                    if this.state.sidebar_more_open {
-                        "\u{25be}"
-                    } else {
-                        "\u{25b8}"
-                    },
-                )),
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.text_secondary)
+                        .child("\u{25b8}"),
+                ),
         )
         .on_click(cx.listener(|this, _event, _window, cx| {
             this.dispatch(Message::ToggleSidebarMore, cx);
-        }))
-        .into_any_element()
+        }));
+
+    let mut holder = div().relative().w_full().child(row);
+    if this.state.sidebar_more_open {
+        holder = holder.child(flyout_canvas(this, theme, cx));
+    }
+    holder.into_any_element()
 }
 
-fn more_popup(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> impl IntoElement {
+fn flyout_canvas(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> gpui::AnyElement {
+    use gpui::{point, px as gp_px, Anchor, AvailableSpace, Edges};
     let t = theme.colors;
-    let mut menu = v_flex()
+    let mut menu_card = v_flex()
         .id("sidebar-more-menu")
         .role(Role::Menu)
         .aria_label("More navigation")
-        .w_full()
+        .w(px(188.0))
         .rounded(px(theme.radius_card))
         .border_1()
         .border_color(t.border)
         .bg(t.surface_raised)
         .p_1()
-        .gap(px(2.0));
+        .gap(px(2.0))
+        .on_mouse_down_out(cx.listener(|this, _event, _window, cx| {
+            if this.state.sidebar_more_open {
+                this.dispatch(Message::CloseSidebarMore, cx);
+            }
+        }));
     for (section, label, icon) in crate::app::sidebar_more_nav() {
-        menu = menu.child(
+        menu_card = menu_card.child(
             div()
                 .id(gpui::SharedString::from(format!("more-item-{label}")))
                 .role(Role::MenuItem)
@@ -229,12 +227,46 @@ fn more_popup(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> imp
                         .child(div().text_base().text_color(t.text_secondary).child(icon))
                         .child(label),
                 )
-                .on_click(cx.listener(move |this, _event, _window, cx| {
-                    this.dispatch(Message::Nav(section), cx);
-                })),
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, _event, _window, cx| {
+                        cx.stop_propagation();
+                        this.dispatch(Message::Nav(section), cx);
+                    }),
+                ),
         );
     }
-    menu
+    let card_any = menu_card.into_any_element();
+
+    gpui::canvas(
+        move |item, window, cx| {
+            let mut submenu = gpui::deferred(
+                gpui::anchored()
+                    .attach(
+                        item.extend(Edges {
+                            top: gp_px(2.0),
+                            bottom: gp_px(2.0),
+                            left: gp_px(6.0),
+                            right: gp_px(6.0),
+                        }),
+                        Anchor::TopRight,
+                    )
+                    .anchor(Anchor::TopLeft)
+                    .offset(point(gp_px(4.0), gp_px(0.0)))
+                    .snap_to_window_with_margin(gp_px(8.0))
+                    .child(card_any),
+            )
+            .into_any_element();
+            submenu.prepaint_as_root(item.origin, AvailableSpace::min_size(), window, cx);
+            submenu
+        },
+        |_, mut submenu, window, cx| submenu.paint(window, cx),
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
 }
 
 /// Bottom-left card: the active model and its key parameters. Clicking it

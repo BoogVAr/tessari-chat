@@ -122,10 +122,14 @@ impl RootView {
     pub(super) fn apply_model_settings(&mut self, path: String, cx: &mut Context<Self>) {
         let store = self.store.clone();
         cx.spawn(async move |this, cx| {
-            let Ok(Some(settings)) = store.load_model_settings(path).await else {
+            let Ok(Some(settings)) = store.load_model_settings(path.clone()).await else {
                 return;
             };
+            let expected_path = path.clone();
             let _ = this.update(&mut *cx, |this, cx| {
+                if this.selected_model_path.as_deref() != Some(expected_path.as_str()) {
+                    return;
+                }
                 this.preset = settings.preset;
                 this.context_k = settings.context_k;
                 this.state.context_custom_mode = false;
@@ -276,14 +280,8 @@ impl RootView {
 /// Effective context size in thousands of tokens: a valid custom value from
 /// the "Custom" input wins over the selected chip.
 pub(super) fn effective_context_k(this: &RootView, cx: &gpui::App) -> u32 {
-    let typed = this
-        .context_custom
-        .read(cx)
-        .value()
-        .trim()
-        .parse::<u32>()
-        .ok();
-    typed.unwrap_or(this.context_k)
+    let text = this.context_custom.read(cx).value().to_string();
+    crate::app::effective_context_k_value(this.state.context_custom_mode, &text, this.context_k)
 }
 
 /// The library page: discovered models with expandable details and a
@@ -1259,10 +1257,10 @@ fn context_menu(
                 .child(context_label(k))
                 .on_click(cx.listener(move |this, _event, window, cx| {
                     this.context_k = k;
+                    this.state.context_custom_mode = false;
                     // A preset choice overrides the custom input.
                     this.context_custom
                         .update(cx, |input, cx| input.set_value("", window, cx));
-                    this.state.context_custom_mode = false;
                     this.state.context_menu_open = false;
                     RootView::persist_launch_settings(this, cx);
                     cx.notify();

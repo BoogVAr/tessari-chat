@@ -1326,6 +1326,20 @@ pub fn next_stick_to_bottom(_current: bool, distance_to_bottom_px: f64) -> bool 
     distance_to_bottom_px <= 24.0
 }
 
+/// Effective context size in K tokens from chip preset and custom input state.
+pub fn effective_context_k_value(custom_mode: bool, custom_text: &str, preset_k: u32) -> u32 {
+    if custom_mode {
+        custom_text
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|v| *v > 0)
+            .unwrap_or(preset_k)
+    } else {
+        preset_k
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use tessari_chat_core::chats::Role;
@@ -1807,6 +1821,36 @@ mod tests {
         assert!(
             next_stick_to_bottom(false, 10.0),
             "scrolling back to bottom re-pins"
+        );
+    }
+
+    #[test]
+    fn effective_context_k_ignores_hidden_custom_text_unless_custom_mode() {
+        assert_eq!(
+            effective_context_k_value(false, "16", 64),
+            64,
+            "stale hidden input text must not override restored preset/chip"
+        );
+        assert_eq!(effective_context_k_value(false, "16", 128), 128);
+        assert_eq!(
+            effective_context_k_value(true, "32", 16),
+            32,
+            "typed custom K wins in custom mode"
+        );
+        assert_eq!(
+            effective_context_k_value(true, "", 64),
+            64,
+            "empty custom input falls back to current context_k"
+        );
+        assert_eq!(
+            effective_context_k_value(true, "abc", 32),
+            32,
+            "invalid custom text falls back to context_k"
+        );
+        assert_eq!(
+            effective_context_k_value(true, " 0 ", 32),
+            32,
+            "zero is not a usable context size"
         );
     }
 }

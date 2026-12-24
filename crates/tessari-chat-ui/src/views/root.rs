@@ -456,6 +456,12 @@ impl RootView {
             cx.new(|cx| InputState::new(window, cx).placeholder("Model name (e.g. qwen2.5)"));
         let catalog_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search models on Hugging Face…"));
+        cx.subscribe(&context_custom, |this, _input, _event: &InputEvent, cx| {
+            if this.state.context_custom_mode {
+                RootView::persist_launch_settings(this, cx);
+            }
+        })
+        .detach();
         cx.subscribe(
             &catalog_search_input,
             |_this, _input, _event: &InputEvent, cx| {
@@ -2704,9 +2710,10 @@ fn effort_menu(
                             gpui::MouseButton::Left,
                             cx.listener(move |this, _event, window, cx| {
                                 this.context_k = k;
+                                this.state.context_custom_mode = false;
                                 this.context_custom
                                     .update(cx, |input, cx| input.set_value("", window, cx));
-                                this.state.context_custom_mode = false;
+                                RootView::persist_launch_settings(this, cx);
                                 cx.stop_propagation();
                                 cx.notify();
                             }),
