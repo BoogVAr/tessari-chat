@@ -228,6 +228,9 @@ pub struct AppState {
     pub strata_catalog: Vec<crate::model_tabs::StrataCatalogRow>,
     pub strata_catalog_loading: bool,
     pub strata_catalog_loaded: bool,
+    pub strata_selected_family: Option<String>,
+    pub strata_variant_choice: Option<String>,
+    pub strata_variant_menu_open: bool,
     pub sidebar_more_open: bool,
     pub copy_toast_visible: bool,
     pub copy_toast_seq: u64,
@@ -597,6 +600,9 @@ pub enum Message {
     ToggleCatalogFileMenu,
     /// Selects the active search tab (`All`, `Tessari.AI`, `Strata`).
     SelectCatalogTab(crate::model_tabs::ModelTab),
+    SelectStrataFamily(String),
+    ToggleStrataVariantMenu,
+    SelectStrataVariant(String),
     /// Selects the active Library tab.
     SelectLibraryTab(crate::model_tabs::ModelTab),
     /// Marks the Strata catalog load as started.
@@ -986,11 +992,47 @@ impl AppState {
                     self.catalog_files.first().map(|file| file.name.clone());
                 self.catalog_file_menu_open = false;
             }
+            Message::SelectStrataFamily(family) => {
+                if !self.strata_catalog.iter().any(|r| r.family == family) {
+                    return;
+                }
+                if self.strata_selected_family.as_deref() == Some(family.as_str()) {
+                    self.strata_selected_family = None;
+                    self.strata_variant_choice = None;
+                    self.strata_variant_menu_open = false;
+                } else {
+                    self.strata_variant_choice = self
+                        .strata_catalog
+                        .iter()
+                        .find(|r| r.family == family)
+                        .map(|r| r.catalog_id.clone());
+                    self.strata_selected_family = Some(family);
+                    self.strata_variant_menu_open = false;
+                }
+            }
+            Message::ToggleStrataVariantMenu => {
+                self.strata_variant_menu_open =
+                    self.strata_selected_family.is_some() && !self.strata_variant_menu_open;
+            }
+            Message::SelectStrataVariant(catalog_id) => {
+                let in_open_family = self.strata_selected_family.as_deref().is_some_and(|fam| {
+                    self.strata_catalog
+                        .iter()
+                        .any(|r| r.family == fam && r.catalog_id == catalog_id)
+                });
+                if in_open_family {
+                    self.strata_variant_choice = Some(catalog_id);
+                    self.strata_variant_menu_open = false;
+                }
+            }
             Message::SelectCatalogTab(tab) => {
                 self.catalog_tab = tab;
                 self.catalog_selected = None;
                 self.catalog_files = Vec::new();
                 self.catalog_file_menu_open = false;
+                self.strata_selected_family = None;
+                self.strata_variant_choice = None;
+                self.strata_variant_menu_open = false;
             }
             Message::SelectLibraryTab(tab) => self.library_tab = tab,
             Message::StrataCatalogLoading => self.strata_catalog_loading = true,
@@ -998,6 +1040,21 @@ impl AppState {
                 self.strata_catalog = rows;
                 self.strata_catalog_loading = false;
                 self.strata_catalog_loaded = true;
+                if let Some(fam) = self.strata_selected_family.clone() {
+                    let mut family_rows = self.strata_catalog.iter().filter(|r| r.family == fam);
+                    let first_id = family_rows.next().map(|r| r.catalog_id.clone());
+                    let choice_valid = self
+                        .strata_variant_choice
+                        .as_deref()
+                        .is_some_and(|id| family_rows.any(|r| r.catalog_id == id));
+                    if first_id.is_none() {
+                        self.strata_selected_family = None;
+                        self.strata_variant_choice = None;
+                        self.strata_variant_menu_open = false;
+                    } else if !choice_valid {
+                        self.strata_variant_choice = first_id;
+                    }
+                }
             }
             Message::ToggleSidebarMore => self.sidebar_more_open = !self.sidebar_more_open,
             Message::CloseSidebarMore => self.sidebar_more_open = false,
@@ -1709,6 +1766,83 @@ mod tests {
         assert!(!state.strata_catalog_loading);
         assert!(state.strata_catalog_loaded);
         assert_eq!(state.strata_catalog, vec![row]);
+    }
+
+    #[test]
+    fn strata_family_and_variant_picker_state_transitions() {
+        use crate::model_tabs::{ModelTab, StrataCatalogRow};
+        let row = |id: &str, fam: &str, model: &str| StrataCatalogRow {
+            family: fam.to_string(),
+            family_title: format!("Title {fam}"),
+            model: model.to_string(),
+            catalog_id: id.to_string(),
+            about: "about".to_string(),
+            download_bytes: 100,
+            ram_needed_gb: None,
+            on_this_pc: "fits".to_string(),
+            installed: false,
+        };
+        let mut state = AppState {
+            strata_catalog: vec![
+                row("c-compact", "qwen", "Compact"),
+                row("c-balanced", "qwen", "Balanced"),
+                row("g-s", "glimmer", "IQ3_S"),
+            ],
+            ..AppState::default()
+        };
+
+        // Opening a family selects its first variant and closes variant dropdown.
+        state.strata_variant_menu_open = true;
+        state.update(Message::SelectStrataFamily("qwen".to_string()));
+        assert_eq!(state.strata_selected_family.as_deref(), Some("qwen"));
+        assert_eq!(state.strata_variant_choice.as_deref(), Some("c-compact"));
+        assert!(
+            !state.strata_variant_menu_open,
+            "opening a family closes stale variant menu"
+        );
+
+        // Toggle dropdown + pick a specific variant closes dropdown and keeps family open.
+        state.update(Message::ToggleStrataVariantMenu);
+        assert!(state.strata_variant_menu_open);
+        state.update(Message::SelectStrataVariant("c-balanced".to_string()));
+        assert_eq!(state.strata_variant_choice.as_deref(), Some("c-balanced"));
+        assert!(!state.strata_variant_menu_open);
+
+        // Foreign variant id (from another family) is ignored.
+        state.update(Message::SelectStrataVariant("g-s".to_string()));
+        assert_eq!(state.strata_variant_choice.as_deref(), Some("c-balanced"));
+
+        // Switching to another family resets choice to that family's first variant.
+        state.update(Message::SelectStrataFamily("glimmer".to_string()));
+        assert_eq!(state.strata_selected_family.as_deref(), Some("glimmer"));
+        assert_eq!(state.strata_variant_choice.as_deref(), Some("g-s"));
+
+        // Clicking open family again collapses it and clears variant menu.
+        state.strata_variant_menu_open = true;
+        state.update(Message::SelectStrataFamily("glimmer".to_string()));
+        assert_eq!(state.strata_selected_family, None);
+        assert_eq!(state.strata_variant_choice, None);
+        assert!(!state.strata_variant_menu_open);
+
+        // Catalog refresh keeps a still-valid selection and repairs a removed variant.
+        state.update(Message::SelectStrataFamily("qwen".to_string()));
+        state.update(Message::SelectStrataVariant("c-balanced".to_string()));
+        state.update(Message::StrataCatalogLoaded(vec![
+            row("c-compact", "qwen", "Compact"),
+            row("g-s", "glimmer", "IQ3_S"),
+        ]));
+        assert_eq!(state.strata_selected_family.as_deref(), Some("qwen"));
+        assert_eq!(
+            state.strata_variant_choice.as_deref(),
+            Some("c-compact"),
+            "removed variant choice repaired to first remaining variant of open family"
+        );
+
+        // Changing catalog tab clears expanded Strata family state.
+        state.update(Message::SelectCatalogTab(ModelTab::All));
+        assert_eq!(state.strata_selected_family, None);
+        assert_eq!(state.strata_variant_choice, None);
+        assert!(!state.strata_variant_menu_open);
     }
 
     #[test]

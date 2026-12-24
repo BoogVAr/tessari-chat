@@ -4,10 +4,9 @@ use gpui::{
     div, px, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
     SharedString, StatefulInteractiveElement, Styled,
 };
-use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{h_flex, v_flex};
 
-use crate::model_tabs::{download_size_label, filter_strata_rows, format_byte_size, ModelTab};
+use crate::model_tabs::{group_strata_families, ModelTab};
 use crate::theme::Theme;
 
 use super::RootView;
@@ -128,10 +127,9 @@ pub(super) fn strata_catalog_rows(
             .items_center()
             .justify_between()
             .child(
-                div()
-                    .text_xs()
-                    .text_color(t.text_secondary)
-                    .child("Official Strata catalog - downloads go to models/strata/<model>"),
+                div().text_xs().text_color(t.text_secondary).child(
+                    "Official Strata catalog - saves chosen variant to models/strata/<model>",
+                ),
             )
             .child(
                 div()
@@ -164,8 +162,8 @@ pub(super) fn strata_catalog_rows(
         return out;
     }
 
-    let rows = filter_strata_rows(&this.state.strata_catalog, query);
-    if rows.is_empty() {
+    let groups = group_strata_families(&this.state.strata_catalog, query);
+    if groups.is_empty() {
         out.push(
             div()
                 .text_sm()
@@ -173,105 +171,32 @@ pub(super) fn strata_catalog_rows(
                 .child(if this.state.strata_catalog.is_empty() {
                     "Strata catalog is empty or could not be loaded. Click Refresh catalog."
                 } else {
-                    "No Strata models match this filter."
+                    "No Strata model families match this filter."
                 })
                 .into_any_element(),
         );
         return out;
     }
 
-    for row in rows {
-        let key = format!("strata/{}", row.catalog_id);
-        let download = this.state.downloads.iter().find(|d| d.key == key);
-        let right = match download {
-            Some(d) if d.done => div()
+    let all_groups = group_strata_families(&this.state.strata_catalog, "");
+    let total_variants: usize = all_groups.iter().map(|g| g.variants.len()).sum();
+    if !this.state.strata_catalog.is_empty() {
+        out.push(
+            div()
                 .text_xs()
                 .text_color(t.text_secondary)
-                .child("Downloaded")
-                .into_any_element(),
-            Some(d) => {
-                let progress = format!(
-                    "{} / {}",
-                    format_byte_size(d.downloaded),
-                    d.total
-                        .map(format_byte_size)
-                        .unwrap_or_else(|| "size unknown".to_string())
-                );
-                let cancel_key = key.clone();
-                v_flex()
-                    .items_end()
-                    .gap(px(2.0))
-                    .child(div().text_xs().text_color(t.text_secondary).child(progress))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("cancel-{}", row.catalog_id)))
-                            .role(Role::Button)
-                            .aria_label("Cancel Strata download")
-                            .cursor_pointer()
-                            .text_xs()
-                            .text_color(t.text_primary)
-                            .child("Cancel")
-                            .on_click(cx.listener(move |this, _event, _window, cx| {
-                                this.cancel_download(&cancel_key, cx);
-                            })),
-                    )
-                    .into_any_element()
-            }
-            None => {
-                let item = row.clone();
-                Button::new(SharedString::from(format!("strata-dl-{}", row.catalog_id)))
-                    .primary()
-                    .label("Download")
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        this.download_strata_row(item.clone(), cx);
-                    }))
-                    .into_any_element()
-            }
-        };
-        let mut meta = format!(
-            "{} | {}",
-            download_size_label(row.download_bytes),
-            row.on_this_pc
-        );
-        if let Some(ram) = row.ram_needed_gb {
-            meta = format!("{meta} | RAM ~{ram:.0} GB");
-        }
-        if row.installed {
-            meta = format!("{meta} | Installed");
-        }
-        out.push(
-            v_flex()
-                .gap(px(theme.space_2))
-                .rounded(px(theme.radius_card))
-                .border_1()
-                .border_color(t.border)
-                .bg(t.surface_raised)
-                .px_4()
-                .py_3()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(theme.space_3))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(t.text_primary)
-                                .child(format!("{} | {}", row.family_title, row.model)),
-                        )
-                        .child(right),
-                )
-                .child(div().text_xs().text_color(t.text_primary).child(meta))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(t.text_secondary)
-                        .child(row.about),
-                )
+                .child(format!(
+                    "{} model families | {} variants total | click a family to pick a variant",
+                    all_groups.len(),
+                    total_variants
+                ))
                 .into_any_element(),
         );
+    }
+    for group in &groups {
+        out.push(super::strata_family_view::family_card(
+            this, group, theme, cx,
+        ));
     }
     out
 }

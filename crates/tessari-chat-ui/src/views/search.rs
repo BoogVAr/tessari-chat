@@ -26,7 +26,7 @@ pub(super) fn search_panel(
     let hint = match tab {
         ModelTab::All => "Popular models by default; press Enter to search Hugging Face. Click a model for download options.",
         ModelTab::TessariAi => "Models from huggingface.co/tessari-ai; press Enter to refresh. Downloads save to models/tessari.ai/.",
-        ModelTab::Strata => "Official Strata catalog; type to filter instantly and click Download to install the full set.",
+        ModelTab::Strata => "Official Strata models grouped by family. Click a model family to choose its size/quantization variant and download it."
     };
     v_flex()
         .flex_1()

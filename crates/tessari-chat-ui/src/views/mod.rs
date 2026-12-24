@@ -12,6 +12,7 @@ mod settings;
 mod sidebar;
 mod skills_view;
 mod stats;
+mod strata_family_view;
 mod tool_blocks_view;
 mod widgets;
 
