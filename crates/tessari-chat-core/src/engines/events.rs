@@ -33,6 +33,16 @@ pub enum EngineEvent {
         /// separately so the visible-token stats stay honest.
         reasoning_tokens: u64,
     },
+    /// Terminal finish reason reported by the server (`stop`, `length`,
+    /// `tool_calls`, ...), emitted once before `Done`.
+    FinishReason {
+        /// Raw wire finish reason.
+        reason: String,
+    },
+    /// Stream contained tool-call markup or arguments that could not be read
+    /// completely; the caller must ask the model to rewrite the call instead
+    /// of executing anything guessed.
+    UnreadToolCall,
     /// Stream finished cleanly.
     Done,
 }

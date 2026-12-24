@@ -69,6 +69,10 @@ pub struct ChatRequest {
     pub tools: Vec<ToolSpec>,
     /// Reasoning effort for reasoning-capable models (None = server default).
     pub effort: Option<ReasoningEffort>,
+    /// Explicitly disable model thinking on the wire via
+    /// `chat_template_kwargs.enable_thinking = false` (used by the composer's
+    /// `Off` effort, whose label promises reasoning is disabled).
+    pub thinking_off: bool,
 }
 
 impl ChatRequest {
@@ -93,6 +97,7 @@ impl ChatRequest {
             model,
             tools: Vec::new(),
             effort: None,
+            thinking_off: false,
         })
     }
 
@@ -105,6 +110,12 @@ impl ChatRequest {
     /// Sets the reasoning effort (builder style; None = server default).
     pub fn with_effort(mut self, effort: Option<ReasoningEffort>) -> Self {
         self.effort = effort;
+        self
+    }
+
+    /// Sets whether thinking is explicitly disabled (builder style).
+    pub fn with_thinking_off(mut self, thinking_off: bool) -> Self {
+        self.thinking_off = thinking_off;
         self
     }
 }

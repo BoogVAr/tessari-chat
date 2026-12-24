@@ -1,0 +1,200 @@
+use super::*;
+use tessari_chat_infrastructure::tools::is_read_only;
+
+#[test]
+fn test_repeat_chain_resets_on_different_call_and_canonicalizes_key_order() {
+    let mut guard = LoopGuard::new();
+    assert!(guard
+        .observe_call("list_files", r#"{"b":2,"a":1}"#)
+        .is_none());
+    assert!(guard
+        .observe_call("list_files", r#"{ "a": 1, "b": 2 }"#)
+        .is_none());
+
+    // A different call in between resets the consecutive chain.
+    assert!(guard.observe_call("get_working_dir", "{}").is_none());
+    assert!(guard
+        .observe_call("list_files", r#"{"a":1,"b":2}"#)
+        .is_none());
+    assert!(guard.observe_call("list_files", "{}").is_none());
+}
+
+#[test]
+fn test_third_consecutive_repeat_gives_gentle_reminder_fifth_detailed_no_stop() {
+    let mut guard = LoopGuard::new();
+    let mut reminders = Vec::new();
+    for round in 1..=8 {
+        if let Some(text) = guard.observe_call("list_files", "{}") {
+            reminders.push((round, text));
+        }
+    }
+    let rounds: Vec<u32> = reminders.iter().map(|(r, _)| *r).collect();
+    assert_eq!(
+        rounds,
+        vec![3, 5, 8],
+        "DSH default thresholds [3, 5, 8]: {reminders:?}"
+    );
+    assert!(reminders[0]
+        .1
+        .contains("repeating the exact same tool call"));
+    assert!(reminders[1].1.contains("consecutive_calls: 5"));
+    assert!(reminders[1].1.contains("list_files"));
+}
+
+#[test]
+fn test_progress_guard_allows_long_productive_work() {
+    let mut guard = LoopGuard::new();
+    for step in 0..30 {
+        let path = format!("file_{step}.txt");
+        let content = format!("unique content {step}");
+        guard.observe_call("read_file", &path);
+        guard.observe_result("read_file", &path, false, &content);
+        assert_eq!(guard.end_step(), None, "step {step} made new progress");
+    }
+}
+
+#[test]
+fn test_progress_guard_stops_repeated_work_after_four_repeats() {
+    let mut guard = LoopGuard::new();
+    // Strata initializes sinceNew=1 on the first new result, so the 4th
+    // identical result reaches REPEATED_RESULT_LIMIT = 4 ("Four copies").
+    for repeat in 0..4 {
+        guard.observe_call("list_files", "{}");
+        guard.observe_result("list_files", "{}", false, "(empty)");
+        let outcome = guard.end_step();
+        if repeat < 3 {
+            assert_eq!(outcome, None, "result {} still below limit", repeat + 1);
+        } else {
+            assert_eq!(outcome, Some(LoopStop::RepeatedWork));
+        }
+    }
+}
+
+#[test]
+fn test_progress_guard_stops_no_progress_after_twelve_error_steps() {
+    let mut guard = LoopGuard::new();
+    for step in 0..12 {
+        let path = format!("missing_{step}.txt");
+        guard.observe_result("read_file", &path, true, "error: not found");
+        let outcome = guard.end_step();
+        if step < 11 {
+            assert_eq!(outcome, None);
+        } else {
+            assert_eq!(outcome, Some(LoopStop::NoProgress));
+        }
+    }
+}
+
+#[test]
+fn test_alternating_ab_with_no_new_results_stops_as_no_progress() {
+    let mut guard = LoopGuard::new();
+    let mut stop_at = None;
+    for step in 1..=20 {
+        let (name, args) = if step % 2 == 1 {
+            ("list_files", "{\"path\":\"a\"}")
+        } else {
+            ("dir_tree", "{\"path\":\"b\"}")
+        };
+        guard.observe_result(name, args, false, "same old answer");
+        if let Some(reason) = guard.end_step() {
+            stop_at = Some((step, reason));
+            break;
+        }
+    }
+    // Alternating A,B reaches 4 accumulated repeats on B at step 8 (Strata sinceNew map semantics).
+    assert_eq!(stop_at, Some((8, LoopStop::RepeatedWork)));
+}
+
+#[test]
+fn test_recovery_budgets_share_two_prompt_cap_and_tool_fixes_reset_on_success() {
+    let mut guard = LoopGuard::new();
+    // Unread fix 1 -> nudge; a successful tool resets consecutive fix count.
+    match guard.request_recovery(true) {
+        RecoveryDecision::Nudge(text) => assert!(text.contains("could not be read")),
+        other => panic!("expected nudge 1, got {other:?}"),
+    }
+    guard.observe_result("read_file", "{}", false, "file content ok");
+    // Recovery prompt 2 (shared budget now exhausted after this one).
+    match guard.request_recovery(true) {
+        RecoveryDecision::Nudge(_) => {}
+        other => panic!("expected nudge 2, got {other:?}"),
+    }
+    // Third attempt exceeds shared MAX_RECOVERY_PROMPTS = 2.
+    assert_eq!(
+        guard.request_recovery(false),
+        RecoveryDecision::Stop(LoopStop::RecoveryLimit)
+    );
+
+    // Two malformed fixes in a row with NO successful tool call in between hit MAX_TOOL_FIXES.
+    let mut guard2 = LoopGuard::new();
+    assert!(matches!(
+        guard2.request_recovery(true),
+        RecoveryDecision::Nudge(_)
+    ));
+    assert!(matches!(
+        guard2.request_recovery(true),
+        RecoveryDecision::Nudge(_)
+    ));
+    assert_eq!(
+        guard2.request_recovery(true),
+        RecoveryDecision::Stop(LoopStop::ToolFixLimit)
+    );
+}
+
+#[test]
+fn test_tool_error_result_detects_nonzero_exit_and_error_prefix() {
+    assert!(!is_tool_error_result("run_command", "fine\n[exit 0]"));
+    assert!(is_tool_error_result("run_command", "bad\n[exit 1]"));
+    assert!(is_tool_error_result("run_command", "killed\n[exit signal]"));
+    assert!(!is_tool_error_result(
+        "run_command",
+        "mentions [exit 1] mid line"
+    ));
+    assert!(is_tool_error_result("read_file", "error: no such file"));
+    assert!(!is_tool_error_result("list_files", "a.txt\nb.txt"));
+}
+
+#[test]
+fn test_offered_tools_match_composer_mode() {
+    assert!(offered_tools_for_mode(ComposerMode::ChatOnly).is_empty());
+
+    let read_only = offered_tools_for_mode(ComposerMode::ReadOnly);
+    assert!(!read_only.is_empty());
+    assert!(read_only.iter().all(|t| is_read_only(&t.name)));
+    assert!(!read_only
+        .iter()
+        .any(|t| t.name == "write_file" || t.name == "run_command"));
+
+    for mode in [ComposerMode::Auto, ComposerMode::AskFirst] {
+        let tools = offered_tools_for_mode(mode);
+        assert_eq!(tools.len(), 28);
+    }
+}
+
+#[test]
+fn test_agent_system_prompt_carries_os_working_dir_and_completion_rule() {
+    assert!(agent_system_prompt_for(ComposerMode::ChatOnly, Some("/tmp/x")).is_none());
+    let prompt = agent_system_prompt_for(ComposerMode::Auto, Some("/tmp/work-x")).expect("prompt");
+    assert!(prompt.contains("/tmp/work-x"));
+    assert!(prompt.contains("Never end a turn right after a tool result"));
+    assert!(prompt.contains("todo_write"));
+    #[cfg(target_os = "macos")]
+    assert!(prompt.contains("macOS"));
+    assert!(!prompt.starts_with("[system]"));
+}
+
+#[test]
+fn test_no_such_tool_correction_lists_tools_and_suggests_close_match() {
+    let declared = vec![
+        "read_file".to_string(),
+        "write_file".to_string(),
+        "list_files".to_string(),
+    ];
+    let text = no_such_tool_correction("read_fiel", &declared);
+    assert!(text.contains("Tool error: no such tool: read_fiel. Nothing was run."));
+    assert!(text.contains("read_file, write_file, list_files"));
+    assert!(text.contains("Did you mean read_file?"), "{text}");
+
+    let far = no_such_tool_correction("zzzzzzzzz", &declared);
+    assert!(!far.contains("Did you mean"), "{far}");
+}

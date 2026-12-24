@@ -12,6 +12,7 @@ pub mod sidecar;
 mod sse;
 mod strata;
 pub mod strata_models;
+mod wire_history;
 
 pub use echo::EchoEngine;
 pub use install::{
@@ -23,3 +24,4 @@ pub use mlx::{resolve_python, MlxEngine};
 pub use openai::OpenAiCompatibleEngine;
 pub use registry::EngineRegistry;
 pub use strata::{resolve_strata, StrataDrafting, StrataEngine, StrataOptions};
+pub use wire_history::encode_tool_turn_record;

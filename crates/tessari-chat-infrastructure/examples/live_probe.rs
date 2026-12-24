@@ -57,6 +57,12 @@ async fn main() {
                 usage = prompt_tokens
             }
             Ok(tessari_chat_core::engines::EngineEvent::Done) => println!("DONE"),
+            Ok(tessari_chat_core::engines::EngineEvent::FinishReason { reason }) => {
+                println!("FINISH: {reason}")
+            }
+            Ok(tessari_chat_core::engines::EngineEvent::UnreadToolCall) => {
+                println!("UNREAD TOOL CALL")
+            }
             Err(error) => {
                 errors += 1;
                 println!("ERROR: {error}");

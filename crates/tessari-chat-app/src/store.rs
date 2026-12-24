@@ -141,8 +141,8 @@ async fn compact_history_for_chat(
     let summary_cancel = std::sync::atomic::AtomicBool::new(false);
     let outcome = stream_round(engine, request, &quiet, &summary_cancel).await;
     let mut compacted = false;
-    if let Ok((summary, _, _, _, _)) = outcome {
-        let summary = summary.trim().to_string();
+    if let Ok(outcome) = outcome {
+        let summary = outcome.text.trim().to_string();
         if !summary.is_empty() {
             let _ = compactions.lock().map(|mut map| {
                 map.insert(chat_id, Compaction { summary, keep_from });
@@ -157,16 +157,27 @@ async fn compact_history_for_chat(
 /// the server names one (LM Studio/llama.cpp: `supported levels: low, medium,
 /// xhigh`). Returns None for any other error.
 fn parse_supported_efforts(error: &str) -> Option<Vec<String>> {
-    let marker = error.find("supported levels:")?;
+    let lower = error.to_ascii_lowercase();
+    let start = lower
+        .find("supported levels:")
+        .map(|at| at + "supported levels:".len())
+        .or_else(|| {
+            lower
+                .find("supported efforts are")
+                .map(|at| at + "supported efforts are".len())
+        })?;
     // The list ends at the first JSON/string boundary after it.
-    let tail = &error[marker + "supported levels:".len()..];
+    let tail = &error[start..];
     let end = tail.find(['"', '}', '\n', '\r']).unwrap_or(tail.len());
-    let levels = tail[..end]
+    let cleaned = tail[..end]
+        .trim()
+        .trim_end_matches('.')
+        .replace(" and ", ",");
+    let levels = cleaned
         .split(',')
         .map(str::trim)
-        .map(|level| level.trim_matches(|ch: char| ch == '\''))
+        .map(|level| level.trim_matches(|ch: char| ch == '\'').trim().to_string())
         .filter(|level| !level.is_empty())
-        .map(str::to_string)
         .collect::<Vec<_>>();
     if levels.is_empty() {
         None
@@ -175,25 +186,51 @@ fn parse_supported_efforts(error: &str) -> Option<Vec<String>> {
     }
 }
 
-/// Streams one agent round, forwarding events live. Returns the round's text,
-/// tool calls and accumulated usage, or the engine's error string.
+/// Streams one agent round, forwarding events live. Returns a typed
+/// `RoundOutcome` with protocol tool calls, unread-marker flag, finish reason
+/// and usage, or the engine's error string.
 async fn stream_round(
     engine: &Arc<dyn Engine>,
     request: ChatRequest,
     send: &(dyn Fn(std::result::Result<StreamEvent, String>) + Sync),
     cancel: &std::sync::atomic::AtomicBool,
-) -> std::result::Result<(String, Vec<(String, String)>, u64, u64, u64), String> {
+) -> std::result::Result<crate::loop_guard::RoundOutcome, String> {
+    use crate::loop_guard::{RoundCall, RoundOutcome};
+    use std::sync::atomic::Ordering;
+
     let mut text = String::new();
-    let mut tool_calls: Vec<(String, String)> = Vec::new();
+    let mut native_calls: Vec<RoundCall> = Vec::new();
+    let mut stream_unread = false;
+    let mut finish_reason: Option<String> = None;
     let mut prompt_tokens: u64 = 0;
     let mut completion_tokens: u64 = 0;
-    let mut reasoning_tokens: u64 = 0;
     let mut stream = engine.stream_chat(request);
-    while let Some(event) = stream.next().await {
-        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            // Stop pressed: dropping the engine stream cancels the request;
-            // the partial text is persisted by the caller.
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            // Stop pressed: dropping the stream cancels the request and no
+            // partial tool call from a cancelled stream is ever executed.
+            return Ok(RoundOutcome {
+                text,
+                calls: Vec::new(),
+                unread: false,
+                finish_reason,
+                prompt_tokens,
+                completion_tokens,
+            });
+        }
+        let next = stream.next().await;
+        let Some(event) = next else {
             break;
+        };
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(RoundOutcome {
+                text,
+                calls: Vec::new(),
+                unread: false,
+                finish_reason,
+                prompt_tokens,
+                completion_tokens,
+            });
         }
         match event {
             Ok(EngineEvent::Token { delta }) => {
@@ -204,13 +241,30 @@ async fn stream_round(
                 send(Ok(StreamEvent::Reasoning(delta)));
             }
             Ok(EngineEvent::ToolCall {
-                name, arguments, ..
+                id,
+                name,
+                arguments,
             }) => {
                 send(Ok(StreamEvent::ToolCall {
                     name: name.clone(),
                     target: tessari_chat_infrastructure::tools::describe_call(&name, &arguments),
                 }));
-                tool_calls.push((name, arguments));
+                let id = if id.is_empty() {
+                    format!("call_native_{}", native_calls.len())
+                } else {
+                    id
+                };
+                native_calls.push(RoundCall {
+                    id,
+                    name,
+                    arguments,
+                });
+            }
+            Ok(EngineEvent::UnreadToolCall) => {
+                stream_unread = true;
+            }
+            Ok(EngineEvent::FinishReason { reason }) => {
+                finish_reason = Some(reason);
             }
             Ok(EngineEvent::Usage {
                 prompt_tokens: round_prompt,
@@ -219,7 +273,6 @@ async fn stream_round(
             }) => {
                 prompt_tokens = prompt_tokens.saturating_add(round_prompt);
                 completion_tokens = completion_tokens.saturating_add(round_completion);
-                reasoning_tokens = reasoning_tokens.saturating_add(round_reasoning);
                 send(Ok(StreamEvent::Usage {
                     prompt_tokens: round_prompt,
                     completion_tokens: round_completion,
@@ -230,23 +283,65 @@ async fn stream_round(
             Err(error) => return Err(error.to_string()),
         }
     }
-    // Some engines answer tool rounds in the Hermes XML dialect
-    // (<tool_call><function=…>) written into the CONTENT instead of
-    // structured tool_calls — recovered here so the agent loop sees a real
-    // call (live finding 2026-12-24 on the Strata engine).
-    let (text, tool_calls) = {
-        let (clean, xml_calls) = tessari_chat_infrastructure::tools::extract_xml_tool_calls(&text);
-        let mut calls = tool_calls;
-        calls.extend(xml_calls);
-        (clean, calls)
-    };
-    Ok((
+
+    // Native OpenAI tool_calls are authoritative; inline Hermes XML / JSON
+    // tool_call markup is only recovered when the engine produced none, so a
+    // single model intent never runs twice. Unclosed/unparsed blocks never run.
+    if native_calls.is_empty() {
+        let (clean, xml_calls, xml_unread) =
+            tessari_chat_infrastructure::tools::extract_tool_calls(&text);
+        let mut calls: Vec<RoundCall> = Vec::with_capacity(xml_calls.len());
+        for (pos, (name, arguments)) in xml_calls.into_iter().enumerate() {
+            send(Ok(StreamEvent::ToolCall {
+                name: name.clone(),
+                target: tessari_chat_infrastructure::tools::describe_call(&name, &arguments),
+            }));
+            calls.push(RoundCall {
+                id: format!("call_xml_{pos}"),
+                name,
+                arguments,
+            });
+        }
+        return Ok(RoundOutcome {
+            text: clean,
+            calls,
+            unread: stream_unread || xml_unread > 0,
+            finish_reason,
+            prompt_tokens,
+            completion_tokens,
+        });
+    }
+    Ok(RoundOutcome {
         text,
-        tool_calls,
+        calls: native_calls,
+        unread: stream_unread,
+        finish_reason,
         prompt_tokens,
         completion_tokens,
-        reasoning_tokens,
-    ))
+    })
+}
+
+/// Persists one chat row (and its usage when it is a final answer with tokens)
+/// without aborting silently: returns a String error for the worker to surface.
+async fn append_chat_row(
+    chats: &tessari_chat_storage::chats::ChatService,
+    chat_id: ChatId,
+    role: Role,
+    content: String,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+) -> std::result::Result<(), String> {
+    let message = chats
+        .append_message(chat_id, role, content, Vec::new())
+        .await
+        .map_err(|error| error.to_string())?;
+    if completion_tokens > 0 {
+        chats
+            .set_message_usage(chat_id, message.id(), prompt_tokens, completion_tokens)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 /// The newest installed binary of a registry engine family
@@ -631,30 +726,6 @@ fn tool_result_message(name: &str, arguments: &str, output: &str) -> String {
         format!("[tool {name} {target}] {output}")
     }
 }
-
-/// The built-in agent system prompt (English, ephemeral — injected every
-/// round like the skills note; the user's own system prompt from Settings
-/// leads ahead of it). Modeled on the agent prompts of Claude Code and pi:
-/// tool discipline at SYSTEM level (small models ignore instructions placed
-/// inside tool output), planning for multi-step work, honest blocking, and
-/// answering in the user's language.
-const AGENT_SYSTEM_PROMPT: &str = "[system] You are tessari-agent, an autonomous coding assistant operating inside this chat's working directory. You have filesystem, shell and skill tools. Follow these rules on every turn:
-
-## Tool discipline
-1. After EVERY tool call, READ the result and act on it. A tool result is ground truth — never re-run the same call with the same arguments; a repeat returns the same answer and wastes the turn.
-2. If a result is empty, an error, or says a name is unknown, do NOT probe again with a different guess. Either pick a concrete alternative from the information you already have (the skills note and the working directory path are in context), or ask the user one precise question.
-3. Use `list_skills` / `read_skill_ref` for skills you need instead of inventing skill names. Use `read_lines` for large files instead of `read_file`. Check `context_info` before loading big files or planning long outputs.
-4. Use `todo_write` to publish a short plan (3-7 items) before multi-step work, and mark items done as you finish them.
-
-## Working style
-5. Prefer reading real files over assuming content. Verify a file exists (`file_exists`) before reading it when you are unsure.
-6. Keep exploration tight: get_working_dir once, list the top level, then go straight at the files the task needs. Do not wander the filesystem.
-7. Make small, verifiable steps. After edits, re-read or list to confirm the state matches what you intended.
-
-## Answering
-8. When the task is done, STOP calling tools and answer: what you did, where, and what to check. No tool calls in the final message.
-9. If you are stuck after a reasonable attempt (missing files, unclear request, repeated failures), say so plainly and ask the user — a clear question beats silent looping.
-10. Reply in the user's language.";
 
 /// Formats the skills registry as one ephemeral system note so the model
 /// knows which skills exist and where each SKILL.md lives.
@@ -2146,18 +2217,24 @@ impl ChatStore for StorageStore {
                 .ok()
                 .flatten()
                 .unwrap_or_default();
-            let mut final_text = String::new();
+            use crate::loop_guard::{LoopGuard, LoopStop, RecoveryDecision};
+            use std::sync::atomic::Ordering;
+
+            let offered_tools = crate::loop_guard::offered_tools_for_mode(mode);
+            let declared_names: Vec<String> =
+                tessari_chat_infrastructure::tools::tool_specs()
+                    .iter()
+                    .map(|spec| spec.name.clone())
+                    .collect();
+            let mut guard = LoopGuard::new();
+            let mut pending_notices: Vec<String> = Vec::new();
+            let mut rounds_done: u32 = 0;
             let mut last_prompt_tokens: u64 = 0;
-            // Loop guard the way other agents do it: no hard low round cap,
-            // but the SAME call with the SAME arguments repeating means the
-            // model is not getting what it needs (empty folder, wrong path,
-            // guessed skill name) — stop there with an explanation instead
-            // of spinning until a counter runs out.
-            let mut call_counts: std::collections::HashMap<(String, String), u32> =
-                std::collections::HashMap::new();
-            let mut repeated_call: Option<String> = None;
-            const MAX_ROUNDS: u32 = 16;
-            for round in 0..MAX_ROUNDS {
+
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
                 let mut history = match chats.get_chat(chat_id).await {
                     Ok(chat) => chat.messages().to_vec(),
                     Err(error) => {
@@ -2165,9 +2242,8 @@ impl ChatStore for StorageStore {
                         return;
                     }
                 };
-                // An applied compaction (W-X5) hides everything older than
-                // the kept tail and leads with the summary, ephemeral like
-                // the skills note — the stored rows stay untouched.
+                // Compaction hides everything older than the kept tail and
+                // leads with the summary note (stored rows stay untouched).
                 let compaction = compactions
                     .lock()
                     .ok()
@@ -2178,90 +2254,85 @@ impl ChatStore for StorageStore {
                     if let Ok(note) = tessari_chat_core::chats::ChatMessage::new(
                         tessari_chat_types::MessageId::new(),
                         chat_id,
-                        tessari_chat_core::chats::Role::System,
-                        format!(
-                            "Summary of the earlier conversation: {}",
-                            compaction.summary
-                        ),
+                        Role::System,
+                        format!("Summary of the earlier conversation: {}", compaction.summary),
                         std::time::SystemTime::now(),
                     ) {
                         history.insert(0, note);
                     }
                 }
-                if let Some(note) = &skills_note {
-                    if let Ok(message) = tessari_chat_core::chats::ChatMessage::new(
-                        tessari_chat_types::MessageId::new(),
-                        chat_id,
-                        tessari_chat_core::chats::Role::System,
-                        note.clone(),
-                        std::time::SystemTime::now(),
-                    ) {
-                        history.push(message);
-                    }
-                }
-                // Agent tool discipline — the built-in note other agents
-                // (Claude Code, pi) ship as a system prompt. Without it the
-                // model treats tool results as decoration: the event log
-                // showed it re-calling list_files on an empty folder while
-                // the result literally said to ask the user. Small models
-                // obey instructions at SYSTEM level, not inside tool output.
-                if let Ok(message) = tessari_chat_core::chats::ChatMessage::new(
-                    tessari_chat_types::MessageId::new(),
-                    chat_id,
-                    tessari_chat_core::chats::Role::System,
-                    AGENT_SYSTEM_PROMPT.to_string(),
-                    std::time::SystemTime::now(),
-                ) {
-                    history.push(message);
-                }
-                // A `/{skill}` command loads the skill's full instructions for
-                // this stream only (same ephemeral policy as the skills note).
-                if let Some((skill_name, skill_text)) = &skill {
-                    if let Ok(message) = tessari_chat_core::chats::ChatMessage::new(
-                        tessari_chat_types::MessageId::new(),
-                        chat_id,
-                        tessari_chat_core::chats::Role::System,
-                        format!("[skill {skill_name}]\n{skill_text}"),
-                        std::time::SystemTime::now(),
-                    ) {
-                        history.push(message);
-                    }
-                }
-                // The default system prompt leads the history (once per round;
-                // never persisted — the same ephemeral policy as the skills note).
+
+                // Standing instructions lead the history as one merged system
+                // block (user prompt, agent prompt matching mode, skills, skill
+                // command); wire_history merges contiguous leading System rows.
+                let mut standing_texts: Vec<String> = Vec::new();
                 if !app_settings.system_prompt.trim().is_empty()
-                    && !history.first().is_some_and(|message| {
-                        message.role() == tessari_chat_core::chats::Role::System
-                    })
+                    && !history.first().is_some_and(|message| message.role() == Role::System)
                 {
+                    standing_texts.push(app_settings.system_prompt.clone());
+                }
+                if let Some(agent_prompt) =
+                    crate::loop_guard::agent_system_prompt_for(mode, working_dir.as_deref())
+                {
+                    standing_texts.push(agent_prompt);
+                }
+                if let Some(note) = &skills_note {
+                    standing_texts.push(note.clone());
+                }
+                if let Some((skill_name, skill_text)) = &skill {
+                    standing_texts.push(format!("[skill {skill_name}]\n{skill_text}"));
+                }
+                let mut leading_messages: Vec<tessari_chat_core::chats::ChatMessage> =
+                    Vec::with_capacity(standing_texts.len());
+                for text in standing_texts {
                     if let Ok(message) = tessari_chat_core::chats::ChatMessage::new(
                         tessari_chat_types::MessageId::new(),
                         chat_id,
-                        tessari_chat_core::chats::Role::System,
-                        app_settings.system_prompt.clone(),
+                        Role::System,
+                        text,
                         std::time::SystemTime::now(),
                     ) {
-                        history.insert(0, message);
+                        leading_messages.push(message);
                     }
                 }
-                let history_snapshot = history.clone();
+                leading_messages.append(&mut history);
+                let mut history = leading_messages;
+
+                // Per-turn reminders/nudges ride as trailing ephemeral System
+                // rows; wire_history turns non-leading System rows into
+                // role:"user" in place right after tool results (Strata rule).
+                for notice in pending_notices.drain(..) {
+                    if let Ok(message) = tessari_chat_core::chats::ChatMessage::new(
+                        tessari_chat_types::MessageId::new(),
+                        chat_id,
+                        Role::System,
+                        notice,
+                        std::time::SystemTime::now(),
+                    ) {
+                        history.push(message);
+                    }
+                }
+
+                let history_snapshot = history;
                 let build_request =
-                    |effort: Option<tessari_chat_core::engines::ReasoningEffort>| {
+                    |effort_level: Option<tessari_chat_core::engines::ReasoningEffort>| {
                         ChatRequest::new(
                             chat_id,
                             engine_id.clone(),
                             history_snapshot.clone(),
                             model.clone(),
                         )
+                        .map(|request| request.with_tools(offered_tools.clone()))
+                        .map(|request| request.with_effort(effort_level))
                         .map(|request| {
-                            request.with_tools(tessari_chat_infrastructure::tools::tool_specs())
+                            request.with_thinking_off(
+                                effort == tessari_chat_ui::ComposerEffort::Off,
+                            )
                         })
-                        .map(|request| request.with_effort(effort))
                         .map_err(|error| error.to_string())
                     };
-                let map_effort = |effort: tessari_chat_ui::ComposerEffort| {
-                    // Off keeps the server default (no field sent).
-                    match effort {
+                let map_effort = |effort_value: tessari_chat_ui::ComposerEffort| {
+                    match effort_value {
                         tessari_chat_ui::ComposerEffort::Off => None,
                         tessari_chat_ui::ComposerEffort::Low => {
                             Some(tessari_chat_core::engines::ReasoningEffort::Low)
@@ -2284,225 +2355,170 @@ impl ChatStore for StorageStore {
                         return;
                     }
                 };
-                // One retry: when the model's chat template rejects the chosen
-                // reasoning effort, learn the supported set (surfaced to the
-                // UI) and re-run the round without the field.
                 let mut attempt_with_effort = true;
-                let (text, tool_calls, round_prompt_tokens, round_completion_tokens, _round_reasoning) =
-                    loop {
-                        match stream_round(&engine, request, &send, &cancel).await {
-                            Ok(outcome) => break outcome,
-                            Err(error) => {
-                                if attempt_with_effort {
-                                    if let Some(levels) = parse_supported_efforts(&error) {
-                                        attempt_with_effort = false;
-                                        send(Ok(StreamEvent::SupportedEfforts(levels)));
-                                        request = match build_request(None) {
-                                            Ok(request) => request,
-                                            Err(error) => {
-                                                send(Err(error));
-                                                return;
-                                            }
-                                        };
-                                        continue;
-                                    }
-                                }
-                                send(Err(error));
-                                return;
-                            }
-                        }
-                    };
-                final_text.push_str(&text);
-                last_prompt_tokens = round_prompt_tokens;
-                if tool_calls.is_empty() {
-                    if !text.trim().is_empty() {
-                        match chats
-                            .append_message(chat_id, Role::Assistant, text, Vec::new())
-                            .await
-                        {
-                            Ok(message) => {
-                                if round_completion_tokens > 0 {
-                                    if let Err(error) = chats
-                                        .set_message_usage(
-                                            chat_id,
-                                            message.id(),
-                                            round_prompt_tokens,
-                                            round_completion_tokens,
-                                        )
-                                        .await
-                                    {
-                                        send(Err(error.to_string()));
-                                        return;
-                                    }
-                                }
-                            }
-                            Err(error) => {
-                                send(Err(error.to_string()));
-                                return;
-                            }
-                        }
-                    }
-                    break;
-                }
-                // Execute the calls inside the working dir and feed results
-                // back. Read-only tools run directly; write tools wait on the
-                // approvals dock (unless the user chose Always).
-                // The assistant's tool-call turn is persisted FIRST, in a
-                // machine format (⚒ + JSON array of {name, arguments}): the
-                // request builder rebuilds proper OpenAI tool_calls from it
-                // and attaches each result as a role:"tool" message — the
-                // protocol shape Strata's serve layer uses. Without it the
-                // history jumped from the user straight to a system blob,
-                // and the model could not tell the file content belonged to
-                // its own read_file call — it read as if the read had never
-                // happened. The chat UI folds this line into the tool group.
-                #[derive(serde::Serialize)]
-                struct CallRecord<'a> {
-                    name: &'a str,
-                    arguments: &'a str,
-                }
-                let calls_json = serde_json::to_string(
-                    &tool_calls
-                        .iter()
-                        .map(|(name, arguments)| CallRecord {
-                            name,
-                            arguments,
-                        })
-                        .collect::<Vec<_>>(),
-                )
-                .unwrap_or_default();
-                let calls_line = format!("\u{2692} {calls_json}");
-                // Same call + same arguments three times means the model is
-                // stuck on something it cannot resolve by probing (empty
-                // folder, wrong path, guessed skill name) — the other agents'
-                // loop guard. Stop with a named explanation instead of
-                // spinning to the round cap.
-                for (name, arguments) in &tool_calls {
-                    let count = call_counts
-                        .entry((name.clone(), arguments.clone()))
-                        .or_insert(0);
-                    *count = count.saturating_add(1);
-                    if *count >= 3 {
-                        repeated_call = Some(format!("{name} {arguments}"));
-                    }
-                }
-                if let Some(repeated) = repeated_call.clone() {
-                    let note = format!(
-                        "Stopped: the model called `{repeated}` three times with the same arguments — it is not getting what it needs. Check the working folder (folder bar above the composer) or the skill/file name, then send the message again."
-                    );
-                    record_event(&event_log, &log_file, "stream", &note);
-                    if let Err(error) = chats
-                        .append_message(chat_id, Role::System, note, Vec::new())
-                        .await
-                    {
-                        send(Err(error.to_string()));
-                        return;
-                    }
-                    break;
-                }
-                if !calls_line.is_empty() {
-                    match chats
-                        .append_message(chat_id, Role::Assistant, calls_line, Vec::new())
-                        .await
-                    {
-                        Ok(_) => {}
+                let outcome = loop {
+                    match stream_round(&engine, request, &send, &cancel).await {
+                        Ok(outcome) => break outcome,
                         Err(error) => {
-                            send(Err(error.to_string()));
+                            if attempt_with_effort {
+                                if let Some(levels) = parse_supported_efforts(&error) {
+                                    attempt_with_effort = false;
+                                    send(Ok(StreamEvent::SupportedEfforts(levels)));
+                                    request = match build_request(None) {
+                                        Ok(request) => request,
+                                        Err(error) => {
+                                            send(Err(error));
+                                            return;
+                                        }
+                                    };
+                                    continue;
+                                }
+                            }
+                            send(Err(error));
                             return;
                         }
                     }
+                };
+                last_prompt_tokens = outcome.prompt_tokens;
+
+                // Repeat reminders (Strata DSH thresholds 3, 5, 8) queue for
+                // the next prompt so they arrive AFTER this round's results.
+                for call in &outcome.calls {
+                    if let Some(reminder) = guard.observe_call(&call.name, &call.arguments) {
+                        pending_notices.push(reminder);
+                    }
                 }
-                for (index, (name, arguments)) in tool_calls.into_iter().enumerate() {
-                    // todo_write is intercepted: it updates the live
-                    // checklist in the UI instead of touching the disk.
-                    if name == "todo_write" {
-                        send(Ok(StreamEvent::TodoList(parse_todo_tasks(&arguments))));
-                        if let Err(error) = chats
-                            .append_message(
-                                chat_id,
-                                Role::System,
-                                "[tool todo_write] ok".to_string(),
-                                Vec::new(),
-                            )
-                            .await
-                            .map_err(|error| error.to_string())
+
+                if outcome.calls.is_empty() && !outcome.unread {
+                    if !outcome.text.trim().is_empty() {
+                        if let Err(error) = append_chat_row(
+                            &chats,
+                            chat_id,
+                            Role::Assistant,
+                            outcome.text.clone(),
+                            outcome.prompt_tokens,
+                            outcome.completion_tokens,
+                        )
+                        .await
                         {
                             send(Err(error));
                             return;
                         }
-                        continue;
                     }
-                    // context_info is answered from the agent loop: only here
-                    // do we know the engine's window and the tokens the last
-                    // round actually sent.
-                    if name == "context_info" {
+                    if outcome.finish_reason.as_deref() == Some("length")
+                        && !cancel.load(Ordering::Relaxed)
+                    {
+                        match guard.request_recovery(false) {
+                            RecoveryDecision::Nudge(nudge) => {
+                                pending_notices.push(nudge);
+                                continue;
+                            }
+                            RecoveryDecision::Stop(reason) => {
+                                let _ = append_chat_row(
+                                    &chats, chat_id, Role::Assistant, reason.note(), 0, 0,
+                                )
+                                .await;
+                                break;
+                            }
+                        }
+                    }
+                    break;
+                }
+
+                // Tool round: persist the machine ⚒ turn FIRST (preamble and
+                // engine call ids preserved inside), then each tool result
+                // immediately after — never a separate assistant text row
+                // between tool calls and results.
+                if !outcome.calls.is_empty() {
+                    let triples: Vec<(String, String, String)> = outcome
+                        .calls
+                        .iter()
+                        .map(|c| (c.id.clone(), c.name.clone(), c.arguments.clone()))
+                        .collect();
+                    let calls_line =
+                        tessari_chat_infrastructure::engines::encode_tool_turn_record(
+                            &outcome.text,
+                            &triples,
+                        );
+                    if let Err(error) = append_chat_row(
+                        &chats, chat_id, Role::Assistant, calls_line, 0, 0,
+                    )
+                    .await
+                    {
+                        send(Err(error));
+                        return;
+                    }
+                }
+
+                let mut cancelled_mid_tools = false;
+                for (index, call) in outcome.calls.iter().enumerate() {
+                    if cancel.load(Ordering::Relaxed) {
+                        for remaining in &outcome.calls[index..] {
+                            let row = tool_result_message(
+                                &remaining.name,
+                                &remaining.arguments,
+                                "error: tool call aborted before dispatch",
+                            );
+                            if let Err(error) =
+                                append_chat_row(&chats, chat_id, Role::System, row, 0, 0).await
+                            {
+                                send(Err(error));
+                                return;
+                            }
+                        }
+                        cancelled_mid_tools = true;
+                        break;
+                    }
+                    let name = call.name.as_str();
+                    let arguments = call.arguments.as_str();
+                    let declared = declared_names.iter().any(|n| n == name);
+                    let output: String = if !declared {
+                        format!(
+                            "error: {}",
+                            crate::loop_guard::no_such_tool_correction(name, &declared_names)
+                        )
+                    } else if name == "todo_write" {
+                        send(Ok(StreamEvent::TodoList(parse_todo_tasks(arguments))));
+                        "ok".to_string()
+                    } else if name == "context_info" {
                         let window = engine.context_window().unwrap_or(0);
                         let used = last_prompt_tokens;
-                        let output = if window == 0 {
-                            format!(
-                                "context window size unknown; last request sent {used} tokens"
-                            )
+                        if window == 0 {
+                            format!("context window size unknown; last request sent {used} tokens")
                         } else {
                             let free = window.saturating_sub(used);
                             let pct = used.saturating_mul(100) / window.max(1);
                             format!(
                                 "context window: {window} tokens total; {used} used ({pct}%), {free} free. The last request sent {used} tokens."
                             )
-                        };
-                        record_event(
-                            &event_log,
-                            &log_file,
-                            "tool",
-                            &format!("context_info -> {} chars", output.len()),
-                        );
-                        if let Err(error) = chats
-                            .append_message(
-                                chat_id,
-                                Role::System,
-                                tool_result_message(&name, &arguments, &output),
-                                Vec::new(),
-                            )
-                            .await
-                            .map_err(|error| error.to_string())
-                        {
-                            send(Err(error));
-                            return;
                         }
-                        continue;
-                    }
-                    let read_only = tessari_chat_infrastructure::tools::is_read_only(&name);
-                    let remembered = always_allowed
-                        .lock()
-                        .map(|set| set.contains(&name))
-                        .unwrap_or(false);
-                    // Composer mode policy: Chat only refuses every tool;
-                    // Read only refuses write tools; Ask first confirms each
-                    // call; Auto runs everything unattended.
-                    let allowed = if mode == tessari_chat_ui::ComposerMode::ChatOnly {
-                        false
-                    } else if mode == tessari_chat_ui::ComposerMode::ReadOnly {
-                        read_only
-                    } else if mode == tessari_chat_ui::ComposerMode::Auto {
-                        // Auto runs the agent unattended: every tool passes
-                        // (the user's expectation; AskFirst is the mode that
-                        // confirms each call).
-                        true
                     } else {
-                        let auto_pass = remembered;
-                        if auto_pass {
+                        let read_only = tessari_chat_infrastructure::tools::is_read_only(name);
+                        let remembered = always_allowed
+                            .lock()
+                            .map(|set| set.contains(name))
+                            .unwrap_or(false);
+                        let allowed = if mode == tessari_chat_ui::ComposerMode::ChatOnly {
+                            false
+                        } else if mode == tessari_chat_ui::ComposerMode::ReadOnly {
+                            read_only
+                        } else if mode == tessari_chat_ui::ComposerMode::Auto {
+                            // Auto passes tools but never overrides user Stop.
+                            !cancel.load(Ordering::Relaxed)
+                        } else if remembered {
                             true
                         } else {
-                            let id = format!("ap-{round}-{index}");
+                            let id = format!("ap-{rounds_done}-{index}");
                             let (tx, mut rx) = tokio::sync::oneshot::channel();
                             *tool_approval_slot.lock().await = Some((id.clone(), tx));
                             send(Ok(StreamEvent::ToolApproval {
                                 id: id.clone(),
-                                name: name.clone(),
-                                arguments: arguments.clone(),
+                                name: name.to_string(),
+                                arguments: arguments.to_string(),
                             }));
                             let mut allowed = false;
                             loop {
-                                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                                if cancel.load(Ordering::Relaxed) {
                                     break;
                                 }
                                 match tokio::time::timeout(
@@ -2527,66 +2543,64 @@ impl ChatStore for StorageStore {
                             {
                                 *slot = None;
                             }
+                            drop(slot);
                             allowed
-                        }
-                    };
-                    let output = if allowed {
-                        let result = {
-                            let name_for_call = name.clone();
-                            let arguments_for_call = arguments.clone();
-                            let working_dir = working_dir.clone();
-                            let skill_roots = skill_roots.clone();
-                            let skill_entries = skill_entries.clone();
-                            tokio::task::spawn_blocking(move || {
-                                // Skill-registry tools answer from the
-                                // registry, not the filesystem roots.
-                                if tessari_chat_infrastructure::tools::is_skill_tool(
-                                    &name_for_call,
-                                ) {
-                                    return tessari_chat_infrastructure::tools::execute_skill_tool(
+                        };
+                        if allowed && !cancel.load(Ordering::Relaxed) {
+                            let result = {
+                                let name_for_call = name.to_string();
+                                let arguments_for_call = arguments.to_string();
+                                let working_dir = working_dir.clone();
+                                let skill_roots = skill_roots.clone();
+                                let skill_entries = skill_entries.clone();
+                                tokio::task::spawn_blocking(move || {
+                                    if tessari_chat_infrastructure::tools::is_skill_tool(
+                                        &name_for_call,
+                                    ) {
+                                        return tessari_chat_infrastructure::tools::execute_skill_tool(
+                                            &name_for_call,
+                                            &arguments_for_call,
+                                            &skill_entries,
+                                        );
+                                    }
+                                    tessari_chat_infrastructure::tools::execute_tool_with_roots(
                                         &name_for_call,
                                         &arguments_for_call,
-                                        &skill_entries,
-                                    );
+                                        working_dir.as_deref(),
+                                        &skill_roots,
+                                    )
+                                })
+                                .await
+                            };
+                            match result {
+                                Ok(Ok(value)) => value,
+                                Ok(Err(error)) => format!("error: {error}"),
+                                Err(error) => format!("error: {error}"),
+                            }
+                        } else if cancel.load(Ordering::Relaxed) {
+                            "error: tool call aborted before dispatch".to_string()
+                        } else {
+                            match mode {
+                                tessari_chat_ui::ComposerMode::ChatOnly => {
+                                    "error: tools are disabled in Chat only mode".to_string()
                                 }
-                                tessari_chat_infrastructure::tools::execute_tool_with_roots(
-                                    &name_for_call,
-                                    &arguments_for_call,
-                                    working_dir.as_deref(),
-                                    &skill_roots,
-                                )
-                            })
-                            .await
-                        };
-                        match result {
-                            Ok(Ok(output)) => output,
-                            Ok(Err(error)) => format!("error: {error}"),
-                            Err(error) => format!("error: {error}"),
-                        }
-                    } else {
-                        match mode {
-                            tessari_chat_ui::ComposerMode::ChatOnly => {
-                                "error: tools are disabled in Chat only mode".to_string()
+                                tessari_chat_ui::ComposerMode::ReadOnly => {
+                                    "error: write tools are disabled in Read only mode".to_string()
+                                }
+                                _ => "error: not approved by the user".to_string(),
                             }
-                            tessari_chat_ui::ComposerMode::ReadOnly => {
-                                "error: write tools are disabled in Read only mode".to_string()
-                            }
-                            _ => "error: not approved by the user".to_string(),
                         }
                     };
-                    let failed = output.starts_with("error:");
+                    let failed = crate::loop_guard::is_tool_error_result(name, &output);
+                    let pruned =
+                        tessari_chat_infrastructure::tools::prune_tool_output(&output);
                     let detail = if failed {
-                        // Char counts alone made tool failures undiagnosable
-                        // in the event log ("read_file -> 89 chars (failed)"
-                        // said nothing about WHY) — record the message too,
-                        // capped so a huge tool output cannot flood the ring.
-                        let text = output.as_str();
-                        let cut = text
+                        let cut = pruned
                             .char_indices()
                             .nth(160)
                             .map(|(idx, _)| idx)
-                            .unwrap_or(text.len());
-                        format!(": {}", &text[..cut])
+                            .unwrap_or(pruned.len());
+                        format!(": {}", &pruned[..cut])
                     } else {
                         String::new()
                     };
@@ -2594,86 +2608,60 @@ impl ChatStore for StorageStore {
                         &event_log,
                         &log_file,
                         "tool",
-                        &format!("{name} -> {} chars{}{detail}", output.len(), if failed {
-                            " (failed)"
-                        } else {
-                            ""
-                        }),
+                        &format!(
+                            "{name} -> {} chars{}{detail}",
+                            pruned.len(),
+                            if failed { " (failed)" } else { "" }
+                        ),
                     );
-                    if let Err(error) = chats
-                        .append_message(
-                            chat_id,
-                            Role::System,
-                            tool_result_message(&name, &arguments, &output),
-                            Vec::new(),
-                        )
-                        .await
-                        .map_err(|error| error.to_string())
+                    guard.observe_result(name, arguments, failed, &pruned);
+                    if let Err(error) = append_chat_row(
+                        &chats,
+                        chat_id,
+                        Role::System,
+                        tool_result_message(name, arguments, &pruned),
+                        0,
+                        0,
+                    )
+                    .await
                     {
                         send(Err(error));
                         return;
                     }
                 }
-                // Persist the round's assistant text so the history stays complete.
-                if !text.trim().is_empty() {
-                    match chats
-                        .append_message(chat_id, Role::Assistant, text, Vec::new())
-                        .await
-                    {
-                        Ok(message) => {
-                            if round_completion_tokens > 0 {
-                                if let Err(error) = chats
-                                    .set_message_usage(
-                                        chat_id,
-                                        message.id(),
-                                        round_prompt_tokens,
-                                        round_completion_tokens,
-                                    )
-                                    .await
-                                {
-                                    send(Err(error.to_string()));
-                                    return;
-                                }
-                            }
-                        }
-                        Err(error) => {
-                            send(Err(error.to_string()));
-                            return;
+
+                if cancelled_mid_tools || cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                if !outcome.calls.is_empty() {
+                    if let Some(reason) = guard.end_step() {
+                        record_event(&event_log, &log_file, "stream", reason.note().as_str());
+                        let _ = append_chat_row(
+                            &chats, chat_id, Role::Assistant, reason.note(), 0, 0,
+                        )
+                        .await;
+                        break;
+                    }
+                    rounds_done = rounds_done.saturating_add(1);
+                    if rounds_done >= crate::loop_guard::ABSOLUTE_MAX_ROUNDS {
+                        let note = LoopStop::RoundCeiling.note();
+                        record_event(&event_log, &log_file, "stream", note.as_str());
+                        let _ = append_chat_row(&chats, chat_id, Role::Assistant, note, 0, 0).await;
+                        break;
+                    }
+                }
+                if outcome.unread {
+                    match guard.request_recovery(true) {
+                        RecoveryDecision::Nudge(text) => pending_notices.push(text),
+                        RecoveryDecision::Stop(reason) => {
+                            let note = reason.note();
+                            record_event(&event_log, &log_file, "stream", note.as_str());
+                            let _ = append_chat_row(&chats, chat_id, Role::Assistant, note, 0, 0).await;
+                            break;
                         }
                     }
                 }
             }
-            // Round-cap visibility: if every one of the 6 rounds ended in
-            // tool calls with no text at all, the agent loop exhausted
-            // itself — say so in the chat instead of leaving an empty
-            // reply (the model kept calling tools, e.g. the same two calls
-            // in a loop; user log 2026-12-24).
-            if final_text.trim().is_empty() {
-                let note = format!("Stopped after {MAX_ROUNDS} tool rounds — the model kept calling tools without producing an answer. The working folder may be empty or wrong: set it in the folder bar above the composer, then send the message again.");
-                match chats
-                    .append_message(chat_id, Role::Assistant, note.to_string(), Vec::new())
-                    .await
-                {
-                    Ok(message) => {
-                        record_event(
-                            &event_log,
-                            &log_file,
-                            "stream",
-                            "reply stopped at the 6-round tool cap; note persisted",
-                        );
-                        let _ = message;
-                    }
-                    Err(error) => {
-                        record_event(
-                            &event_log,
-                            &log_file,
-                            "error",
-                            &format!("round-cap note persist failed: {error}"),
-                        );
-                    }
-                }
-            }
-            drop(final_text);
             record_event(
                 &event_log,
                 &log_file,
@@ -2783,6 +2771,17 @@ mod load_routing_tests {
         // Any other error must not parse.
         assert_eq!(parse_supported_efforts("500 boom"), None);
         assert_eq!(parse_supported_efforts("supported levels:"), None);
+        // Qwen4 template rejection text (terminal/serve/qwen4 chat_template.jinja).
+        let qwen4 = r#"500 Internal Server Error: {"error":{"message":"Jinja Exception: Unexpected reasoning effort medium. Supported efforts are xhigh, high, low and off."}}"#;
+        assert_eq!(
+            parse_supported_efforts(qwen4),
+            Some(vec![
+                "xhigh".to_string(),
+                "high".to_string(),
+                "low".to_string(),
+                "off".to_string()
+            ])
+        );
     }
 
     #[test]

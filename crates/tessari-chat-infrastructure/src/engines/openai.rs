@@ -82,7 +82,7 @@ impl OpenAiCompatibleEngine {
 #[derive(Serialize)]
 struct ApiRequest<'a> {
     model: &'a str,
-    messages: Vec<ApiMessage<'a>>,
+    messages: Vec<crate::engines::wire_history::WireMessage>,
     stream: bool,
     /// llama-server does not send usage in streaming chunks without this
     /// (the 0-token stats); OpenAI-compatible servers ignore it safely.
@@ -91,6 +91,13 @@ struct ApiRequest<'a> {
     tools: Vec<ApiTool<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_template_kwargs: Option<ChatTemplateKwargs>,
+}
+
+#[derive(Serialize)]
+struct ChatTemplateKwargs {
+    enable_thinking: bool,
 }
 
 #[derive(Serialize)]
@@ -112,151 +119,40 @@ struct ApiToolFunction<'a> {
     parameters: serde_json::Value,
 }
 
-/// One recorded tool call from the persisted assistant turn (`⚒ {json}`).
-/// Owned strings: the arguments carry escaped quotes, which serde must
-/// unescape into fresh allocations — borrowed deserialization refuses them.
-#[derive(serde::Deserialize)]
-struct RecordedCall {
-    name: String,
-    arguments: String,
-}
-
-/// Parses the persisted tool-result header: `[tool name target] output`.
-fn parse_tool_result(content: &str) -> Option<(&str, &str)> {
-    let rest = content.strip_prefix("[tool ")?;
-    let (_, output) = rest.split_once("] ")?;
-    Some((rest, output))
-}
-
-/// Builds the wire messages. Tool turns use the standard OpenAI agentic
-/// shape (the way Strata's serve layer talks to the engine): an assistant
-/// message carries `tool_calls`, and each result rides back as a role
-/// "tool" message bound by `tool_call_id` — NOT as a system blob that the
-/// old folding pushed to the top of the prompt, where the model could not
-/// connect the file content to its own read_file call (the loop the user
-/// kept hitting). Remaining system messages fold into ONE leading block
-/// (templates raise_exception on mid-conversation system messages).
-fn fold_system_messages(messages: &[tessari_chat_core::chats::ChatMessage]) -> Vec<ApiMessage<'_>> {
-    let mut system_parts: Vec<&str> = Vec::new();
-    let mut api_messages: Vec<ApiMessage<'_>> = Vec::new();
-    let mut index = 0;
-    while index < messages.len() {
-        let message = &messages[index];
-        // Assistant tool-call turn in the machine format?
-        if message.role() == tessari_chat_core::chats::Role::Assistant {
-            if let Some(json) = message.content().strip_prefix("\u{2692} ") {
-                if let Ok(calls) = serde_json::from_str::<Vec<RecordedCall>>(json) {
-                    let ids = (0..calls.len())
-                        .map(|at| format!("call_{index}_{at}"))
-                        .collect::<Vec<_>>();
-                    api_messages.push(ApiMessage {
-                        role: "assistant",
-                        content: None,
-                        tool_call_id: None,
-                        tool_calls: Some(
-                            calls
-                                .iter()
-                                .zip(ids.iter())
-                                .map(|(call, id)| ApiSentCall {
-                                    id: id.clone(),
-                                    kind: "function",
-                                    function: ApiSentFunction {
-                                        name: call.name.clone(),
-                                        arguments: call.arguments.clone(),
-                                    },
-                                })
-                                .collect(),
-                        ),
-                    });
-                    index += 1;
-                    // Bind the following tool results to their calls, in order.
-                    for id in &ids {
-                        let Some(next) = messages.get(index) else {
-                            break;
-                        };
-                        if next.role() != tessari_chat_core::chats::Role::System {
-                            break;
-                        }
-                        let Some((_, output)) = parse_tool_result(next.content()) else {
-                            break;
-                        };
-                        api_messages.push(ApiMessage {
-                            role: "tool",
-                            content: Some(std::borrow::Cow::Borrowed(output)),
-                            tool_call_id: Some(id.clone()),
-                            tool_calls: None,
-                        });
-                        index += 1;
-                    }
-                    continue;
-                }
-            }
-        }
-        if message.role() == tessari_chat_core::chats::Role::System {
-            // Tool results bound to a machine turn were consumed above (the
-            // assistant branch advanced the index past them); anything left
-            // here — plain notes, or old-history results in the display
-            // format without a machine turn — folds into the leading block.
-            system_parts.push(message.content());
-            index += 1;
-            continue;
-        }
-        api_messages.push(ApiMessage {
-            role: message.role().as_str(),
-            content: Some(std::borrow::Cow::Borrowed(message.content())),
-            tool_call_id: None,
-            tool_calls: None,
-        });
-        index += 1;
-    }
-    if !system_parts.is_empty() {
-        api_messages.insert(
-            0,
-            ApiMessage {
-                role: "system",
-                content: Some(std::borrow::Cow::Owned(system_parts.join("\n\n"))),
-                tool_call_id: None,
-                tool_calls: None,
-            },
-        );
-    }
-    api_messages
-}
-
-#[derive(Serialize)]
-struct ApiSentFunction {
-    name: String,
-    arguments: String,
-}
-
-#[derive(Serialize)]
-struct ApiSentCall {
-    id: String,
-    #[serde(rename = "type")]
-    kind: &'static str,
-    function: ApiSentFunction,
-}
-
-#[derive(Serialize)]
-struct ApiMessage<'a> {
-    role: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    content: Option<std::borrow::Cow<'a, str>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    tool_calls: Option<Vec<ApiSentCall>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    tool_call_id: Option<String>,
+/// Builds OpenAI wire messages from persisted history via the shared Strata
+/// contract builder (valid object arguments, stable call ids, bound tool results,
+/// late system rows in place, orphan closure).
+fn fold_system_messages(
+    messages: &[tessari_chat_core::chats::ChatMessage],
+) -> Vec<crate::engines::wire_history::WireMessage> {
+    super::wire_history::build_wire_messages(messages)
 }
 
 #[derive(serde::Deserialize)]
 struct ApiChunk {
+    #[serde(default)]
     choices: Vec<ApiChoice>,
     usage: Option<ApiUsage>,
+    // Strata sends {"error": {...}} frames mid-stream on failure and markers
+    // on the terminal chunk; all handled in one deserialization pass.
+    #[serde(default)]
+    error: Option<ApiErrorObject>,
+    #[serde(default)]
+    strata_unread_tool_markup: Option<serde_json::Value>,
+}
+
+#[derive(serde::Deserialize)]
+struct ApiErrorObject {
+    message: String,
+    #[serde(rename = "type")]
+    kind: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
 struct ApiChoice {
     delta: Option<ApiDelta>,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -328,6 +224,13 @@ impl Engine for OpenAiCompatibleEngine {
             },
             tools,
             reasoning_effort: request.effort.map(|effort| effort.as_str()),
+            chat_template_kwargs: if request.thinking_off {
+                Some(ChatTemplateKwargs {
+                    enable_thinking: false,
+                })
+            } else {
+                None
+            },
         };
         let url = format!("{}/chat/completions", self.base_url);
         let mut builder = self.client.post(&url).json(&body);
@@ -335,7 +238,6 @@ impl Engine for OpenAiCompatibleEngine {
             builder = builder.bearer_auth(api_key);
         }
 
-        let id = self.id.clone();
         // The SSE body is parsed incrementally: every parsed event is yielded
         // as it arrives (buffering the whole body here would defeat live
         // token streaming upstream).
@@ -347,28 +249,20 @@ impl Engine for OpenAiCompatibleEngine {
                 >,
                 parser: SseParser,
                 pending: std::collections::VecDeque<CoreResult<EngineEvent>>,
+                decoder: StreamDecoder,
                 done_reading: bool,
-                /// Tool-call fragments keyed by stream index, buffered until Done.
-                tool_calls: std::collections::BTreeMap<u64, BufferedToolCall>,
-                /// What the stream actually produced — an HTTP 200 with an
-                /// empty body must not pass for a finished reply (the chat
-                /// "just stops" otherwise; user log 2026-12-23 showed
-                /// `reply finished: last prompt 0 tokens` with no error).
+                /// Whether any content/usage/tool fragment arrived — an HTTP 200
+                /// with an empty body must not pass for a finished reply.
                 saw_output: bool,
                 /// Raw body head (first ~2 KiB), attached to the empty-stream
-                /// error so the next occurrence carries ground truth instead
-                /// of a guess.
+                /// error so the cause is visible.
                 raw_head: String,
-                /// Whether "[DONE]" was already emitted ([DONE] usually ends
-                /// the body, so the end-of-body synthesis must not repeat it).
-                done_emitted: bool,
             },
             Failed,
         }
 
         Box::pin(
             stream::unfold((SseState::Start, Some(builder)), move |(state, builder)| {
-                let id = id.clone();
                 async move {
                     match state {
                         SseState::Start => {
@@ -377,8 +271,6 @@ impl Engine for OpenAiCompatibleEngine {
                                 Ok(response) => {
                                     let status = response.status();
                                     if !status.is_success() {
-                                        // Surface the server's error body —
-                                        // a bare "HTTP 400" hides the cause.
                                         let body = response.text().await.unwrap_or_default();
                                         return Some((
                                             Some(Err(tessari_chat_core::Error::Engine(format!(
@@ -394,11 +286,10 @@ impl Engine for OpenAiCompatibleEngine {
                                                 bytes: Box::pin(response.bytes_stream()),
                                                 parser: SseParser::new(),
                                                 pending: std::collections::VecDeque::new(),
+                                                decoder: StreamDecoder::default(),
                                                 done_reading: false,
-                                                tool_calls: std::collections::BTreeMap::new(),
                                                 saw_output: false,
                                                 raw_head: String::new(),
-                                                done_emitted: false,
                                             },
                                             None,
                                         ),
@@ -414,14 +305,13 @@ impl Engine for OpenAiCompatibleEngine {
                             mut bytes,
                             mut parser,
                             mut pending,
+                            mut decoder,
                             mut done_reading,
-                            mut tool_calls,
                             mut saw_output,
                             mut raw_head,
-                            mut done_emitted,
                         } => {
                             while pending.is_empty() {
-                                if done_reading {
+                                if done_reading || decoder.done_emitted || decoder.failed {
                                     return None;
                                 }
                                 match bytes.next().await {
@@ -431,14 +321,8 @@ impl Engine for OpenAiCompatibleEngine {
                                             raw_head.truncate(2048);
                                         }
                                         for event in parser.feed(&chunk) {
-                                            let outcome = push_event(
-                                                &id,
-                                                &mut pending,
-                                                &mut tool_calls,
-                                                event.data.as_str(),
-                                            );
+                                            let outcome = decoder.push(&mut pending, &event.data);
                                             saw_output |= outcome.output;
-                                            done_emitted |= outcome.done;
                                         }
                                     }
                                     Some(Err(error)) => {
@@ -452,46 +336,41 @@ impl Engine for OpenAiCompatibleEngine {
                                     None => {
                                         done_reading = true;
                                         for event in parser.finish() {
-                                            let outcome = push_event(
-                                                &id,
-                                                &mut pending,
-                                                &mut tool_calls,
-                                                event.data.as_str(),
-                                            );
+                                            if decoder.failed {
+                                                break;
+                                            }
+                                            let outcome = decoder.push(&mut pending, &event.data);
                                             saw_output |= outcome.output;
-                                            done_emitted |= outcome.done;
                                         }
-                                        // Buffered tool calls MUST surface
-                                        // before Done: the round ends at Done,
-                                        // and servers send [DONE] right after
-                                        // the last fragment — a Done-first
-                                        // order dropped every tool call into
-                                        // an empty reply (the 2026-12-23 bug:
-                                        // "Отчисти рабочую папку" → nothing).
-                                        pending.retain(|event| {
-                                            !matches!(event, Ok(EngineEvent::Done))
-                                        });
-                                        flush_tool_calls(&mut pending, &mut tool_calls);
-                                        if !saw_output && tool_calls.is_empty() {
-                                            // HTTP 200, body ended, nothing
-                                            // emitted: surface it with the raw
-                                            // body head so the cause is
-                                            // visible instead of guessed.
+                                        let had_tool_fragments = decoder.has_tool_fragments();
+                                        decoder.finalize(&mut pending);
+                                        if !saw_output
+                                            && !had_tool_fragments
+                                            && !decoder.failed
+                                            && decoder.unread_seen
+                                        {
+                                            // No content/usage but unread fragments: surfaced via UnreadToolCall.
+                                        } else if !saw_output
+                                            && !had_tool_fragments
+                                            && !decoder.failed
+                                        {
                                             let head = if raw_head.trim().is_empty() {
                                                 "(body empty)".to_string()
                                             } else {
                                                 format!("raw body head: {}", raw_head.trim())
                                             };
+                                            // Insert the error before the final Done.
+                                            if pending
+                                                .back()
+                                                .is_some_and(|e| matches!(e, Ok(EngineEvent::Done)))
+                                            {
+                                                pending.pop_back();
+                                            }
                                             pending.push_back(Err(
-                                                tessari_chat_core::Error::Engine(
-                                                    format!(
-                                                        "engine returned an empty stream (HTTP 200, no content, no usage) — the server accepted the request but produced nothing; {head}"
-                                                    ),
-                                                ),
+                                                tessari_chat_core::Error::Engine(format!(
+                                                    "engine returned an empty stream (HTTP 200, no content, no usage) — the server accepted the request but produced nothing; {head}"
+                                                )),
                                             ));
-                                        }
-                                        // Exactly one Done, at the very end.
-                                        if !done_emitted {
                                             pending.push_back(Ok(EngineEvent::Done));
                                         }
                                     }
@@ -505,11 +384,10 @@ impl Engine for OpenAiCompatibleEngine {
                                         bytes,
                                         parser,
                                         pending,
+                                        decoder,
                                         done_reading,
-                                        tool_calls,
                                         saw_output,
                                         raw_head,
-                                        done_emitted,
                                     },
                                     None,
                                 ),
@@ -527,112 +405,177 @@ impl Engine for OpenAiCompatibleEngine {
     }
 }
 
-/// Buffered fragments of one streamed tool call: (id, name, arguments).
+/// Buffered fragments of one streamed tool call: (id, name parts, arguments).
 type BufferedToolCall = (Option<String>, Option<String>, String);
 
-/// Emits one ToolCall event per buffered index and drains the buffer.
-fn flush_tool_calls(
-    output: &mut std::collections::VecDeque<CoreResult<EngineEvent>>,
-    tool_calls: &mut std::collections::BTreeMap<u64, BufferedToolCall>,
-) {
-    let indexes = tool_calls.keys().copied().collect::<Vec<_>>();
-    for index in indexes {
-        let call = tool_calls
-            .remove(&index)
-            .unwrap_or((None, None, String::new()));
-        if let Some(name) = call.1 {
-            output.push_back(Ok(EngineEvent::ToolCall {
-                id: call.0.unwrap_or_default(),
-                name,
-                arguments: call.2,
-            }));
-        }
-    }
+/// Incremental OpenAI SSE tool/terminal decoder (Strata openai_collect contract):
+/// merges tool_call fragments by stream index (array position when index is
+/// absent), concatenates name and argument fragments, validates that arguments
+/// form a JSON object before emitting a ToolCall, and emits buffered results
+/// BEFORE Done. Parses error frames and markers in the same single pass.
+#[derive(Default)]
+struct StreamDecoder {
+    tool_calls: std::collections::BTreeMap<u64, BufferedToolCall>,
+    finish_reason: Option<String>,
+    unread_marker: bool,
+    flushed: bool,
+    done_emitted: bool,
+    failed: bool,
+    emitted_tool_calls: usize,
+    unread_seen: bool,
 }
 
-/// What one parsed chunk contributed: `output` marks content (token,
-/// reasoning, usage or a tool-call fragment) for the empty-stream check;
-/// `done` marks the "[DONE]" sentinel so it is never emitted twice.
 struct ChunkOutcome {
     output: bool,
-    done: bool,
 }
 
-fn push_event(
-    _id: &EngineId,
-    output: &mut std::collections::VecDeque<CoreResult<EngineEvent>>,
-    tool_calls: &mut std::collections::BTreeMap<u64, BufferedToolCall>,
-    data: &str,
-) -> ChunkOutcome {
-    if data.trim() == "[DONE]" {
-        // The buffered tool calls surface BEFORE Done: the round ends at
-        // Done, and servers send [DONE] in the same read as the last
-        // fragment — a Done-first order drops the call (2026-12-23 bug).
-        flush_tool_calls(output, tool_calls);
-        output.push_back(Ok(EngineEvent::Done));
-        return ChunkOutcome {
-            output: false,
-            done: true,
-        };
+impl StreamDecoder {
+    fn has_tool_fragments(&self) -> bool {
+        !self.tool_calls.is_empty()
     }
-    let mut saw_output = false;
-    match serde_json::from_str::<ApiChunk>(data) {
-        Ok(chunk) => {
-            if let Some(usage) = chunk.usage {
-                saw_output = true;
-                output.push_back(Ok(EngineEvent::Usage {
-                    prompt_tokens: usage.prompt_tokens,
-                    completion_tokens: usage.completion_tokens,
-                    reasoning_tokens: usage
-                        .completion_tokens_details
-                        .and_then(|details| details.reasoning_tokens)
-                        .unwrap_or(0),
-                }));
-            }
-            for choice in chunk.choices {
-                if let Some(delta) = choice.delta {
-                    if let Some(reasoning) = delta
-                        .reasoning_content
-                        .or(delta.reasoning)
-                        .filter(|text| !text.is_empty())
-                    {
-                        saw_output = true;
-                        output.push_back(Ok(EngineEvent::Reasoning { delta: reasoning }));
+
+    fn push(
+        &mut self,
+        output: &mut std::collections::VecDeque<CoreResult<EngineEvent>>,
+        data: &str,
+    ) -> ChunkOutcome {
+        if self.failed {
+            return ChunkOutcome { output: false };
+        }
+        if data.trim() == "[DONE]" {
+            self.finalize(output);
+            return ChunkOutcome { output: false };
+        }
+        match serde_json::from_str::<ApiChunk>(data) {
+            Ok(chunk) => {
+                if let Some(err) = chunk.error {
+                    let text = match err.kind.filter(|k| !k.trim().is_empty()) {
+                        Some(kind) => format!("{kind}: {}", err.message),
+                        None => err.message,
+                    };
+                    output.push_back(Err(tessari_chat_core::Error::Engine(format!(
+                        "engine stream error: {text}"
+                    ))));
+                    self.failed = true;
+                    return ChunkOutcome { output: true };
+                }
+                let mut saw_output = false;
+                if chunk.strata_unread_tool_markup.is_some() {
+                    self.unread_marker = true;
+                    saw_output = true;
+                }
+                if let Some(usage) = chunk.usage {
+                    saw_output = true;
+                    output.push_back(Ok(EngineEvent::Usage {
+                        prompt_tokens: usage.prompt_tokens,
+                        completion_tokens: usage.completion_tokens,
+                        reasoning_tokens: usage
+                            .completion_tokens_details
+                            .and_then(|details| details.reasoning_tokens)
+                            .unwrap_or(0),
+                    }));
+                }
+                for choice in chunk.choices {
+                    if let Some(reason) = choice.finish_reason.filter(|r| !r.trim().is_empty()) {
+                        self.finish_reason = Some(reason);
                     }
-                    if let Some(content) = delta.content {
-                        if !content.is_empty() {
+                    if let Some(delta) = choice.delta {
+                        if let Some(reasoning) = delta
+                            .reasoning_content
+                            .or(delta.reasoning)
+                            .filter(|text| !text.is_empty())
+                        {
                             saw_output = true;
-                            output.push_back(Ok(EngineEvent::Token { delta: content }));
+                            output.push_back(Ok(EngineEvent::Reasoning { delta: reasoning }));
                         }
-                    }
-                    for fragment in delta.tool_calls {
-                        saw_output = true;
-                        let index = fragment.index.unwrap_or(0);
-                        let entry = tool_calls
-                            .entry(index)
-                            .or_insert((None, None, String::new()));
-                        if let Some(id) = fragment.id {
-                            entry.0 = Some(id);
-                        }
-                        if let Some(function) = fragment.function {
-                            if let Some(name) = function.name {
-                                entry.1 = Some(name);
+                        if let Some(content) = delta.content {
+                            if !content.is_empty() {
+                                saw_output = true;
+                                output.push_back(Ok(EngineEvent::Token { delta: content }));
                             }
-                            if let Some(arguments) = function.arguments {
-                                entry.2.push_str(&arguments);
+                        }
+                        for (position, fragment) in delta.tool_calls.into_iter().enumerate() {
+                            saw_output = true;
+                            let index = fragment
+                                .index
+                                .unwrap_or_else(|| u64::try_from(position).unwrap_or(0));
+                            let entry =
+                                self.tool_calls
+                                    .entry(index)
+                                    .or_insert((None, None, String::new()));
+                            if let Some(id) = fragment.id.filter(|id| !id.is_empty()) {
+                                entry.0 = Some(id);
+                            }
+                            if let Some(function) = fragment.function {
+                                if let Some(name) = function.name.filter(|name| !name.is_empty()) {
+                                    entry.1.get_or_insert_with(String::new).push_str(&name);
+                                }
+                                if let Some(arguments) =
+                                    function.arguments.filter(|args| !args.is_empty())
+                                {
+                                    entry.2.push_str(&arguments);
+                                }
                             }
                         }
                     }
                 }
+                ChunkOutcome { output: saw_output }
+            }
+            Err(error) => {
+                output.push_back(Err(tessari_chat_core::Error::Engine(format!(
+                    "malformed chunk: {error}"
+                ))));
+                ChunkOutcome { output: false }
             }
         }
-        Err(error) => output.push_back(Err(tessari_chat_core::Error::Engine(format!(
-            "malformed chunk: {error}"
-        )))),
     }
-    ChunkOutcome {
-        output: saw_output,
-        done: false,
+
+    /// Emits buffered valid tool calls, at most one UnreadToolCall, FinishReason
+    /// (when reported) and exactly one Done. Idempotent.
+    fn finalize(&mut self, output: &mut std::collections::VecDeque<CoreResult<EngineEvent>>) {
+        if self.flushed {
+            return;
+        }
+        self.flushed = true;
+        let mut unread = 0usize;
+        for (index, (id, name, args_raw)) in std::mem::take(&mut self.tool_calls) {
+            let name = name.filter(|n| !n.trim().is_empty());
+            let Some(name) = name else {
+                unread += 1;
+                continue;
+            };
+            let trimmed = args_raw.trim();
+            let arguments = if trimmed.is_empty() {
+                "{}".to_string()
+            } else {
+                match serde_json::from_str::<serde_json::Value>(&args_raw) {
+                    Ok(serde_json::Value::Object(_)) => args_raw,
+                    // Partial or non-object JSON: never execute (Strata #211).
+                    _ => {
+                        unread += 1;
+                        continue;
+                    }
+                }
+            };
+            let id = id
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| format!("call_{index}"));
+            output.push_back(Ok(EngineEvent::ToolCall {
+                id,
+                name,
+                arguments,
+            }));
+            self.emitted_tool_calls += 1;
+        }
+        if unread > 0 || self.unread_marker {
+            self.unread_seen = true;
+            output.push_back(Ok(EngineEvent::UnreadToolCall));
+        }
+        if let Some(reason) = self.finish_reason.take() {
+            output.push_back(Ok(EngineEvent::FinishReason { reason }));
+        }
+        output.push_back(Ok(EngineEvent::Done));
+        self.done_emitted = true;
     }
 }
 
@@ -703,20 +646,21 @@ mod tests {
             .expect("message")
         };
         let messages = vec![
+            make(Role::System, "lead base"),
             make(Role::User, "hello"),
             make(Role::Assistant, "hi"),
-            make(Role::System, "[tool list_files] ok"),
+            make(Role::System, "extra rules"),
             make(Role::User, "next"),
             make(Role::System, "skills note"),
         ];
         let folded = fold_system_messages(&messages);
-        assert_eq!(folded.len(), 4);
+        assert_eq!(folded.len(), 6);
         assert_eq!(folded[0].role, "system");
-        assert!(folded[0]
-            .content
-            .as_ref()
-            .expect("system content")
-            .contains("[tool list_files] ok\n\nskills note"));
+        // Non-leading System notes become role:"user" in place (Strata rule), so
+        // only the leading message has role system and late notes stay in position.
+        assert_eq!(folded[3].role, "user");
+        assert_eq!(folded[3].content.as_deref(), Some("extra rules"));
+        assert_eq!(folded[5].content.as_deref(), Some("skills note"));
         assert_eq!(folded[1].role, "user");
         assert_eq!(folded[2].role, "assistant");
         assert_eq!(folded[3].role, "user");
@@ -745,48 +689,48 @@ mod tests {
 
     #[test]
     fn tool_call_fragments_reassemble_across_chunks() {
-        // The user's suspicion (2026-12-23): a tool call must survive the
-        // fragment stream — id/name in the first chunk, argument pieces in
-        // the following ones — and surface as ONE ToolCall event.
-        let first = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"run_command","arguments":"{\"command\": \""}}]}}]}"#;
-        let second = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"rm -rf x\"}"}}]}}]}"#;
+        let mut decoder = StreamDecoder::default();
         let mut output = std::collections::VecDeque::new();
-        let mut tool_calls = std::collections::BTreeMap::new();
-        let saw1 = push_event(&EngineId::new("test"), &mut output, &mut tool_calls, first).output;
-        let saw2 = push_event(&EngineId::new("test"), &mut output, &mut tool_calls, second).output;
+        let first = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"run_","arguments":"{\"command\": \""}}]}}]}"#;
+        let second = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"command","arguments":"ls -la\"}"}}]}}]}"#;
+        let saw1 = decoder.push(&mut output, first).output;
+        let saw2 = decoder.push(&mut output, second).output;
         assert!(saw1 && saw2, "tool fragments count as output");
-        assert_eq!(tool_calls.len(), 1);
-        let flushed = tool_calls.remove(&0).expect("one buffered call");
-        assert_eq!(flushed.0.as_deref(), Some("call_1"));
-        assert_eq!(flushed.1.as_deref(), Some("run_command"));
-        assert_eq!(flushed.2, "{\"command\": \"rm -rf x\"}");
-        assert!(output.is_empty(), "no event before the stream ends");
+        assert!(output.is_empty(), "no tool event before stream finalizes");
+        decoder.finalize(&mut output);
+        match output.pop_front() {
+            Some(Ok(EngineEvent::ToolCall {
+                id,
+                name,
+                arguments,
+            })) => {
+                assert_eq!(id, "call_1");
+                assert_eq!(name, "run_command");
+                assert_eq!(arguments, r#"{"command": "ls -la"}"#);
+            }
+            other => panic!("expected ToolCall, got {other:?}"),
+        }
+        assert!(matches!(output.pop_front(), Some(Ok(EngineEvent::Done))));
+        assert!(output.is_empty());
     }
 
     #[test]
     fn done_flushes_buffered_tool_calls_first() {
-        // Regression for the 2026-12-23 bug: [DONE] arrives in the same read
-        // as the last fragment; the ToolCall event must precede Done.
-        let first = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"run_command","arguments":"{}"}}]}}]}"#;
+        let mut decoder = StreamDecoder::default();
         let mut output = std::collections::VecDeque::new();
-        let mut tool_calls = std::collections::BTreeMap::new();
-        push_event(&EngineId::new("test"), &mut output, &mut tool_calls, first);
-        let outcome = push_event(
-            &EngineId::new("test"),
+        decoder.push(
             &mut output,
-            &mut tool_calls,
-            "[DONE]",
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"run_command","arguments":"{}"}}]}}]}"#,
         );
-        assert!(outcome.done);
-        assert!(tool_calls.is_empty(), "buffer drained at [DONE]");
+        decoder.push(&mut output, "[DONE]");
+        assert!(decoder.done_emitted);
+        assert!(decoder.tool_calls.is_empty(), "buffer drained at [DONE]");
         match output.pop_front() {
             Some(Ok(EngineEvent::ToolCall { name, .. })) => assert_eq!(name, "run_command"),
             other => panic!("ToolCall must come first: {other:?}"),
         }
-        match output.pop_front() {
-            Some(Ok(EngineEvent::Done)) => {}
-            other => panic!("Done must follow the flush: {other:?}"),
-        }
+        assert!(matches!(output.pop_front(), Some(Ok(EngineEvent::Done))));
+        assert!(output.is_empty());
     }
 
     #[test]
@@ -810,9 +754,9 @@ mod tests {
 
     #[test]
     fn reasoning_effort_serializes_only_when_set() {
-        let message = ApiMessage {
-            role: "user",
-            content: Some(std::borrow::Cow::Borrowed("hi")),
+        let message = crate::engines::wire_history::WireMessage {
+            role: "user".to_string(),
+            content: Some("hi".to_string()),
             tool_calls: None,
             tool_call_id: None,
         };
@@ -825,6 +769,7 @@ mod tests {
             },
             tools: Vec::new(),
             reasoning_effort: None,
+            chat_template_kwargs: None,
         };
         let json = serde_json::to_value(&none).expect("request serializes");
         assert!(json.get("reasoning_effort").is_none());
@@ -844,8 +789,8 @@ mod tests {
         for field in ["reasoning_content", "reasoning"] {
             let chunk = format!(r#"{{"choices":[{{"delta":{{"{field}":"let me think"}}}}]}}"#);
             let mut output = std::collections::VecDeque::new();
-            let mut tool_calls = std::collections::BTreeMap::new();
-            let outcome = push_event(&EngineId::new("test"), &mut output, &mut tool_calls, &chunk);
+            let mut decoder = StreamDecoder::default();
+            let outcome = decoder.push(&mut output, &chunk);
             assert!(outcome.output, "reasoning delta counts as output");
             match output.pop_front() {
                 Some(Ok(EngineEvent::Reasoning { delta })) => {

@@ -1,6 +1,7 @@
 //! Binary support library: composition root types.
 
 mod error;
+mod loop_guard;
 pub mod runtime;
 pub mod store;
 

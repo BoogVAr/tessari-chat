@@ -4,177 +4,186 @@
 
 mod fs;
 mod search;
+mod xml_call;
 
 use std::path::{Component, Path, PathBuf};
 
+pub use xml_call::extract_tool_calls;
+
 use tessari_chat_core::engines::ToolSpec;
 
-/// Every tool offered to the model.
+/// Every tool offered to the model, in strict OpenAI function schema shape
+/// (`type: "object"`, typed `properties`, explicit `required` list).
 pub fn tool_specs() -> Vec<ToolSpec> {
-    let object =
-        |properties: &str| format!("{{\"type\":\"object\",\"properties\":{{{properties}}}}}");
-    let path_prop =
-        "\"path\":{\"type\":\"string\",\"description\":\"Path relative to the working directory\"}";
-    let to_prop = "\"to\":{\"type\":\"string\",\"description\":\"Destination path\"}";
-    let content_prop = "\"content\":{\"type\":\"string\"}";
-    let range_props = "\"start_line\":{\"type\":\"integer\",\"description\":\"1-indexed first line (optional)\"},\"end_line\":{\"type\":\"integer\",\"description\":\"1-indexed last line, inclusive (optional)\"}";
-    [
+    use serde_json::json;
+    let schema = |props: serde_json::Value, required: &[&str]| -> String {
+        json!({
+            "type": "object",
+            "properties": props,
+            "required": required,
+        })
+        .to_string()
+    };
+    let path_prop = || json!({"type": "string", "description": "Path relative to the working directory (empty = working directory)"});
+    let req_path_prop =
+        || json!({"type": "string", "description": "Path relative to the working directory"});
+    let to_prop = || json!({"type": "string", "description": "Destination path"});
+    let content_prop = || json!({"type": "string", "description": "Text content"});
+    let range_props = || {
+        json!({
+            "start_line": {"type": "integer", "description": "1-indexed first line (optional)"},
+            "end_line": {"type": "integer", "description": "1-indexed last line, inclusive (optional)"}
+        })
+    };
+    let mut skill_file_props = json!({
+        "skill": {"type": "string", "description": "Exact skill name from list_skills"},
+        "file": {"type": "string", "description": "File relative to the skill folder, e.g. SKILL.md or references/foo.md (default SKILL.md when omitted)"}
+    });
+    for (k, v) in range_props().as_object().into_iter().flatten() {
+        skill_file_props[k] = v.clone();
+    }
+    vec![
         ToolSpec {
             name: "list_files".to_string(),
             description: "Lists files and folders in a directory (empty path = the working directory).".to_string(),
-            parameters_json: object(&format!("{path_prop},\"recursive\":{{\"type\":\"boolean\"}}")),
+            parameters_json: schema(json!({"path": path_prop(), "recursive": {"type": "boolean"}}), &[]),
         },
         ToolSpec {
             name: "read_file".to_string(),
-            description: "Reads a whole text file (up to 2 MB) and returns its content.".to_string(),
-            parameters_json: object(path_prop),
+            description: "Reads a whole text file (up to 2 MB) and returns its content. For large files prefer read_lines.".to_string(),
+            parameters_json: schema(json!({"path": req_path_prop()}), &["path"]),
         },
         ToolSpec {
             name: "read_lines".to_string(),
-            description: "Reads a line range (1-indexed, inclusive) from a text file — use this (or head/tail) instead of read_file when the file may be large.".to_string(),
-            parameters_json: object(&format!(
-                "{path_prop},\"start_line\":{{\"type\":\"integer\"}},\"end_line\":{{\"type\":\"integer\"}}"
-            )),
+            description: "Reads a line range (1-indexed, inclusive) from a text file — use instead of read_file for large files.".to_string(),
+            parameters_json: schema(json!({"path": req_path_prop(), "start_line": {"type": "integer"}, "end_line": {"type": "integer"}}), &["path"]),
         },
         ToolSpec {
             name: "head_file".to_string(),
             description: "Returns the first n lines of a text file (default 20).".to_string(),
-            parameters_json: object(&format!("{path_prop},\"n\":{{\"type\":\"integer\"}}")),
+            parameters_json: schema(json!({"path": req_path_prop(), "n": {"type": "integer"}}), &["path"]),
         },
         ToolSpec {
             name: "tail_file".to_string(),
             description: "Returns the last n lines of a text file (default 20).".to_string(),
-            parameters_json: object(&format!("{path_prop},\"n\":{{\"type\":\"integer\"}}")),
+            parameters_json: schema(json!({"path": req_path_prop(), "n": {"type": "integer"}}), &["path"]),
         },
         ToolSpec {
             name: "count_lines".to_string(),
             description: "Counts the lines in a text file.".to_string(),
-            parameters_json: object(path_prop),
+            parameters_json: schema(json!({"path": req_path_prop()}), &["path"]),
         },
         ToolSpec {
             name: "file_info".to_string(),
             description: "Shows type, size and modification time of a file or directory.".to_string(),
-            parameters_json: object(path_prop),
+            parameters_json: schema(json!({"path": req_path_prop()}), &["path"]),
         },
         ToolSpec {
             name: "file_exists".to_string(),
             description: "Checks whether a path exists; answers file, directory or missing.".to_string(),
-            parameters_json: object(path_prop),
+            parameters_json: schema(json!({"path": req_path_prop()}), &["path"]),
         },
         ToolSpec {
             name: "write_file".to_string(),
             description: "Writes text into a file (creating or overwriting it).".to_string(),
-            parameters_json: object(&format!("{path_prop},{content_prop}")),
+            parameters_json: schema(json!({"path": req_path_prop(), "content": content_prop()}), &["path", "content"]),
         },
         ToolSpec {
             name: "append_file".to_string(),
             description: "Appends text to the end of a file (creating it if needed).".to_string(),
-            parameters_json: object(&format!("{path_prop},{content_prop}")),
+            parameters_json: schema(json!({"path": req_path_prop(), "content": content_prop()}), &["path", "content"]),
         },
         ToolSpec {
             name: "edit_file".to_string(),
             description: "Replaces an exact text occurrence in a file; refuses when the text occurs more than once unless all=true.".to_string(),
-            parameters_json: object(&format!(
-                "{path_prop},\"old_text\":{{\"type\":\"string\"}},\"new_text\":{{\"type\":\"string\"}},\"all\":{{\"type\":\"boolean\"}}"
-            )),
+            parameters_json: schema(json!({"path": req_path_prop(), "old_text": {"type": "string", "description": "Exact text to find"}, "new_text": content_prop(), "all": {"type": "boolean"}}), &["path", "old_text", "new_text"]),
         },
         ToolSpec {
             name: "create_dir".to_string(),
             description: "Creates a directory (including parents).".to_string(),
-            parameters_json: object(path_prop),
+            parameters_json: schema(json!({"path": req_path_prop()}), &["path"]),
         },
         ToolSpec {
             name: "delete_file".to_string(),
             description: "Deletes a file or an empty directory.".to_string(),
-            parameters_json: object(path_prop),
+            parameters_json: schema(json!({"path": req_path_prop()}), &["path"]),
         },
         ToolSpec {
             name: "move_file".to_string(),
             description: "Moves or renames a file or directory.".to_string(),
-            parameters_json: object(&format!("{path_prop},{to_prop}")),
+            parameters_json: schema(json!({"path": req_path_prop(), "to": to_prop()}), &["path", "to"]),
         },
         ToolSpec {
             name: "copy_file".to_string(),
             description: "Copies a file to a new path.".to_string(),
-            parameters_json: object(&format!("{path_prop},{to_prop}")),
+            parameters_json: schema(json!({"path": req_path_prop(), "to": to_prop()}), &["path", "to"]),
         },
         ToolSpec {
             name: "find_files".to_string(),
             description: "Finds files and folders whose name contains a text pattern (case-insensitive).".to_string(),
-            parameters_json: object(&format!(
-                "{path_prop},\"pattern\":{{\"type\":\"string\",\"description\":\"Name fragment to search for\"}}"
-            )),
+            parameters_json: schema(json!({"path": path_prop(), "pattern": {"type": "string", "description": "Name fragment to search for"}}), &["pattern"]),
         },
         ToolSpec {
             name: "search_in_files".to_string(),
             description: "Searches file contents for a text query (case-insensitive); returns path:line matches.".to_string(),
-            parameters_json: object(&format!(
-                "{path_prop},\"query\":{{\"type\":\"string\"}},\"extension\":{{\"type\":\"string\",\"description\":\"Optional extension filter, e.g. rs\"}},\"max_results\":{{\"type\":\"integer\"}}"
-            )),
+            parameters_json: schema(json!({"path": path_prop(), "query": {"type": "string", "description": "Text to search for"}, "extension": {"type": "string", "description": "Optional extension filter, e.g. rs"}, "max_results": {"type": "integer"}}), &["query"]),
         },
         ToolSpec {
             name: "dir_tree".to_string(),
             description: "Shows the directory structure as an indented tree (max depth 8).".to_string(),
-            parameters_json: object(&format!("{path_prop},\"max_depth\":{{\"type\":\"integer\"}}")),
+            parameters_json: schema(json!({"path": path_prop(), "max_depth": {"type": "integer"}}), &[]),
         },
         ToolSpec {
             name: "list_recent".to_string(),
             description: "Lists the most recently modified files, newest first.".to_string(),
-            parameters_json: object(&format!("{path_prop},\"max\":{{\"type\":\"integer\"}}")),
+            parameters_json: schema(json!({"path": path_prop(), "max": {"type": "integer"}}), &[]),
         },
         ToolSpec {
             name: "dir_size".to_string(),
             description: "Measures total size of a directory: file count, folder count, bytes.".to_string(),
-            parameters_json: object(path_prop),
+            parameters_json: schema(json!({"path": path_prop()}), &[]),
         },
         ToolSpec {
             name: "diff_files".to_string(),
             description: "Shows the line difference between two text files (- removed, + added).".to_string(),
-            parameters_json: object(&format!(
-                "\"path_a\":{{\"type\":\"string\"}},{to_prop}"
-            )),
+            parameters_json: schema(json!({"path_a": {"type": "string", "description": "First file path"}, "to": to_prop()}), &["path_a", "to"]),
         },
         ToolSpec {
             name: "get_working_dir".to_string(),
             description: "Returns the absolute path of the chat's working directory.".to_string(),
-            parameters_json: object(""),
+            parameters_json: schema(json!({}), &[]),
         },
         ToolSpec {
             name: "context_info".to_string(),
-            description: "Returns the context window: total size, tokens used so far, free tokens and percent used — check before loading large files or planning long outputs.".to_string(),
-            parameters_json: object(""),
+            description: "Returns the context window: total size, tokens used so far, free tokens and percent used.".to_string(),
+            parameters_json: schema(json!({}), &[]),
         },
         ToolSpec {
             name: "list_skills".to_string(),
-            description: "Lists the registered skills (name, description, folder).".to_string(),
-            parameters_json: object(""),
+            description: "Lists the registered skills (exact name, description, folder). Call this before guessing a skill name.".to_string(),
+            parameters_json: schema(json!({}), &[]),
         },
         ToolSpec {
             name: "list_skill_refs".to_string(),
-            description: "Lists a skill's files (SKILL.md and its references) given the skill name.".to_string(),
-            parameters_json: object("\"skill\":{\"type\":\"string\",\"description\":\"Skill name from list_skills\"}"),
+            description: "Lists a skill's markdown files (SKILL.md and references) given its exact skill name.".to_string(),
+            parameters_json: schema(json!({"skill": {"type": "string", "description": "Exact skill name from list_skills"}}), &["skill"]),
         },
         ToolSpec {
             name: "read_skill_ref".to_string(),
-            description: "Reads a skill file (SKILL.md or a reference), whole or a line range.".to_string(),
-            parameters_json: object(&format!(
-                "\"skill\":{{\"type\":\"string\"}},\"file\":{{\"type\":\"string\",\"description\":\"File relative to the skill folder\"}},{range_props}"
-            )),
+            description: "Reads a skill file (defaults to SKILL.md when file is omitted), whole or a line range.".to_string(),
+            parameters_json: schema(skill_file_props, &["skill"]),
         },
         ToolSpec {
             name: "run_command".to_string(),
             description: "Runs a shell command inside the working directory; always asks the user for approval first.".to_string(),
-            parameters_json: object("\"command\":{\"type\":\"string\",\"description\":\"Shell command to run\"}"),
+            parameters_json: schema(json!({"command": {"type": "string", "description": "Shell command to run"}}), &["command"]),
         },
         ToolSpec {
             name: "todo_write".to_string(),
-            description: "Publishes the task checklist for the current work: an array of {content, status} items (status: pending or done). The user sees it as a live checklist.".to_string(),
-            parameters_json: object(
-                "\"tasks\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"content\":{\"type\":\"string\"},\"status\":{\"type\":\"string\",\"enum\":[\"pending\",\"done\"]}},\"required\":[\"content\",\"status\"]}}",
-            ),
+            description: "Publishes the task checklist for the current work: an array of {content, status} items (status: pending or done).".to_string(),
+            parameters_json: schema(json!({"tasks": {"type": "array", "items": {"type": "object", "properties": {"content": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "done"]}}, "required": ["content", "status"]}}}), &["tasks"]),
         },
     ]
-    .to_vec()
 }
 
 /// Executes one tool call. `working_dir` bounds every path; without it the
@@ -196,8 +205,13 @@ pub fn execute_tool_with_roots(
     working_dir: Option<&str>,
     extra_roots: &[PathBuf],
 ) -> Result<String, String> {
+    let raw_args = if arguments_json.trim().is_empty() {
+        "{}"
+    } else {
+        arguments_json
+    };
     let args: serde_json::Value =
-        serde_json::from_str(arguments_json).map_err(|error| format!("bad arguments: {error}"))?;
+        serde_json::from_str(raw_args).map_err(|error| format!("bad arguments: {error}"))?;
     let roots = resolve_roots(working_dir, extra_roots)?;
     let arg_str = |key: &str| -> String {
         args.get(key)
@@ -367,80 +381,23 @@ pub fn is_read_only(name: &str) -> bool {
     )
 }
 
-/// Extracts Hermes-style XML tool calls that a model may emit INLINE in its
-/// text (`<tool_call><function=name><parameter=k>v</parameter></tool_call>`)
-/// instead of structured OpenAI `tool_calls`. Seen live on the Strata engine:
-/// round one uses structured calls, but once the chat template renders tool
-/// history, the model switches to the XML dialect — agents that only parse
-/// the JSON form read an "empty" reply and the loop never ends. Returns the
-/// text with the XML blocks removed plus the recovered calls as
-/// (name, arguments_json).
-pub fn extract_xml_tool_calls(text: &str) -> (String, Vec<(String, String)>) {
-    let mut clean = String::with_capacity(text.len());
-    let mut calls = Vec::new();
-    let mut rest = text;
-    while let Some(start) = rest.find("<tool_call>") {
-        clean.push_str(&rest[..start]);
-        let block_end = rest[start..]
-            .find("</tool_call>")
-            .map(|at| start + at + "</tool_call>".len())
-            .unwrap_or(rest.len());
-        let block = &rest[start..block_end];
-        rest = &rest[block_end..];
-        if let Some(call) = parse_xml_call(block) {
-            calls.push(call);
-        }
+/// Prunes oversized tool results for model history (Strata tool-result-pruner:
+/// threshold 8192 chars, head 4096 chars + omission marker + tail 1024 chars).
+pub fn prune_tool_output(output: &str) -> String {
+    const THRESHOLD_CHARS: usize = 8192;
+    const HEAD_CHARS: usize = 4096;
+    const TAIL_CHARS: usize = 1024;
+    let total_chars = output.chars().count();
+    if total_chars <= THRESHOLD_CHARS {
+        return output.to_string();
     }
-    clean.push_str(rest);
-    (clean.trim().to_string(), calls)
-}
-
-/// One `<tool_call>…</tool_call>` block → (name, arguments JSON). Supports
-/// `<function=name>` + `<parameter=key>value</parameter>` and a raw
-/// `<json>{…}</json>` payload.
-fn parse_xml_call(block: &str) -> Option<(String, String)> {
-    let name = block
-        .split("<function=")
-        .nth(1)?
-        .split('>')
-        .next()?
-        .trim()
-        .to_string();
-    if name.is_empty() {
-        return None;
-    }
-    let mut args = serde_json::Map::new();
-    let mut tail = block;
-    while let Some(at) = tail.find("<parameter=") {
-        let Some(key) = tail[at..]
-            .split("<parameter=")
-            .nth(1)
-            .and_then(|part| part.split('>').next())
-            .map(str::trim)
-            .filter(|key| !key.is_empty())
-        else {
-            break;
-        };
-        let key = key.to_string();
-        let value_start = at + "<parameter=".len() + key.len() + 1;
-        let Some(rel) = tail[value_start..].find("</parameter>") else {
-            break;
-        };
-        let value = tail[value_start..value_start + rel].trim().to_string();
-        args.insert(key, serde_json::Value::String(value));
-        tail = &tail[value_start + rel..];
-    }
-    if let Some(at) = block.find("<json>") {
-        if let Some(end) = block[at..].find("</json>") {
-            let raw = block[at + "<json>".len()..at + end].trim();
-            if let Ok(serde_json::Value::Object(map)) =
-                serde_json::from_str::<serde_json::Value>(raw)
-            {
-                args = map;
-            }
-        }
-    }
-    Some((name, serde_json::Value::Object(args).to_string()))
+    let omitted = total_chars.saturating_sub(HEAD_CHARS.saturating_add(TAIL_CHARS));
+    let head: String = output.chars().take(HEAD_CHARS).collect();
+    let tail: String = output
+        .chars()
+        .skip(HEAD_CHARS.saturating_add(omitted))
+        .collect();
+    format!("{head}\n\n[... {omitted} chars omitted from middle of tool result ...]\n\n{tail}")
 }
 
 /// A one-line human summary of what a call touched — the file path for file
@@ -494,8 +451,13 @@ pub fn execute_skill_tool(
     arguments_json: &str,
     skills: &[SkillEntry],
 ) -> Result<String, String> {
+    let raw_args = if arguments_json.trim().is_empty() {
+        "{}"
+    } else {
+        arguments_json
+    };
     let args: serde_json::Value =
-        serde_json::from_str(arguments_json).map_err(|error| format!("bad arguments: {error}"))?;
+        serde_json::from_str(raw_args).map_err(|error| format!("bad arguments: {error}"))?;
     let arg_str = |key: &str| -> String {
         args.get(key)
             .and_then(serde_json::Value::as_str)
@@ -550,7 +512,12 @@ pub fn execute_skill_tool(
         }
         "read_skill_ref" => {
             let skill = find(&arg_str("skill")).ok_or_else(|| unknown_skill(arg_str("skill")))?;
-            let relative = arg_str("file");
+            let relative_raw = arg_str("file");
+            let relative = if relative_raw.trim().is_empty() {
+                "SKILL.md".to_string()
+            } else {
+                relative_raw
+            };
             let joined = normalize(&skill.folder.join(&relative));
             let canonical = joined.canonicalize().unwrap_or_else(|_| normalize(&joined));
             let root = skill
@@ -885,27 +852,106 @@ mod tests {
     }
 
     #[test]
-    fn extract_xml_tool_calls_recovers_hermes_calls() {
-        // The exact dialect the Strata engine emitted in round two (seen
-        // live 2026-12-24): structured calls in round one, XML inline calls
-        // once tool history renders into the template.
-        let text = "<tool_call>\n<function=read_skill_ref>\n<parameter=skill>\nbgv-using-framework\n</parameter>\n<parameter=reference>\n*\n</parameter>\n</function>\n</tool_call>";
-        let (clean, calls) = extract_xml_tool_calls(text);
-        assert_eq!(clean, "");
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].0, "read_skill_ref");
-        let args: serde_json::Value = serde_json::from_str(&calls[0].1).unwrap();
-        assert_eq!(args["skill"], "bgv-using-framework");
-        assert_eq!(args["reference"], "*");
-        // Text around the block survives; no calls → text unchanged.
-        let (clean2, calls2) = extract_xml_tool_calls("just an answer");
-        assert_eq!(clean2, "just an answer");
-        assert!(calls2.is_empty());
-        // A json payload wins over parameters.
-        let (.., calls3) = extract_xml_tool_calls(
-            "<tool_call><function=f><json>{\"a\":1}</json></function></tool_call>",
+    fn test_tool_specs_declare_explicit_required_arrays() {
+        let specs = tool_specs();
+        assert_eq!(specs.len(), 28, "all 28 tools remain registered");
+        let by_name = |name: &str| {
+            specs
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap_or_else(|| panic!("missing tool {name}"))
+        };
+        for spec in &specs {
+            let schema: serde_json::Value =
+                serde_json::from_str(&spec.parameters_json).expect("schema JSON");
+            assert_eq!(schema["type"], "object", "schema type for {}", spec.name);
+            assert!(
+                schema["properties"].is_object(),
+                "properties object for {}",
+                spec.name
+            );
+            assert!(
+                schema["required"].is_array(),
+                "required array for {}",
+                spec.name
+            );
+        }
+        for (tool, keys) in [
+            ("read_file", &["path"][..]),
+            ("write_file", &["path", "content"][..]),
+            ("edit_file", &["path", "old_text", "new_text"][..]),
+            ("move_file", &["path", "to"][..]),
+            ("run_command", &["command"][..]),
+            ("todo_write", &["tasks"][..]),
+            ("list_skill_refs", &["skill"][..]),
+            ("read_skill_ref", &["skill"][..]),
+            ("diff_files", &["path_a", "to"][..]),
+        ] {
+            let schema: serde_json::Value =
+                serde_json::from_str(&by_name(tool).parameters_json).expect("schema");
+            let req = schema["required"].as_array().expect("required array");
+            for key in keys {
+                assert!(
+                    req.iter().any(|v| v.as_str() == Some(key)),
+                    "{tool} required must contain {key}: {req:?}"
+                );
+            }
+        }
+        let rs_schema: serde_json::Value =
+            serde_json::from_str(&by_name("read_skill_ref").parameters_json).expect("rs schema");
+        let rs_req = rs_schema["required"].as_array().expect("rs required");
+        assert!(
+            !rs_req.iter().any(|v| v.as_str() == Some("file")),
+            "file optional (defaults SKILL.md)"
         );
-        assert_eq!(calls3[0].1, "{\"a\":1}");
+        let cwd_schema: serde_json::Value =
+            serde_json::from_str(&by_name("get_working_dir").parameters_json).expect("cwd schema");
+        assert_eq!(cwd_schema["required"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[test]
+    fn test_prune_tool_output_bounds_long_unicode_outputs() {
+        let small = "x".repeat(8192);
+        assert_eq!(prune_tool_output(&small), small);
+
+        let mut long = String::from("HEAD-");
+        for i in 0..10_000 {
+            long.push(if i % 2 == 0 { 'я' } else { 'a' });
+        }
+        long.push_str("-TAIL");
+        let pruned = prune_tool_output(&long);
+        assert!(
+            pruned.chars().count() < 8192,
+            "pruned must be under threshold: {}",
+            pruned.chars().count()
+        );
+        assert!(pruned.starts_with("HEAD-"));
+        assert!(pruned.ends_with("-TAIL"));
+        assert!(
+            pruned.contains("omitted"),
+            "marker names omission: {pruned}"
+        );
+    }
+
+    #[test]
+    fn test_read_skill_ref_defaults_missing_file_to_skill_md_and_blank_args_work() {
+        let dir = root("skill-default-file");
+        let skill = dir.join("demo-skill");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "# Demo skill body\n").unwrap();
+        let skills = vec![SkillEntry {
+            name: "demo".to_string(),
+            description: "Demo".to_string(),
+            folder: skill,
+        }];
+        let read = execute_skill_tool("read_skill_ref", r#"{"skill":"demo"}"#, &skills)
+            .expect("missing file defaults to SKILL.md");
+        assert!(read.contains("Demo skill body"), "{read}");
+
+        let empty_args =
+            execute_tool("list_files", "", dir.to_str()).expect("blank args treated as {}");
+        assert!(empty_args.contains("demo-skill"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
