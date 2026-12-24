@@ -1957,6 +1957,15 @@ impl ChatStore for StorageStore {
         let compactions = self.compactions.clone();
         let event_log = self.event_log.clone();
         let log_file = self.log_file.clone();
+        // Default sandbox for chats that never got a working directory: the
+        // process cwd of a GUI app is "/" (LaunchServices), and a model let
+        // loose on the filesystem root just loops directory probes until the
+        // round cap kills the reply (seen in the event log).
+        let default_work_dir = self
+            .engines_root
+            .parent()
+            .map(|parent| parent.join("work"))
+            .unwrap_or_else(|| PathBuf::from("/tmp/tessari-chat-work"));
         // Registered skill folders are readable by the tools in addition to
         // the chat's working directory (the skills note gives their paths).
         let mut skill_roots: Vec<PathBuf> =
@@ -2004,7 +2013,13 @@ impl ChatStore for StorageStore {
             // Agent loop: the model may call tools; each call is executed
             // inside the chat's working directory and fed back as a system
             // message, until a round produces no tool calls (bounded).
-            let working_dir = chat.working_dir().map(str::to_string);
+            let working_dir = chat
+                .working_dir()
+                .map(str::to_string)
+                .or_else(|| {
+                    let dir = default_work_dir.clone();
+                    std::fs::create_dir_all(&dir).ok().map(|_| dir.display().to_string())
+                });
             send(Ok(StreamEvent::Chat(chat)));
             // Ephemeral system note (never persisted): tells the model which
             // skills exist and where each SKILL.md lives.

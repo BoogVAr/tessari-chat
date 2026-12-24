@@ -426,6 +426,18 @@ pub fn execute_skill_tool(
             skill.name.eq_ignore_ascii_case(needle) || skill.folder.as_path() == Path::new(needle)
         })
     };
+    // Naming the available skills in a refusal stops the guess-the-name
+    // loop: without it the model hallucinates skill names round after
+    // round until the agent round cap kills the reply (seen in the event
+    // log: read_skill_ref rust-rosetta-stone / go-tui / rustrover ...).
+    let unknown_skill = |needle: String| -> String {
+        let names: Vec<&str> = skills.iter().map(|skill| skill.name.as_str()).collect();
+        if names.is_empty() {
+            format!("unknown skill: {needle} (no skills registered)")
+        } else {
+            format!("unknown skill: {needle}. Available: {}", names.join(", "))
+        }
+    };
     match name {
         "list_skills" => {
             if skills.is_empty() {
@@ -445,8 +457,7 @@ pub fn execute_skill_tool(
                 .join("\n"))
         }
         "list_skill_refs" => {
-            let skill = find(&arg_str("skill"))
-                .ok_or_else(|| format!("unknown skill: {}", arg_str("skill")))?;
+            let skill = find(&arg_str("skill")).ok_or_else(|| unknown_skill(arg_str("skill")))?;
             let mut files: Vec<String> = Vec::new();
             collect_markdown(&skill.folder, 0, &mut files)?;
             if files.is_empty() {
@@ -456,8 +467,7 @@ pub fn execute_skill_tool(
             }
         }
         "read_skill_ref" => {
-            let skill = find(&arg_str("skill"))
-                .ok_or_else(|| format!("unknown skill: {}", arg_str("skill")))?;
+            let skill = find(&arg_str("skill")).ok_or_else(|| unknown_skill(arg_str("skill")))?;
             let relative = arg_str("file");
             let joined = normalize(&skill.folder.join(&relative));
             let canonical = joined.canonicalize().unwrap_or_else(|_| normalize(&joined));
@@ -848,8 +858,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ranged, "2: green");
-        // Unknown skill and escape attempts refuse.
-        assert!(execute_skill_tool("list_skill_refs", r#"{"skill":"nope"}"#, &skills).is_err());
+        // Unknown skill and escape attempts refuse; the refusal names the
+        // available skills so the model stops guessing names.
+        let unknown = execute_skill_tool("list_skill_refs", r#"{"skill":"nope"}"#, &skills)
+            .expect_err("unknown skill must refuse");
+        assert!(unknown.contains("rust-dev"), "{unknown}");
         assert!(execute_skill_tool(
             "read_skill_ref",
             r#"{"skill":"rust-dev","file":"../outside.md"}"#,
