@@ -2871,6 +2871,22 @@ impl RootView {
                                 let is_tool = message.role()
                                     == tessari_chat_core::chats::Role::System
                                     && parse_tool_result(message.content()).is_some();
+                                // The persisted assistant line listing the
+                                // calls ("⚒ read_file a; ⚒ list_files") folds
+                                // INTO the tool group that follows it — one
+                                // tree per round, not a lone bubble plus a
+                                // detached card.
+                                let folds_into_tools = message.role()
+                                    == tessari_chat_core::chats::Role::Assistant
+                                    && message.content().starts_with('\u{2692}')
+                                    && messages.get(index + 1).is_some_and(|next| {
+                                        next.role() == tessari_chat_core::chats::Role::System
+                                            && parse_tool_result(next.content()).is_some()
+                                    });
+                                if folds_into_tools {
+                                    index += 1;
+                                    continue;
+                                }
                                 if is_tool {
                                     // Consecutive tool results collapse into
                                     // ONE compact card (expanded on click).
