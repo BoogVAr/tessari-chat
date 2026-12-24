@@ -61,7 +61,7 @@ fn schema_properties_preserve_dsh_parameter_order_in_raw_json() {
 }
 
 #[test]
-fn tool_specs_offer_twenty_nine_tools_after_b5() {
+fn tool_specs_offer_thirty_six_tools_after_b6() {
     let specs = tool_specs();
     let mut names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
     names.sort_unstable();
@@ -95,6 +95,13 @@ fn tool_specs_offer_twenty_nine_tools_after_b5() {
         "terminal_close",
         "terminal_list",
         "load_workspace_dependencies",
+        "subagent",
+        "subagent_fork",
+        "list_agents",
+        "send_message",
+        "interrupt_agent",
+        "list_subagent_models",
+        "workflow",
     ];
     expected.sort_unstable();
     assert_eq!(
@@ -115,16 +122,21 @@ fn tool_specs_offer_twenty_nine_tools_after_b5() {
             || s.name == "get_goal"
             || s.name == "terminal_list"
             || s.name == "load_workspace_dependencies"
+            || s.name == "list_agents"
+            || s.name == "list_subagent_models"
         {
             assert!(
                 schema.get("required").is_none(),
-                "dsh job_list schema omits required key: {schema}"
+                "schema omits required key: {schema}"
             );
-            assert_eq!(
-                schema["properties"],
-                serde_json::json!({}),
-                "job_list empty props"
-            );
+            if s.name != "list_agents" && s.name != "list_subagent_models" {
+                assert_eq!(
+                    schema["properties"],
+                    serde_json::json!({}),
+                    "empty properties for {}",
+                    s.name
+                );
+            }
         } else if s.name == "working_directory" {
             assert!(
                 schema.get("required").is_none(),
@@ -297,6 +309,13 @@ fn is_read_only_and_describe_call_match_dsh_surface() {
         "terminal_read",
         "terminal_list",
         "load_workspace_dependencies",
+        "subagent",
+        "subagent_fork",
+        "list_agents",
+        "send_message",
+        "interrupt_agent",
+        "list_subagent_models",
+        "workflow",
     ];
     let write_names = [
         "str_replace_editor",

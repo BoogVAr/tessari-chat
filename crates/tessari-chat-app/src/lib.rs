@@ -1,9 +1,20 @@
 //! Binary support library: composition root types.
 
+#[cfg(test)]
+mod b6_subagent_tests;
+#[cfg(test)]
+mod b6_support;
+#[cfg(test)]
+mod b6_workflow_tests;
+mod child_agent;
+mod delegation_loop;
 mod error;
 mod loop_guard;
 pub mod runtime;
 pub mod store;
+mod subagents;
+mod workflow_bridge_util;
+mod workflow_runner;
 
 pub use error::{Error, Result};
 pub use runtime::{bridge, tokio_runtime};

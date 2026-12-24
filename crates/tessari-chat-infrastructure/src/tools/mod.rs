@@ -22,6 +22,8 @@ mod xml_call;
 
 mod args_validate;
 mod ask_user;
+mod delegation_schemas;
+mod delegation_types;
 mod editor_op;
 mod pty_driver;
 mod terminal_buf;
@@ -59,6 +61,8 @@ mod b5_terminal_tests;
 #[cfg(test)]
 mod b5_ws_deps_tests;
 #[cfg(test)]
+mod b6_pure_tests;
+#[cfg(test)]
 mod dsh_action_tests;
 #[cfg(test)]
 mod dsh_fs_tests;
@@ -89,6 +93,14 @@ use std::path::PathBuf;
 use serde_json::Value;
 use tessari_chat_core::engines::ToolSpec;
 
+pub use args_validate::validate_tool_args;
+pub use delegation_types::{
+    check_subagent_model_fields, check_workflow_meta_statement, delegation_no_agent_fallback,
+    is_delegation_tool, list_subagent_models_text, render_list_agents, render_subagent_settlement,
+    render_workflow_background, render_workflow_result, validate_delegation_args,
+    validate_workflow_meta, workflow_stop_reason_error, AgentListRow, EffortInfo, SubModelInfo,
+    SubProviderInfo, SUBAGENT_PROMPT_SECTION, WORKFLOW_MAX_RESULT_CHARS, WORKFLOW_PROMPT_SECTION,
+};
 pub use skill_ops::{discover_skill_entries, execute_skill_tool_searching, SkillEntry};
 pub use xml_call::extract_tool_calls;
 
@@ -278,6 +290,13 @@ pub fn execute_tool_session(
             job_ops::execute_job_tool(name, &args, ctx.owner, &job_ops::default_job_registry()),
         ),
         "todo_write" => ToolSessionOutcome::plain(skill_ops::execute_todo_write(arguments_json)),
+        "subagent"
+        | "subagent_fork"
+        | "list_agents"
+        | "send_message"
+        | "interrupt_agent"
+        | "list_subagent_models"
+        | "workflow" => ToolSessionOutcome::plain(delegation_no_agent_fallback(name, &args)),
         "str_replace_editor" => {
             ToolSessionOutcome::plain(editor_op::execute_str_replace_editor_tool(&args, &roots))
         }
@@ -336,6 +355,13 @@ pub fn is_read_only(name: &str) -> bool {
             | "terminal_read"
             | "terminal_list"
             | "load_workspace_dependencies"
+            | "list_agents"
+            | "list_subagent_models"
+            | "subagent"
+            | "subagent_fork"
+            | "send_message"
+            | "interrupt_agent"
+            | "workflow"
     )
 }
 
@@ -380,6 +406,9 @@ pub fn describe_call(name: &str, arguments_json: &str) -> String {
         "glob" | "grep" => get_str("pattern").or_else(|| get_str("path")),
         "working_directory" => get_str("cd"),
         "str_replace_editor" => get_str("path"),
+        "subagent" | "subagent_fork" => get_str("description"),
+        "send_message" | "interrupt_agent" => get_str("agent_id"),
+        "list_subagent_models" => get_str("provider"),
         "terminal_open" => get_str("name").or_else(|| get_str("type")),
         "terminal_send" | "terminal_read" | "terminal_signal" | "terminal_close" => {
             get_str("sessionId")
@@ -429,4 +458,27 @@ pub fn execute_skill_tool(
     skills: &[SkillEntry],
 ) -> Result<String, String> {
     skill_ops::execute_skill_tool(name, arguments_json, skills)
+}
+
+/// Closes and removes persistent terminal sessions belonging to one owner (child subagent cleanup).
+pub fn close_terminal_sessions_for_owner(owner: Option<&str>) {
+    terminal_ops::default_terminal_registry().close_owner(owner);
+}
+
+/// Shared background job registry for workflow jobs (`pty-send` and `workflow` share the registry).
+pub fn shared_jobs_arc() -> std::sync::Arc<jobs::JobRegistry> {
+    jobs::shared_jobs()
+}
+
+static WORKFLOW_BG_HANDLES: std::sync::OnceLock<
+    std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
+> = std::sync::OnceLock::new();
+
+/// Tracks background workflow task handles so spawned tasks are owned, not fire-and-forgotten.
+pub fn track_bg_task(handle: tokio::task::JoinHandle<()>) {
+    let slots = WORKFLOW_BG_HANDLES.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    if let Ok(mut g) = slots.lock() {
+        g.retain(|h| !h.is_finished());
+        g.push(handle);
+    }
 }

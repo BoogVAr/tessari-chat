@@ -445,6 +445,27 @@ impl JobRegistry {
         Ok(result)
     }
 
+    pub fn insert_workflow_job(&self, id: &str, label: &str, owner: Option<String>) {
+        let mut rec = JobRecord::new(id, label, owner);
+        rec.kind = "workflow".to_string();
+        self.insert_job(rec);
+    }
+
+    pub fn cancel_flag_for(&self, id: &str) -> Arc<AtomicBool> {
+        self.cancel_flag(id)
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(false)))
+    }
+
+    pub fn settle_external_status(&self, id: &str, kind: &str, detail: Option<String>) {
+        let status = match kind {
+            "completed" => JobStatus::Completed,
+            "killed" => JobStatus::Killed,
+            "failed" => JobStatus::Failed,
+            _ => JobStatus::Failed,
+        };
+        self.settle_external(id, status, detail);
+    }
+
     pub fn validate_job_id(id: &str) -> Result<(), String> {
         if id.is_empty() {
             return Err("invalid job_id: expected a non-empty string, got \"\"".to_string());

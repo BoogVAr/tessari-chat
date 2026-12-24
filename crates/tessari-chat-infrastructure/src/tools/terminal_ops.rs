@@ -52,6 +52,21 @@ impl TerminalRegistry {
         }
     }
 
+    /// Closes and removes all live sessions belonging to one owner (used for child teardown).
+    pub fn close_owner(&self, owner: Option<&str>) {
+        let owned: Vec<Arc<TerminalSession>> = {
+            let g = self.lock_sessions();
+            g.iter()
+                .filter(|s| s.owner.as_deref() == owner)
+                .cloned()
+                .collect()
+        };
+        for s in owned {
+            let _ = s.close_and_reap();
+        }
+        self.lock_sessions().retain(|s| s.owner.as_deref() != owner);
+    }
+
     fn expect_owned(&self, owner: Option<&str>, id: &str) -> Result<Arc<TerminalSession>, String> {
         let sessions = self.lock_sessions();
         let found = sessions

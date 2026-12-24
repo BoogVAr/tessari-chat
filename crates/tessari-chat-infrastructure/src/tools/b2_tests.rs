@@ -39,8 +39,8 @@ fn b2_schemas_match_dsh_names_orders_descriptions_and_required() {
     let specs = super::tool_specs();
     assert_eq!(
         specs.len(),
-        29,
-        "28 dsh + read_skill_ref = 29 offered after B5"
+        36,
+        "35 dsh + read_skill_ref = 36 offered after B6"
     );
 
     let by_name = |n: &str| {

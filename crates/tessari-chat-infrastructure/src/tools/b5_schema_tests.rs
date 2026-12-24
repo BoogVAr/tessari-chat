@@ -86,8 +86,8 @@ fn b5_terminal_prompt_section_registered_verbatim() {
     assert_eq!(TERMINAL_PROMPT_SECTION, "Use a terminal session only when work needs persistent terminal state or interactive stdin; prefer shell/read/write/edit for bounded one-shot operations. Track every terminal session id and close sessions that no longer matter. An inferred_idle or timeout result does not prove the foreground command exited.", "pty section text");
     assert_eq!(
         DSH_TOOL_SECTIONS.len(),
-        11,
-        "10 previous sections + tool:pty"
+        13,
+        "13 sections after B6 adds tool:subagent and tool:workflow"
     );
     assert!(DSH_TOOL_SECTIONS.contains(&TERMINAL_PROMPT_SECTION));
 }

@@ -189,7 +189,7 @@ fn parse_supported_efforts(error: &str) -> Option<Vec<String>> {
 /// Streams one agent round, forwarding events live. Returns a typed
 /// `RoundOutcome` with protocol tool calls, unread-marker flag, finish reason
 /// and usage, or the engine's error string.
-async fn stream_round(
+pub(crate) async fn stream_round(
     engine: &Arc<dyn Engine>,
     request: ChatRequest,
     send: &(dyn Fn(std::result::Result<StreamEvent, String>) + Sync),
@@ -856,7 +856,7 @@ fn parse_todo_tasks(arguments: &str) -> Vec<tessari_chat_ui::TaskItem> {
 /// a command) rides in the header line — `[tool read_file src/main.rs]` — so
 /// the model, and the chat's tool tree, sees WHICH file a result belongs to;
 /// that was missing before and left read_file results context-disconnected.
-fn tool_result_message(name: &str, arguments: &str, output: &str) -> String {
+pub(crate) fn tool_result_message(name: &str, arguments: &str, output: &str) -> String {
     let target = tessari_chat_infrastructure::tools::describe_call(name, arguments);
     if target.is_empty() {
         format!("[tool {name}] {output}")
@@ -2753,6 +2753,44 @@ impl ChatStore for StorageStore {
                             continue;
                         }
                     }
+                    if mode != tessari_chat_ui::ComposerMode::ChatOnly
+                        && !cancel.load(Ordering::Relaxed)
+                    {
+                        let sub_notices = crate::delegation_loop::collect_subagent_turn_end(
+                            &crate::subagents::shared_subagents(),
+                            chat_id.to_string().as_str(),
+                            cancel.as_ref(),
+                            std::time::Duration::from_secs(90),
+                        )
+                        .await;
+                        if !sub_notices.is_empty() {
+                            if rounds_done >= crate::loop_guard::ABSOLUTE_MAX_ROUNDS {
+                                let note = LoopStop::RoundCeiling.note();
+                                let _ = append_chat_row(
+                                    &chats, chat_id, Role::Assistant, note, 0, 0,
+                                )
+                                .await;
+                                break;
+                            }
+                            rounds_done = rounds_done.saturating_add(1);
+                            if let Some(reason) = guard.end_step() {
+                                record_event(&event_log, &log_file, "stream", reason.note().as_str());
+                                let _ = append_chat_row(
+                                    &chats, chat_id, Role::Assistant, reason.note(), 0, 0,
+                                )
+                                .await;
+                                break;
+                            }
+                            for n in sub_notices {
+                                pending_notices.push(n);
+                            }
+                            continue;
+                        }
+                    }
+                    if cancel.load(Ordering::Relaxed) {
+                        crate::subagents::shared_subagents()
+                            .cancel_all_for_owner(&chat_id.to_string());
+                    }
                     break;
                 }
 
@@ -2821,6 +2859,51 @@ impl ChatStore for StorageStore {
                                 summary
                             }
                             Err(error) => format!("error: {error}"),
+                        }
+                    } else if tessari_chat_infrastructure::tools::is_delegation_tool(name) {
+                        if mode == tessari_chat_ui::ComposerMode::ChatOnly {
+                            "error: tools are disabled in Chat only mode".to_string()
+                        } else {
+                            let wd_now = working_dir.clone().unwrap_or_else(|| {
+                                default_work_dir.to_string_lossy().into_owned()
+                            });
+                            let raw_hist = chats
+                                .get_chat(chat_id)
+                                .await
+                                .map(|c| c.messages().to_vec())
+                                .unwrap_or_default();
+                            let eng_id = engine_id.clone();
+                            let (providers, allowed_routes) = crate::delegation_loop::default_route_catalog(
+                                &model,
+                                &eng_id,
+                                &active_label,
+                            );
+                            let child_ctx = crate::child_agent::ChildContext {
+                                engine: engine.clone(),
+                                engine_id: eng_id,
+                                model: model.clone(),
+                                working_dir: wd_now,
+                                mode,
+                                owner: chat_id.to_string(),
+                                cancel: cancel.clone(),
+                                parent_history: raw_hist,
+                                skill_roots: skill_roots.clone(),
+                                providers,
+                                allowed_routes,
+                            };
+                            let parsed_args: serde_json::Value = serde_json::from_str(arguments)
+                                .unwrap_or_else(|_| serde_json::json!({}));
+                            match crate::delegation_loop::execute_delegation_loop_tool(
+                                name,
+                                &parsed_args,
+                                &child_ctx,
+                                &crate::subagents::shared_subagents(),
+                            )
+                            .await
+                            {
+                                Ok(out) => out,
+                                Err(e) => format!("error: {e}"),
+                            }
                         }
                     } else if name == "ask_user_question" {
                         if mode == tessari_chat_ui::ComposerMode::ChatOnly {
@@ -3312,7 +3395,7 @@ mod tests {
     #[test]
     fn every_offered_tool_schema_has_a_specific_monochrome_svg_icon() {
         let specs = tessari_chat_infrastructure::tools::tool_specs();
-        assert_eq!(specs.len(), 29);
+        assert_eq!(specs.len(), 36);
         for spec in specs {
             let stem = tessari_chat_ui::tool_icons::icon_asset_for_tool(&spec.name);
             assert_ne!(stem, "tool", "{} must map to a specific icon", spec.name);

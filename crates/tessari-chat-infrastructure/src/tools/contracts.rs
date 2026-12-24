@@ -59,6 +59,8 @@ pub const DSH_TOOL_SECTIONS: &[&str] = &[
     super::web_types::WEB_SEARCH_PROMPT_SECTION,
     super::web_types::WEB_FETCH_PROMPT_SECTION,
     super::terminal_types::TERMINAL_PROMPT_SECTION,
+    super::delegation_types::SUBAGENT_PROMPT_SECTION,
+    super::delegation_types::WORKFLOW_PROMPT_SECTION,
 ];
 
 /// Core dsh tool contracts offered to chat (W001B Slice B4 set).
@@ -186,5 +188,6 @@ pub fn core_tool_specs() -> Vec<ToolSpec> {
     specs.push(super::editor_op::str_replace_editor_tool_spec());
     specs.extend(super::terminal_schemas::terminal_tool_specs());
     specs.push(super::ws_deps_op::load_workspace_dependencies_tool_spec());
+    specs.extend(super::delegation_schemas::delegation_tool_specs());
     specs
 }
