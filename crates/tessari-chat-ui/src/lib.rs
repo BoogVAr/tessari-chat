@@ -9,6 +9,7 @@ pub mod app_settings;
 pub mod commands;
 pub mod model_tabs;
 pub mod tool_blocks;
+pub mod tool_diff;
 pub mod tool_icons;
 
 pub use app::{

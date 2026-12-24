@@ -299,3 +299,56 @@ fn explicit_group_overrides_beat_default_open_in_both_directions() {
     overrides.insert(anchor, false);
     assert!(!is_group_open(&overrides, anchor, true));
 }
+
+#[test]
+fn turn_blocks_strip_raw_tool_call_markup_and_keep_arguments_for_diff() {
+    use tessari_chat_core::chats::Role;
+    use tessari_chat_types::{ChatId, MessageId};
+    let mk = |role, content: String| {
+        ChatMessage::new(
+            MessageId::new(),
+            ChatId::new(),
+            role,
+            content,
+            std::time::SystemTime::now(),
+        )
+        .expect("msg")
+    };
+    let preamble = "Checking file.\n<tool_call><function=read_limit><parameter=limit>200</parameter></function></tool_call>";
+    let hammer = format!(
+        "⚒ {}",
+        serde_json::json!({
+            "content": preamble,
+            "calls": [{"id": "c1", "name": "read", "arguments": "{\"file_path\":\"a.rs\"}"}]
+        })
+    );
+    let m1 = mk(Role::Assistant, hammer);
+    let m2 = mk(Role::System, "[tool read a.rs] contents".to_string());
+    let m3 = mk(
+        Role::Assistant,
+        "<tool_call><function=read_limit></function></tool_call>".to_string(),
+    );
+    let blocks = build_turn_blocks(&[m1, m2, m3]);
+    for b in &blocks {
+        if let TurnBlock::Text { text, .. } = b {
+            assert!(
+                !text.contains("<tool_call>") && !text.contains("read_limit"),
+                "raw markup leaked: {text}"
+            );
+        }
+    }
+    let mut found_args = false;
+    for b in &blocks {
+        if let TurnBlock::ToolGroup(g) = b {
+            for c in &g.calls {
+                if c.name == "read" && c.arguments.contains("a.rs") {
+                    found_args = true;
+                }
+            }
+        }
+    }
+    assert!(
+        found_args,
+        "ToolCallItem must carry call arguments for diff rendering: {blocks:?}"
+    );
+}

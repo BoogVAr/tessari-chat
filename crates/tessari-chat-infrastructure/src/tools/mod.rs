@@ -19,6 +19,8 @@ mod dsh_fs_tests;
 #[cfg(test)]
 mod dsh_schema_tests;
 #[cfg(test)]
+mod skill_search_tests;
+#[cfg(test)]
 mod tests;
 
 use std::path::PathBuf;
@@ -26,7 +28,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 use tessari_chat_core::engines::ToolSpec;
 
-pub use skill_ops::SkillEntry;
+pub use skill_ops::{discover_skill_entries, execute_skill_tool_searching, SkillEntry};
 pub use xml_call::extract_tool_calls;
 
 pub use contracts::DSH_TOOL_SECTIONS;

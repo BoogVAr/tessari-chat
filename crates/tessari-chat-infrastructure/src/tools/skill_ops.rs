@@ -186,3 +186,64 @@ pub fn execute_todo_write(arguments_json: &str) -> Result<String, String> {
         "Updated todo list: {pending} pending, {in_progress} in progress, {completed} completed."
     ))
 }
+
+/// Discovers skill entries from our skill folders (`search_dirs`) and explicit custom folders.
+pub fn discover_skill_entries(
+    search_dirs: &[std::path::PathBuf],
+    custom_folders: &[std::path::PathBuf],
+) -> Vec<SkillEntry> {
+    use std::collections::BTreeSet;
+    let mut out: Vec<SkillEntry> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut push_entry = |entry: SkillEntry| {
+        if seen.insert(entry.name.clone()) {
+            out.push(entry);
+        }
+    };
+    for dir in search_dirs {
+        for found in crate::skills::scan_skills_dir(dir) {
+            push_entry(SkillEntry {
+                name: found.meta.name,
+                description: found.meta.description,
+                folder: std::path::PathBuf::from(found.path),
+            });
+        }
+    }
+    for custom in custom_folders {
+        let skill_md = custom.join("SKILL.md");
+        if let Ok(text) = std::fs::read_to_string(&skill_md) {
+            let meta = crate::skills::parse_skill_md(&text);
+            push_entry(SkillEntry {
+                name: meta.name,
+                description: meta.description,
+                folder: custom.clone(),
+            });
+        } else {
+            for found in crate::skills::scan_skills_dir(custom) {
+                push_entry(SkillEntry {
+                    name: found.meta.name,
+                    description: found.meta.description,
+                    folder: std::path::PathBuf::from(found.path),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Skill tool runner that searches our/custom folders by name on cache miss.
+pub fn execute_skill_tool_searching(
+    name: &str,
+    arguments_json: &str,
+    skills: &[SkillEntry],
+    search_dirs: &[std::path::PathBuf],
+    custom_folders: &[std::path::PathBuf],
+) -> Result<String, String> {
+    let mut merged = skills.to_vec();
+    for found in discover_skill_entries(search_dirs, custom_folders) {
+        if !merged.iter().any(|s| s.name == found.name) {
+            merged.push(found);
+        }
+    }
+    execute_skill_tool(name, arguments_json, &merged)
+}

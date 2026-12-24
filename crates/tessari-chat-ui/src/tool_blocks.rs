@@ -45,6 +45,7 @@ pub struct ToolCallItem {
     pub status: CallStatus,
     pub output: String,
     pub size_label: Option<String>,
+    pub arguments: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,6 +157,7 @@ fn call_from_result(
         status,
         output,
         size_label: None,
+        arguments: String::new(),
     }
 }
 
@@ -176,6 +178,28 @@ fn make_group(anchor: MessageId, calls: Vec<ToolCallItem>) -> ToolGroup {
         failed_count,
         default_open: false,
     }
+}
+
+fn strip_display_tool_markup(text: &str) -> String {
+    const OPEN: &str = "<tool_call>";
+    const CLOSE: &str = "</tool_call>";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(OPEN) {
+        out.push_str(&rest[..start]);
+        match rest[start + OPEN.len()..].find(CLOSE) {
+            Some(rel_end) => {
+                let after = start + OPEN.len() + rel_end + CLOSE.len();
+                rest = &rest[after..];
+            }
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_string()
 }
 
 pub fn build_turn_blocks(messages: &[ChatMessage]) -> Vec<TurnBlock> {
@@ -211,19 +235,21 @@ pub fn build_turn_blocks(messages: &[ChatMessage]) -> Vec<TurnBlock> {
                         items.extend(build_call_items(m.id(), &calls, &contiguous));
                     }
                     Some(StoredTurn::WithContent { content, calls }) => {
-                        if !content.trim().is_empty() {
+                        let clean = strip_display_tool_markup(&content);
+                        if !clean.is_empty() {
                             blocks.push(TurnBlock::Text {
                                 message_id: m.id(),
-                                text: content,
+                                text: clean,
                             });
                         }
                         items.extend(build_call_items(m.id(), &calls, &contiguous));
                     }
                     None => {
-                        if !after_hammer.is_empty() {
+                        let clean = strip_display_tool_markup(after_hammer);
+                        if !clean.is_empty() {
                             blocks.push(TurnBlock::Text {
                                 message_id: m.id(),
-                                text: after_hammer.to_string(),
+                                text: clean,
                             });
                         }
                     }
@@ -275,10 +301,17 @@ pub fn build_turn_blocks(messages: &[ChatMessage]) -> Vec<TurnBlock> {
             blocks.push(TurnBlock::ToolGroup(make_group(anchor, items)));
             continue;
         }
-        blocks.push(TurnBlock::Text {
-            message_id: m.id(),
-            text: m.content().to_string(),
-        });
+        let text = if m.role() == Role::Assistant {
+            strip_display_tool_markup(m.content())
+        } else {
+            m.content().to_string()
+        };
+        if !text.is_empty() {
+            blocks.push(TurnBlock::Text {
+                message_id: m.id(),
+                text,
+            });
+        }
         index += 1;
     }
 
@@ -335,6 +368,7 @@ fn build_call_items(
                     status,
                     output: output.clone(),
                     size_label: write_size_label(&call.name, &call.arguments),
+                    arguments: call.arguments.clone(),
                 }
             }
             None => ToolCallItem {

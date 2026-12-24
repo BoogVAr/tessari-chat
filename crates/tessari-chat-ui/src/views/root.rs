@@ -1651,6 +1651,13 @@ impl RootView {
         self.send_draft(window, cx);
     }
 
+    /// Jumps to the bottom of the chat and re-enables auto-follow.
+    pub(crate) fn jump_to_bottom(&mut self, cx: &mut Context<Self>) {
+        self.stick_to_bottom = true;
+        self.messages_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
     /// Copies a message's text to the clipboard.
     pub(crate) fn copy_message(
         &mut self,
@@ -2240,7 +2247,10 @@ fn folder_bar(
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.text_primary)
-                        .child(name),
+                        .child(match &dir {
+                            Some(d) => d.clone(),
+                            None => name.clone(),
+                        }),
                 )
                 .on_click(cx.listener(move |this, _event, _window, cx| {
                     this.pick_working_folder(cx);
@@ -2872,16 +2882,26 @@ impl RootView {
                     ),
                 )
                 .child(
+                    div()
+                        .relative()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .w_full()
+                        .child(
+
                     v_flex()
                         .id("messages-scroll")
                         .on_scroll(cx.listener(
-                            |this, event: &gpui::ScrollEvent, _window, _cx| {
-                                // Wheel up unpins, wheel down re-pins.
-                                let dy = match event.delta {
-                                    gpui::ScrollDelta::Pixels(point) => point.y,
-                                    gpui::ScrollDelta::Lines(point) => gpui::px(point.y * 20.0),
-                                };
-                                this.stick_to_bottom = dy < gpui::px(0.0);
+                            |this, _event: &gpui::ScrollEvent, _window, _cx| {
+                                let gap = (this.messages_scroll.max_offset().y
+                                    + this.messages_scroll.offset().y)
+                                    .max(gpui::px(0.0));
+                                this.stick_to_bottom = crate::app::next_stick_to_bottom(
+                                    this.stick_to_bottom,
+                                    f64::from(f32::from(gap)),
+                                );
                             },
                         ))
                         .flex_1()
@@ -3159,6 +3179,9 @@ impl RootView {
                             }
                             column.into_any_element()
                         })),
+
+                        )
+                        .child(scroll_to_bottom_button(&theme, cx)),
                 )
                 .children(self.state.pending_approvals.iter().map(|request| {
                     let args_preview: String = request.arguments.chars().take(120).collect();
@@ -3573,16 +3596,14 @@ impl RootView {
             self.run_catalog_search(cx);
         }
 
-        // Auto-stick to the latest message only while pinned: every token
-        // re-renders, and an unconditional scroll_to_bottom made the chat
-        // impossible to scroll during generation (user report 2026-12-24).
+        // Follow bottom on every render while pinned (tokens, thinking, tool
+        // groups and diffs all change height dynamically); user scroll away
+        // from bottom sets `stick_to_bottom = false` via on_scroll above.
         let message_count = current
             .as_ref()
             .map(|chat| chat.messages().len())
             .unwrap_or(0);
-        if self.stick_to_bottom
-            && (self.state.streaming.is_some() || message_count != self.seen_message_count)
-        {
+        if self.stick_to_bottom {
             self.messages_scroll.scroll_to_bottom();
         }
         if message_count != self.seen_message_count {
@@ -3665,6 +3686,37 @@ impl RootView {
                     .children(copy_toast),
             )
     }
+}
+
+fn scroll_to_bottom_button(
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> gpui::AnyElement {
+    let t = theme.colors;
+    div()
+        .id("scroll-to-bottom-btn")
+        .role(gpui::Role::Button)
+        .aria_label("Scroll to bottom")
+        .cursor_pointer()
+        .absolute()
+        .bottom(px(14.0))
+        .right(px(16.0))
+        .w(px(34.0))
+        .h(px(34.0))
+        .rounded(px(17.0))
+        .border_1()
+        .border_color(t.border)
+        .bg(t.surface_raised)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_base()
+        .text_color(t.text_primary)
+        .child("\u{2193}")
+        .on_click(cx.listener(|this, _event, _window, cx| {
+            this.jump_to_bottom(cx);
+        }))
+        .into_any_element()
 }
 
 /// Top-bar download icon; visible while downloads are running or queued.

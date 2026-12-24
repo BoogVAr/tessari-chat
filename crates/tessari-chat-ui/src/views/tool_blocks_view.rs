@@ -236,6 +236,46 @@ fn render_group(
     col
 }
 
+fn render_diff_lines(
+    lines: &[crate::tool_diff::DiffLine],
+    theme: &Theme,
+    _key: &str,
+) -> gpui::AnyElement {
+    use crate::tool_diff::DiffKind;
+    let t = theme.colors;
+    let mut col = v_flex()
+        .w_full()
+        .rounded(px(theme.radius_interactive))
+        .border_1()
+        .border_color(t.border)
+        .bg(t.surface_raised)
+        .px_3()
+        .py_2()
+        .gap(px(1.0));
+    for line in lines {
+        let (prefix, color) = match line.kind {
+            DiffKind::Added => ("+ ", t.success),
+            DiffKind::Removed => ("- ", t.error),
+            DiffKind::Context => ("  ", t.text_secondary),
+            DiffKind::Gap => ("  ", t.text_secondary),
+        };
+        let text = if line.kind == DiffKind::Gap {
+            format!("  ... {} ...", line.text)
+        } else {
+            format!("{prefix}{}", line.text)
+        };
+        col = col.child(
+            div()
+                .w_full()
+                .font_family("monospace")
+                .text_xs()
+                .text_color(color)
+                .child(text),
+        );
+    }
+    col.into_any_element()
+}
+
 fn render_call_row(
     item: &ToolCallItem,
     view: &RootView,
@@ -312,9 +352,35 @@ fn render_call_row(
                     )),
             ),
     );
+    if !row_open && item.status != CallStatus::Failed {
+        if let Some(preview) =
+            crate::tool_diff::tool_diff_preview(&item.name, &item.arguments, false)
+        {
+            if !preview.is_empty() {
+                row = row.child(
+                    div()
+                        .ml(px(theme.space_4))
+                        .child(render_diff_lines(&preview, theme, &key)),
+                );
+            }
+        }
+    }
     if row_open {
+        let diff_lines = if item.status != CallStatus::Failed {
+            crate::tool_diff::tool_diff_preview(&item.name, &item.arguments, true)
+                .filter(|lines| !lines.is_empty())
+        } else {
+            None
+        };
         let shown: String = item.output.chars().take(2_000).collect();
-        let body = if shown.trim().is_empty() {
+        let body = if let Some(lines) = &diff_lines {
+            let summary = item.output.lines().next().unwrap_or("");
+            format!(
+                "Diff shown above ({} lines shown). {}",
+                lines.len(),
+                summary.chars().take(160).collect::<String>()
+            )
+        } else if shown.trim().is_empty() {
             "(no output)".to_string()
         } else if item.output.chars().count() > 2_000 {
             format!("{shown}...")
@@ -348,6 +414,11 @@ fn render_call_row(
                                 ));
                             })),
                     ),
+                )
+                .children(
+                    diff_lines
+                        .as_ref()
+                        .map(|lines| render_diff_lines(lines, theme, &key)),
                 )
                 .child(
                     div()

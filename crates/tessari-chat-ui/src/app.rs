@@ -1321,6 +1321,11 @@ pub fn resend_target_text(
         .map(|m| m.content().to_string())
 }
 
+/// Whether auto-follow of chat scroll stays enabled given distance from bottom in px.
+pub fn next_stick_to_bottom(_current: bool, distance_to_bottom_px: f64) -> bool {
+    distance_to_bottom_px <= 24.0
+}
+
 #[cfg(test)]
 mod tests {
     use tessari_chat_core::chats::Role;
@@ -1784,6 +1789,24 @@ mod tests {
         assert_eq!(
             resend_target_text(&messages, tessari_chat_types::MessageId::new()),
             None
+        );
+    }
+
+    #[test]
+    fn stick_to_bottom_unpins_when_away_and_repins_at_bottom() {
+        assert!(next_stick_to_bottom(true, 0.0));
+        assert!(next_stick_to_bottom(true, 20.0));
+        assert!(
+            !next_stick_to_bottom(true, 120.0),
+            "user scrolled up: auto-scroll must stop"
+        );
+        assert!(
+            !next_stick_to_bottom(false, 300.0),
+            "stays unpinned while far from bottom"
+        );
+        assert!(
+            next_stick_to_bottom(false, 10.0),
+            "scrolling back to bottom re-pins"
         );
     }
 }

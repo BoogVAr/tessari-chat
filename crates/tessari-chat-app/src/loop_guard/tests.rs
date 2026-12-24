@@ -267,3 +267,39 @@ fn test_no_such_tool_correction_lists_tools_and_suggests_close_match() {
     let far = no_such_tool_correction("zzzzzzzzz", &declared);
     assert!(!far.contains("Did you mean"), "{far}");
 }
+
+#[test]
+fn clean_assistant_text_removes_closed_and_unclosed_tool_call_markup() {
+    let mixed = "Let me check. <tool_call><function=read_limit><parameter=limit>200</parameter></function></tool_call> Done.";
+    let cleaned = clean_assistant_text(mixed);
+    assert!(
+        cleaned.contains("Let me check.") && cleaned.contains("Done."),
+        "{cleaned}"
+    );
+    assert!(
+        !cleaned.contains("<tool_call>") && !cleaned.contains("read_limit"),
+        "{cleaned}"
+    );
+    let unclosed = clean_assistant_text("Intro\n<tool_call><function=read>\nraw json");
+    assert_eq!(unclosed, "Intro\n");
+}
+
+#[test]
+fn builtin_prompt_is_compact_and_explicit_about_task_and_folder() {
+    let p = agent_system_prompt_for(ComposerMode::Auto, Some("/tmp/work-y")).expect("prompt");
+    assert!(p.contains("Working folder: /tmp/work-y"), "{p}");
+    assert!(p.contains("never a system prompt"), "{p}");
+    assert!(p.contains("description") && p.contains("command"), "{p}");
+    assert!(
+        p.len() < 3400,
+        "built-in prompt should stay concise, got {} chars",
+        p.len()
+    );
+}
+
+#[test]
+fn clean_assistant_text_preserves_preamble_spacing_verbatim() {
+    assert_eq!(clean_assistant_text("Let me check. "), "Let me check. ");
+    let c = clean_assistant_text("Before <tool_call><function=read></function></tool_call> after");
+    assert_eq!(c, "Before  after");
+}

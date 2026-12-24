@@ -335,7 +335,7 @@ async fn stream_round(
         });
     }
     Ok(RoundOutcome {
-        text,
+        text: crate::loop_guard::clean_assistant_text(&text),
         calls: native_calls,
         unread: stream_unread,
         finish_reason,
@@ -780,21 +780,23 @@ fn tool_result_message(name: &str, arguments: &str, output: &str) -> String {
 
 /// Formats the registered skills as Strata's `dsh-tool-skill` `<available_skills>`
 /// `<system-reminder>` catalog (loaded via the 1-step `skill` tool, never folder probing).
-fn skills_context_note(records: &[tessari_chat_storage::skills::SkillRecord]) -> String {
-    let entries: Vec<String> = records
+fn skills_context_note_for_entries(
+    entries: &[tessari_chat_infrastructure::tools::SkillEntry],
+) -> String {
+    let rows: Vec<String> = entries
         .iter()
-        .map(|record| format!("- `{}`: {}", record.name, record.description))
+        .map(|e| format!("- `{}`: {}", e.name, e.description))
         .collect();
     [
         "<system-reminder>".to_string(),
         "A skill is a reusable set of task-specific instructions. The following skills are available in this session:".to_string(),
         String::new(),
         "<available_skills>".to_string(),
-        entries.join("\n"),
+        rows.join("\n"),
         "</available_skills>".to_string(),
         String::new(),
         "If the user names a skill, or the task clearly matches a skill's description, call the `skill` tool with the exact skill name before taking task actions. Load all applicable skills, then follow their full instructions. This catalog contains summaries only; do not infer or follow a skill's instructions until it has been loaded.".to_string(),
-        "A user may also invoke a skill directly; its <skill_content> block then appears in this conversation. Follow it, and do not call the `skill` tool again for that skill. To read additional reference files inside a skill folder, use `read_skill_ref` with `skill` and `file` (e.g. `references/<file>.md`).".to_string(),
+        "Use ONLY skill names listed in `<available_skills>`. To read a skill's reference files, call `read_skill_ref` with `skill` and `file` (relative path like `references/name.md`) — never guess absolute paths or use unlisted names.".to_string(),
         "</system-reminder>".to_string(),
     ]
     .join("\n")
@@ -2305,14 +2307,9 @@ impl ChatStore for StorageStore {
             .parent()
             .map(|parent| parent.join("work"))
             .unwrap_or_else(|| PathBuf::from("/tmp/tessari-chat-work"));
-        // Registered skill folders are readable by the tools in addition to
-        // the chat's working directory (the skills note gives their paths).
-        let mut skill_roots: Vec<PathBuf> =
+        // Our skill folders (`system-skills`, `skills`) are searchable by the skill tool itself.
+        let skill_search_dirs: Vec<PathBuf> =
             self.skill_dirs.iter().map(|(_, dir)| dir.clone()).collect();
-        // Registry the skill tools (list_skills / list_skill_refs /
-        // read_skill_ref) answer from; filled when the stream worker reads
-        // the skills table for the ephemeral note.
-        let mut skill_entries: Vec<tessari_chat_infrastructure::tools::SkillEntry> = Vec::new();
         let fallback_model_label = self.engine_id.as_str().to_string();
         // Events are forwarded as they arrive (live tokens), not collected:
         // the worker sends into the channel right after each engine event.
@@ -2342,7 +2339,7 @@ impl ChatStore for StorageStore {
                 send(Err(error));
                 return;
             }
-            let chat = match chats.get_chat(chat_id).await {
+            let mut chat = match chats.get_chat(chat_id).await {
                 Ok(chat) => chat,
                 Err(error) => {
                     send(Err(error.to_string()));
@@ -2360,33 +2357,50 @@ impl ChatStore for StorageStore {
                     let dir = default_work_dir.clone();
                     std::fs::create_dir_all(&dir).ok().map(|_| dir.display().to_string())
                 });
-            send(Ok(StreamEvent::Chat(chat)));
-            // Ephemeral system note (never persisted): tells the model which
-            // skills exist and where each SKILL.md lives.
-            let skills_note = match skills_service.list().await {
-                Ok(records) if !records.is_empty() => {
-                    // The note hands the model each skill's absolute folder,
-                    // so the tools must accept those folders too — custom
-                    // registrations live outside skill_dirs and were refused
-                    // as "path escapes the working directory" before.
-                    for record in &records {
-                        let folder = std::path::PathBuf::from(&record.path);
-                        if !skill_roots.contains(&folder) {
-                            skill_roots.push(folder);
-                        }
+            if chat.working_dir().is_none() {
+                if let Some(dir) = &working_dir {
+                    if let Ok(updated) = chats
+                        .set_chat_working_dir(chat_id, dir.clone())
+                        .await
+                    {
+                        chat = updated;
                     }
-                    // The skill tools answer from the same registry.
-                    skill_entries = records
-                        .iter()
-                        .map(|record| tessari_chat_infrastructure::tools::SkillEntry {
-                            name: record.name.clone(),
-                            description: record.description.clone(),
-                            folder: std::path::PathBuf::from(&record.path),
-                        })
-                        .collect();
-                    Some(skills_context_note(&records))
                 }
-                _ => None,
+            }
+            send(Ok(StreamEvent::Chat(chat)));
+            // Skill catalog + tool entries come ONLY from our skill folders and
+            // registered custom folders (never Strata's folders). The skill
+            // tool also searches these folders live by name on cache miss.
+            let search_dirs = skill_search_dirs.clone();
+            let records = skills_service.list().await.unwrap_or_default();
+            let custom_skill_folders: Vec<std::path::PathBuf> = records
+                .iter()
+                .map(|record| std::path::PathBuf::from(&record.path))
+                .collect();
+            let mut entries = tessari_chat_infrastructure::tools::discover_skill_entries(
+                &search_dirs,
+                &custom_skill_folders,
+            );
+            for record in &records {
+                if !entries.iter().any(|e| e.name == record.name) {
+                    entries.push(tessari_chat_infrastructure::tools::SkillEntry {
+                        name: record.name.clone(),
+                        description: record.description.clone(),
+                        folder: std::path::PathBuf::from(&record.path),
+                    });
+                }
+            }
+            let mut skill_roots = search_dirs.clone();
+            for entry in &entries {
+                if !skill_roots.contains(&entry.folder) {
+                    skill_roots.push(entry.folder.clone());
+                }
+            }
+            let skill_entries = entries;
+            let skills_note = if skill_entries.is_empty() {
+                None
+            } else {
+                Some(skills_context_note_for_entries(&skill_entries))
             };
             // The default system prompt (Settings screen) leads the history
             // when the chat itself does not start with a system message.
@@ -2735,14 +2749,18 @@ impl ChatStore for StorageStore {
                                 let working_dir = working_dir.clone();
                                 let skill_roots = skill_roots.clone();
                                 let skill_entries = skill_entries.clone();
+                                let search_dirs_for_skill = search_dirs.clone();
+                                let custom_folders_for_skill = custom_skill_folders.clone();
                                 tokio::task::spawn_blocking(move || {
                                     if tessari_chat_infrastructure::tools::is_skill_tool(
                                         &name_for_call,
                                     ) {
-                                        return tessari_chat_infrastructure::tools::execute_skill_tool(
+                                        return tessari_chat_infrastructure::tools::execute_skill_tool_searching(
                                             &name_for_call,
                                             &arguments_for_call,
                                             &skill_entries,
+                                            &search_dirs_for_skill,
+                                            &custom_folders_for_skill,
                                         );
                                     }
                                     tessari_chat_infrastructure::tools::execute_tool_with_roots(
@@ -2898,28 +2916,24 @@ fn request_model_name(active_label: &str, fallback: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{request_model_name, skills_context_note};
-    use tessari_chat_storage::skills::{SkillRecord, SkillSource};
+    use super::{request_model_name, skills_context_note_for_entries};
+    use tessari_chat_infrastructure::tools::SkillEntry;
 
     #[test]
     fn skills_note_renders_dsh_available_skills_catalog() {
-        let records = vec![
-            SkillRecord {
-                id: "system:skills/review".to_string(),
+        let entries = vec![
+            SkillEntry {
                 name: "review".to_string(),
                 description: "Reviews code".to_string(),
-                source: SkillSource::System,
-                path: "skills/review".to_string(),
+                folder: std::path::PathBuf::from("skills/review"),
             },
-            SkillRecord {
-                id: "custom:/opt/notes".to_string(),
+            SkillEntry {
                 name: "notes".to_string(),
                 description: "Note taking".to_string(),
-                source: SkillSource::Custom,
-                path: "/opt/notes".to_string(),
+                folder: std::path::PathBuf::from("/opt/notes"),
             },
         ];
-        let note = skills_context_note(&records);
+        let note = skills_context_note_for_entries(&entries);
         assert!(note.contains("<system-reminder>"), "{note}");
         assert!(note.contains("<available_skills>"), "{note}");
         assert!(note.contains("- `review`: Reviews code"), "{note}");
