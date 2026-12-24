@@ -2961,6 +2961,8 @@ impl RootView {
                             },
                         ))
                         .flex_1()
+                        .min_h_0()
+                        .w_full()
                         .gap(px(theme.space_3))
                         .overflow_y_scroll()
                         .track_scroll(&self.messages_scroll)
@@ -3697,6 +3699,7 @@ impl RootView {
                         v_flex()
                             .flex_1()
                             .min_w_0()
+                            .min_h_0()
                             .h_full()
                             .relative()
                             .children(menu_dismiss)
