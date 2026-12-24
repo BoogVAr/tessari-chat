@@ -13,7 +13,11 @@ pub fn list_files(dir: &Path, recursive: bool) -> Result<String, String> {
     let mut lines = Vec::new();
     collect_listing(dir, recursive, 0, &mut lines)?;
     Ok(if lines.is_empty() {
-        "(empty)".to_string()
+        // An empty directory is a dead end the model cannot resolve on its
+        // own: probing again returns the same answer forever (seen in the
+        // event log — rounds of get_working_dir/list_files loops until the
+        // round cap). Naming the exit gives the model a concrete next step.
+        "(empty) — the working directory has no files. If you expected project files here, stop probing and ASK THE USER which folder the chat should work in.".to_string()
     } else {
         lines.join("\n")
     })

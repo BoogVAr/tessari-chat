@@ -2556,7 +2556,7 @@ impl ChatStore for StorageStore {
             // reply (the model kept calling tools, e.g. the same two calls
             // in a loop; user log 2026-12-24).
             if final_text.trim().is_empty() {
-                let note = "Stopped after 6 tool rounds — the model kept calling tools without producing an answer. Send the message again or rephrase.";
+                let note = "Stopped after 6 tool rounds — the model kept calling tools without producing an answer. The working folder may be empty or wrong: set it in the folder bar above the composer, then send the message again.";
                 match chats
                     .append_message(chat_id, Role::Assistant, note.to_string(), Vec::new())
                     .await
