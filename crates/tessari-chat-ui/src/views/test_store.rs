@@ -21,6 +21,7 @@ pub(crate) struct FakeStore {
     pub(crate) skills: Vec<SkillItem>,
     pub(crate) compact_calls: Arc<Mutex<Vec<ChatId>>>,
     pub(crate) injected_skills: Arc<Mutex<Vec<String>>>,
+    pub(crate) resolved_questions: Arc<Mutex<Vec<Vec<crate::UserQuestionAnswer>>>>,
 }
 
 impl FakeStore {
@@ -30,6 +31,7 @@ impl FakeStore {
             skills,
             compact_calls: Arc::new(Mutex::new(Vec::new())),
             injected_skills: Arc::new(Mutex::new(Vec::new())),
+            resolved_questions: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -141,6 +143,11 @@ impl ChatStore for FakeStore {
         futures::stream::empty().boxed()
     }
     fn cancel_reply(&self) {}
+    async fn resolve_user_question(&self, answers: Vec<crate::UserQuestionAnswer>) {
+        if let Ok(mut list) = self.resolved_questions.lock() {
+            list.push(answers);
+        }
+    }
     async fn resolve_tool_approval(&self, allowed: bool) {
         let _ = allowed;
     }

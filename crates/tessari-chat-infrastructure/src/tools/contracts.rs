@@ -60,7 +60,7 @@ pub const DSH_TOOL_SECTIONS: &[&str] = &[
     super::web_types::WEB_FETCH_PROMPT_SECTION,
 ];
 
-/// Core dsh tool contracts offered to chat (W001B Slice B3 set).
+/// Core dsh tool contracts offered to chat (W001B Slice B4 set).
 pub fn core_tool_specs() -> Vec<ToolSpec> {
     let skill_file_props = [
         (
@@ -181,5 +181,6 @@ pub fn core_tool_specs() -> Vec<ToolSpec> {
     specs.push(super::read_image_op::read_image_tool_spec());
     specs.push(super::web_fetch_op::web_fetch_tool_spec());
     specs.push(super::web_search_op::web_search_tool_spec());
+    specs.push(super::ask_user::ask_user_question_tool_spec());
     specs
 }

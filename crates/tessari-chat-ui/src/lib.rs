@@ -11,6 +11,7 @@ pub mod model_tabs;
 pub mod tool_blocks;
 pub mod tool_diff;
 pub mod tool_icons;
+pub mod user_questions;
 
 pub use app::{
     ActiveDownload, AppState, CatalogFileInfo, ComposerEffort, ComposerMode, DeleteSubject,
@@ -19,3 +20,6 @@ pub use app::{
 };
 pub use app_settings::{AppSettings, ComposerDefaults, ContextFillAction, ContextSettings};
 pub use error::{Error, Result};
+pub use user_questions::{
+    UserQuestionAnswer, UserQuestionCard, UserQuestionItem, UserQuestionOption, UserQuestionPrompt,
+};

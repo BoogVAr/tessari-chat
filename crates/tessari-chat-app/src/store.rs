@@ -445,6 +445,81 @@ pub struct ActiveEngine {
 /// One pending write-tool approval: (request id, decision sender back to
 /// the waiting stream worker).
 type PendingApproval = (String, tokio::sync::oneshot::Sender<bool>);
+/// One pending `ask_user_question` call: (request id, answer batch sender back to worker).
+type PendingUserQuestion = (
+    String,
+    tokio::sync::oneshot::Sender<Vec<tessari_chat_ui::UserQuestionAnswer>>,
+);
+
+/// Runs one interactive question bridge: arms the oneshot slot, emits the card
+/// event, waits with 100 ms cancel polls, clears its matching slot and returns
+/// either the dsh JSON answer render or exact dsh abort error text.
+async fn run_user_question_bridge<F>(
+    slot: &tokio::sync::Mutex<Option<PendingUserQuestion>>,
+    qid: &str,
+    questions: Vec<tessari_chat_ui::UserQuestionItem>,
+    send: &F,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> String
+where
+    F: Fn(Result<StreamEvent, String>),
+{
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    *slot.lock().await = Some((qid.to_string(), tx));
+    send(Ok(StreamEvent::UserQuestion(
+        tessari_chat_ui::UserQuestionPrompt {
+            id: qid.to_string(),
+            questions,
+        },
+    )));
+    let mut answer_batch: Option<Vec<tessari_chat_ui::UserQuestionAnswer>> = None;
+    loop {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        match tokio::time::timeout(std::time::Duration::from_millis(100), &mut rx).await {
+            Ok(Ok(batch)) => {
+                answer_batch = Some(batch);
+                break;
+            }
+            Ok(Err(_)) => break,
+            Err(_) => continue,
+        }
+    }
+    {
+        let mut guard = slot.lock().await;
+        if guard
+            .as_ref()
+            .map(|(pending_id, _)| pending_id == qid)
+            .unwrap_or(false)
+        {
+            *guard = None;
+        }
+    }
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return format!(
+            "error: {}",
+            tessari_chat_infrastructure::tools::ASK_USER_ABORTED_MESSAGE
+        );
+    }
+    match answer_batch {
+        Some(batch) => {
+            let mapped: Vec<tessari_chat_infrastructure::tools::AskAnswer> = batch
+                .into_iter()
+                .map(|a| tessari_chat_infrastructure::tools::AskAnswer {
+                    id: a.id,
+                    selected: a.selected,
+                    custom: a.custom,
+                })
+                .collect();
+            tessari_chat_infrastructure::tools::format_ask_user_answers(&mapped)
+        }
+        None => format!(
+            "error: {}",
+            tessari_chat_infrastructure::tools::ASK_USER_ABORTED_MESSAGE
+        ),
+    }
+}
 
 /// Storage domain services handed over by the composition root.
 pub struct StorageServices {
@@ -478,6 +553,9 @@ pub struct StorageStore {
     /// while the UI shows the approvals dock; `resolve_tool_approval` sends
     /// the decision. The guard is never held across an `.await`.
     tool_approval: Arc<tokio::sync::Mutex<Option<PendingApproval>>>,
+    /// Pending `ask_user_question` batch: worker waits on oneshot and polls
+    /// `reply_cancel` on a bounded 100 ms interval so Stop never hangs it.
+    user_question: Arc<tokio::sync::Mutex<Option<PendingUserQuestion>>>,
     /// Tools the user chose "Always" for: they run without asking. Tiny
     /// single-writer set; std Mutex is enough (no `.await` inside).
     always_allow: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
@@ -658,6 +736,7 @@ impl StorageStore {
             discovery,
             reply_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             tool_approval: Arc::new(tokio::sync::Mutex::new(None)),
+            user_question: Arc::new(tokio::sync::Mutex::new(None)),
             always_allow: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             compactions: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             event_log: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
@@ -670,6 +749,14 @@ impl StorageStore {
         let pending = self.tool_approval.lock().await.take();
         if let Some((_, sender)) = pending {
             let _ = sender.send(allowed);
+        }
+    }
+
+    /// Answers (or completes with skipped batch) the pending `ask_user_question` call.
+    pub async fn resolve_user_question(&self, answers: Vec<tessari_chat_ui::UserQuestionAnswer>) {
+        let pending = self.user_question.lock().await.take();
+        if let Some((_, sender)) = pending {
+            let _ = sender.send(answers);
         }
     }
 
@@ -1197,6 +1284,9 @@ impl ChatStore for StorageStore {
 
     async fn resolve_tool_approval(&self, allowed: bool) {
         StorageStore::resolve_tool_approval(self, allowed).await;
+    }
+    async fn resolve_user_question(&self, answers: Vec<tessari_chat_ui::UserQuestionAnswer>) {
+        StorageStore::resolve_user_question(self, answers).await;
     }
 
     fn always_allow_tool(&self, name: &str) {
@@ -2294,6 +2384,7 @@ impl ChatStore for StorageStore {
         let active_slot = self.active.clone();
         let cancel = self.reply_cancel.clone();
         let tool_approval_slot = self.tool_approval.clone();
+        let user_question_slot = self.user_question.clone();
         let always_allowed = self.always_allow.clone();
         let compactions = self.compactions.clone();
         let event_log = self.event_log.clone();
@@ -2731,6 +2822,42 @@ impl ChatStore for StorageStore {
                             }
                             Err(error) => format!("error: {error}"),
                         }
+                    } else if name == "ask_user_question" {
+                        if mode == tessari_chat_ui::ComposerMode::ChatOnly {
+                            "error: tools are disabled in Chat only mode".to_string()
+                        } else {
+                            match tessari_chat_infrastructure::tools::parse_ask_user_questions(arguments) {
+                                Err(error) => format!("error: {error}"),
+                                Ok(items) => {
+                                    let qid = format!("uq-{rounds_done}-{index}");
+                                    let questions: Vec<tessari_chat_ui::UserQuestionItem> = items
+                                        .iter()
+                                        .map(|q| tessari_chat_ui::UserQuestionItem {
+                                            id: q.id.clone(),
+                                            question: q.question.clone(),
+                                            header: q.header.clone(),
+                                            options: q
+                                                .options
+                                                .iter()
+                                                .map(|o| tessari_chat_ui::UserQuestionOption {
+                                                    label: o.label.clone(),
+                                                    description: o.description.clone(),
+                                                })
+                                                .collect(),
+                                            multi_select: q.multi_select,
+                                        })
+                                        .collect();
+                                    run_user_question_bridge(
+                                        &user_question_slot,
+                                        &qid,
+                                        questions,
+                                        &send,
+                                        &cancel,
+                                    )
+                                    .await
+                                }
+                            }
+                        }
                     } else {
                         let read_only = tessari_chat_infrastructure::tools::is_read_only(name);
                         let remembered = always_allowed
@@ -2994,8 +3121,160 @@ fn request_model_name(active_label: &str, fallback: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{request_model_name, skills_context_note_for_entries};
+    use super::{
+        request_model_name, run_user_question_bridge, skills_context_note_for_entries,
+        PendingUserQuestion, StreamEvent,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
     use tessari_chat_infrastructure::tools::SkillEntry;
+    use tessari_chat_ui::{UserQuestionAnswer, UserQuestionItem};
+
+    fn bridge_questions() -> Vec<UserQuestionItem> {
+        vec![UserQuestionItem {
+            id: "q1".to_string(),
+            question: "Pick one".to_string(),
+            header: None,
+            options: Vec::new(),
+            multi_select: false,
+        }]
+    }
+
+    fn run_rt<Fut: std::future::Future>(fut: Fut) -> Fut::Output {
+        // bgv-allow(current-thread): isolated test runtime driving one bridge future
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime builds");
+        rt.block_on(fut)
+    }
+
+    async fn await_slot_armed(slot: &tokio::sync::Mutex<Option<PendingUserQuestion>>) -> bool {
+        for _ in 0..100_000 {
+            {
+                let guard = slot.lock().await;
+                if guard.is_some() {
+                    return true;
+                }
+            }
+            tokio::task::yield_now().await;
+        }
+        false
+    }
+
+    #[test]
+    fn user_question_bridge_delivers_answers_and_clears_slot() {
+        run_rt(async {
+            let slot: Arc<tokio::sync::Mutex<Option<PendingUserQuestion>>> =
+                Arc::new(tokio::sync::Mutex::new(None));
+            let cancel = AtomicBool::new(false);
+            let seen: Arc<std::sync::Mutex<Vec<String>>> =
+                Arc::new(std::sync::Mutex::new(Vec::new()));
+            let seen_in = seen.clone();
+            let send = move |ev: std::result::Result<StreamEvent, String>| {
+                if let Ok(StreamEvent::UserQuestion(prompt)) = ev {
+                    if let Ok(mut ids) = seen_in.lock() {
+                        ids.push(prompt.id);
+                    }
+                }
+            };
+            let slot_driver = slot.clone();
+            let driver = tokio::spawn(async move {
+                if !await_slot_armed(&slot_driver).await {
+                    return false;
+                }
+                for _ in 0..100_000 {
+                    let taken = { slot_driver.lock().await.take() };
+                    if let Some((_, tx)) = taken {
+                        let _ = tx.send(vec![UserQuestionAnswer {
+                            id: "q1".to_string(),
+                            selected: vec!["A".to_string()],
+                            custom: Some("hi".to_string()),
+                        }]);
+                        return true;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                false
+            });
+            let out = tokio::time::timeout(
+                std::time::Duration::from_millis(2000),
+                run_user_question_bridge(&slot, "uq-t1", bridge_questions(), &send, &cancel),
+            )
+            .await
+            .expect("bridge finishes within budget");
+            assert!(driver.await.expect("driver task joins"));
+            assert_eq!(
+                out,
+                r#"{"answers":[{"id":"q1","selected":["A"],"custom":"hi"}]}"#
+            );
+            assert!(slot.lock().await.is_none(), "slot cleared after answer");
+            let ids = seen.lock().map(|v| v.clone()).unwrap_or_default();
+            assert_eq!(ids, vec!["uq-t1".to_string()], "prompt event emitted once");
+        });
+    }
+
+    #[test]
+    fn user_question_bridge_aborts_on_cancel_and_clears_slot() {
+        run_rt(async {
+            let slot: Arc<tokio::sync::Mutex<Option<PendingUserQuestion>>> =
+                Arc::new(tokio::sync::Mutex::new(None));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let cancel_driver = cancel.clone();
+            let slot_driver = slot.clone();
+            let driver = tokio::spawn(async move {
+                if await_slot_armed(&slot_driver).await {
+                    cancel_driver.store(true, Ordering::SeqCst);
+                    true
+                } else {
+                    false
+                }
+            });
+            let send = |_ev: std::result::Result<StreamEvent, String>| {};
+            let out = tokio::time::timeout(
+                std::time::Duration::from_millis(2000),
+                run_user_question_bridge(&slot, "uq-t2", bridge_questions(), &send, &cancel),
+            )
+            .await
+            .expect("cancel must end bridge promptly, never hang");
+            assert!(driver.await.expect("driver joins"));
+            assert_eq!(
+                out,
+                "error: ask_user_question was aborted before the user answered"
+            );
+            assert!(slot.lock().await.is_none(), "slot cleared after cancel");
+        });
+    }
+
+    #[test]
+    fn user_question_bridge_aborts_when_sender_dropped() {
+        run_rt(async {
+            let slot: Arc<tokio::sync::Mutex<Option<PendingUserQuestion>>> =
+                Arc::new(tokio::sync::Mutex::new(None));
+            let cancel = AtomicBool::new(false);
+            let slot_driver = slot.clone();
+            let driver = tokio::spawn(async move {
+                if !await_slot_armed(&slot_driver).await {
+                    return false;
+                }
+                let taken = { slot_driver.lock().await.take() };
+                taken.is_some()
+            });
+            let send = |_ev: std::result::Result<StreamEvent, String>| {};
+            let out = tokio::time::timeout(
+                std::time::Duration::from_millis(2000),
+                run_user_question_bridge(&slot, "uq-t3", bridge_questions(), &send, &cancel),
+            )
+            .await
+            .expect("dropped sender must end bridge promptly");
+            assert!(driver.await.expect("driver joins"));
+            assert_eq!(
+                out,
+                "error: ask_user_question was aborted before the user answered"
+            );
+            assert!(slot.lock().await.is_none());
+        });
+    }
 
     #[test]
     fn skills_note_renders_dsh_available_skills_catalog() {
@@ -3033,7 +3312,7 @@ mod tests {
     #[test]
     fn every_offered_tool_schema_has_a_specific_monochrome_svg_icon() {
         let specs = tessari_chat_infrastructure::tools::tool_specs();
-        assert_eq!(specs.len(), 20);
+        assert_eq!(specs.len(), 21);
         for spec in specs {
             let stem = tessari_chat_ui::tool_icons::icon_asset_for_tool(&spec.name);
             assert_ne!(stem, "tool", "{} must map to a specific icon", spec.name);

@@ -117,6 +117,10 @@ pub trait ChatStore: Send + Sync {
 
     /// Answers a pending write-tool approval (true = allow this once).
     async fn resolve_tool_approval(&self, allowed: bool);
+    /// Submits the user's answer batch for a pending `ask_user_question` call.
+    async fn resolve_user_question(&self, answers: Vec<crate::user_questions::UserQuestionAnswer>) {
+        let _ = answers;
+    }
     /// Remembers a tool as always allowed (no further approvals).
     fn always_allow_tool(&self, name: &str);
 
@@ -319,6 +323,8 @@ pub enum StreamEvent {
         /// Arguments as a JSON object string.
         arguments: String,
     },
+    /// Assistant asked the user a batch of questions (`ask_user_question`).
+    UserQuestion(crate::user_questions::UserQuestionPrompt),
     /// The model's chat template rejected a reasoning effort and named the
     /// levels it supports; the UI offers exactly these from now on.
     SupportedEfforts(Vec<String>),
@@ -419,6 +425,10 @@ pub struct RootView {
     palette_search: Entity<InputState>,
     /// Pending initial search text to push into the popup search input in `render`.
     palette_seed: Option<String>,
+    /// Per-question custom answer inputs for the open question card.
+    pub(crate) user_question_inputs: Vec<Entity<InputState>>,
+    /// Prompt id the custom inputs were created for (recreate on new prompt).
+    user_question_inputs_for: Option<String>,
     /// Skill instructions to inject into the NEXT stream only (the
     /// `/{skill} args` composer command sets it before re-sending).
     pending_skill: Option<(String, String)>,
@@ -523,6 +533,8 @@ impl RootView {
             palette_open: false,
             palette_search,
             palette_seed: None,
+            user_question_inputs: Vec::new(),
+            user_question_inputs_for: None,
             pending_skill: None,
             download_tasks: std::collections::HashMap::new(),
         };
@@ -1898,6 +1910,9 @@ impl RootView {
                             arguments,
                         },
                         Ok(StreamEvent::TodoList(tasks)) => Message::TodoList(tasks),
+                        Ok(StreamEvent::UserQuestion(prompt)) => {
+                            Message::UserQuestionReceived(prompt)
+                        }
                         Ok(StreamEvent::Usage {
                             prompt_tokens,
                             completion_tokens,
@@ -2314,6 +2329,69 @@ fn folder_bar(
 }
 
 impl RootView {
+    /// Ensures per-question custom input entities match the open question prompt.
+    fn ensure_user_question_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted_id = self
+            .state
+            .pending_user_question
+            .as_ref()
+            .map(|card| card.prompt.id.clone());
+        if self.user_question_inputs_for == wanted_id {
+            return;
+        }
+        self.user_question_inputs.clear();
+        self.user_question_inputs_for = wanted_id;
+        if let Some(card) = &self.state.pending_user_question {
+            for (at, item) in card.prompt.questions.iter().enumerate() {
+                let placeholder = if item.options.is_empty() {
+                    "Type your answer..."
+                } else {
+                    "Custom answer (optional)..."
+                };
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+                cx.subscribe(&input, move |this, entity, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let text = entity.read(cx).value().to_string();
+                        this.dispatch(Message::SetUserQuestionCustom { question: at, text }, cx);
+                    }
+                })
+                .detach();
+                self.user_question_inputs.push(input);
+            }
+        }
+    }
+
+    /// Validates (or skips) the open question card and delivers answers to the store bridge.
+    pub(crate) fn submit_user_question(&mut self, skip: bool, cx: &mut Context<Self>) {
+        let Some(mut card) = self.state.pending_user_question.clone() else {
+            return;
+        };
+        if !skip {
+            for (i, input) in self.user_question_inputs.iter().enumerate() {
+                if i < card.custom.len() {
+                    card.custom[i] = input.read(cx).value().to_string();
+                }
+            }
+        }
+        let outcome = if skip {
+            Ok(crate::user_questions::skipped_answers(&card))
+        } else {
+            crate::user_questions::build_submission(&card)
+        };
+        match outcome {
+            Ok(answers) => {
+                self.dispatch(Message::UserQuestionCleared, cx);
+                let store = self.store.clone();
+                cx.spawn(async move |_this, _cx| {
+                    store.resolve_user_question(answers).await;
+                })
+                .detach();
+            }
+            Err(message) => self.dispatch(Message::UserQuestionValidationFailed(message), cx),
+        }
+        cx.notify();
+    }
+
     /// Pushes initial search text into the popup search input, clears the
     /// composer's slash token and moves real GPUI focus into the popup.
     fn sync_palette_widgets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2915,9 +2993,14 @@ fn mode_menu(
 #[path = "root_chatfix_tests.rs"]
 mod root_chatfix_tests;
 
+#[cfg(test)]
+#[path = "user_question_view_tests.rs"]
+mod user_question_view_tests;
+
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_palette_widgets(window, cx);
+        self.ensure_user_question_inputs(window, cx);
         if self.settings_prompt_dirty {
             // The loaded system prompt reaches the editor here, where the
             // window is available (dispatch has none).
@@ -3420,6 +3503,7 @@ impl RootView {
                     )
                 }).into_iter().flatten())
                 .child(self.context_notice_bar(&theme, cx))
+                .children(super::user_question_card::render_user_question_card(self, &theme, cx))
                 .child(composer_bar(self, &theme, cx))
                 .into_any_element(),
             None => v_flex()

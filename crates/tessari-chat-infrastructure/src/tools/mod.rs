@@ -21,6 +21,11 @@ mod skill_ops;
 mod xml_call;
 
 mod args_validate;
+mod ask_user;
+pub use ask_user::{
+    ask_user_question_tool_spec, format_ask_user_answers, parse_ask_user_questions, AskAnswer,
+    AskOption, AskQuestion, ASK_USER_ABORTED_MESSAGE,
+};
 #[cfg(test)]
 mod b2_goal_tests;
 #[cfg(test)]
@@ -33,6 +38,8 @@ mod b3_web_http_tests;
 mod b3_web_parse_tests;
 #[cfg(test)]
 mod b3_web_tests;
+#[cfg(test)]
+mod b4_ask_user_tests;
 #[cfg(test)]
 mod dsh_action_tests;
 #[cfg(test)]
@@ -97,7 +104,7 @@ impl ToolSessionOutcome {
     }
 }
 
-/// Every dsh-compatible tool offered to the model (17 dsh tools + `read_skill_ref`).
+/// Every dsh-compatible tool offered to the model (20 dsh tools + `read_skill_ref` after B4).
 pub fn tool_specs() -> Vec<ToolSpec> {
     contracts::core_tool_specs()
 }
@@ -253,6 +260,9 @@ pub fn execute_tool_session(
             job_ops::execute_job_tool(name, &args, ctx.owner, &job_ops::default_job_registry()),
         ),
         "todo_write" => ToolSessionOutcome::plain(skill_ops::execute_todo_write(arguments_json)),
+        "ask_user_question" => {
+            ToolSessionOutcome::plain(ask_user::execute_ask_user_without_bridge(arguments_json))
+        }
         "skill" | "read_skill_ref" => ToolSessionOutcome::plain(Err(format!(
             "{name} requires skill registry context (execute_skill_tool)"
         ))),
@@ -288,6 +298,7 @@ pub fn is_read_only(name: &str) -> bool {
             | "get_goal"
             | "present"
             | "read_image"
+            | "ask_user_question"
     )
 }
 
@@ -337,6 +348,12 @@ pub fn describe_call(name: &str, arguments_json: &str) -> String {
             .get("queries")
             .and_then(Value::as_array)
             .and_then(|arr| arr.first())
+            .and_then(Value::as_str),
+        "ask_user_question" => args
+            .get("questions")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|q| q.get("question"))
             .and_then(Value::as_str),
         "skill" => get_str("name"),
         "read_skill_ref" => get_str("skill"),

@@ -13,12 +13,16 @@ use super::web_types::{FetchOutcome, TRUNCATION_FOOTER};
 use super::{describe_call, is_read_only, tool_specs, DSH_TOOL_SECTIONS};
 
 #[test]
-fn b3_web_schemas_count_twenty_and_mode_flags() {
+fn b3_web_schemas_count_twenty_one_and_mode_flags() {
     let specs = tool_specs();
     assert_eq!(
         specs.len(),
-        20,
-        "19 dsh + read_skill_ref = 20 offered after B3"
+        21,
+        "20 dsh + read_skill_ref = 21 offered after B4"
+    );
+    assert!(
+        is_read_only("ask_user_question"),
+        "strata-gate READ_ONLY_TOOLS includes ask_user_question"
     );
 
     let wf = specs

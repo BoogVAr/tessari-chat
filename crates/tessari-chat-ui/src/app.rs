@@ -157,6 +157,7 @@ pub struct AppState {
     pub error_expanded: bool,
     /// In-progress assistant reply (ephemeral streaming buffer).
     pub streaming: Option<StreamingReply>,
+    pub pending_user_question: Option<crate::user_questions::UserQuestionCard>,
     /// Write-tool calls waiting for approval, docked above the composer.
     pub pending_approvals: Vec<ToolApprovalRequest>,
     /// User message shown immediately after sending, before storage confirms it.
@@ -542,6 +543,22 @@ pub enum Message {
     NewChat,
     /// Composer draft changed.
     DraftChanged(String),
+    /// Assistant asked the user a batch of questions via `ask_user_question`.
+    UserQuestionReceived(crate::user_questions::UserQuestionPrompt),
+    /// Toggle one option label on question `question` of the open question card.
+    ToggleUserQuestionOption {
+        question: usize,
+        label: String,
+    },
+    /// Update custom free-form answer text on question `question`.
+    SetUserQuestionCustom {
+        question: usize,
+        text: String,
+    },
+    /// Card failed local validation on Submit (message shown inline).
+    UserQuestionValidationFailed(String),
+    /// Question card resolved or closed by user action.
+    UserQuestionCleared,
     /// Cycles the composer effort selector.
     CycleEffort,
     /// Cycles the composer mode selector.
@@ -825,6 +842,25 @@ impl AppState {
                 self.last_reply_stats = None;
             }
             Message::DraftChanged(draft) => self.draft = draft,
+            Message::UserQuestionReceived(prompt) => {
+                self.pending_user_question = Some(crate::user_questions::new_card(prompt));
+            }
+            Message::ToggleUserQuestionOption { question, label } => {
+                if let Some(card) = &mut self.pending_user_question {
+                    crate::user_questions::toggle_option(card, question, &label);
+                }
+            }
+            Message::SetUserQuestionCustom { question, text } => {
+                if let Some(card) = &mut self.pending_user_question {
+                    crate::user_questions::set_custom(card, question, &text);
+                }
+            }
+            Message::UserQuestionValidationFailed(message) => {
+                if let Some(card) = &mut self.pending_user_question {
+                    card.error = Some(message);
+                }
+            }
+            Message::UserQuestionCleared => self.pending_user_question = None,
             Message::CycleEffort => self.effort = self.effort.next(),
             Message::CycleMode => self.mode = self.mode.next(),
             Message::ToggleComposerMenu(menu) => {
@@ -1287,6 +1323,7 @@ impl AppState {
                 }
                 self.streaming = None;
                 self.pending_user = None;
+                self.pending_user_question = None;
                 self.pending_attachments.clear();
             }
             Message::Error(message) => {

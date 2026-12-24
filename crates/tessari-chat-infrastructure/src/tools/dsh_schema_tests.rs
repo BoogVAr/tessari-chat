@@ -61,11 +61,12 @@ fn schema_properties_preserve_dsh_parameter_order_in_raw_json() {
 }
 
 #[test]
-fn tool_specs_offer_twenty_tools_after_b3() {
+fn tool_specs_offer_twenty_one_tools_after_b4() {
     let specs = tool_specs();
     let mut names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
     names.sort_unstable();
     let mut expected = vec![
+        "ask_user_question",
         "bash",
         "create_goal",
         "edit",
@@ -280,6 +281,7 @@ fn is_read_only_and_describe_call_match_dsh_surface() {
         "get_goal",
         "present",
         "read_image",
+        "ask_user_question",
     ];
     let write_names = [
         "write",

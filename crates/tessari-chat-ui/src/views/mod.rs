@@ -17,6 +17,7 @@ mod strata_family_view;
 #[cfg(test)]
 mod test_store;
 mod tool_blocks_view;
+mod user_question_card;
 mod widgets;
 
 pub use models::{Accelerators, LoadPreset, ModelListItem};
