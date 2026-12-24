@@ -649,5 +649,21 @@ async fn test_plain_length_cutoff_continues_once_and_stop_cancels_queued_ask_fir
         !harness_c.work_dir.join("never2.txt").exists(),
         "f2 not written after cancel"
     );
+    let persisted_c = load_messages(&harness_c.store, harness_c.chat_id).await;
+    let aborted_rows: Vec<&str> = persisted_c
+        .iter()
+        .filter(|m| {
+            m.role() == Role::System
+                && m.content().starts_with("[tool write_file")
+                && m.content()
+                    .contains("error: tool call aborted before dispatch")
+        })
+        .map(|m| m.content())
+        .collect();
+    assert!(
+        aborted_rows.iter().any(|c| c.contains("never1.txt"))
+            && aborted_rows.iter().any(|c| c.contains("never2.txt")),
+        "every unexecuted call gets its own aborted tool result (both w1 and w2): {persisted_c:?}"
+    );
     clean_root(&harness_c.root_dir);
 }
