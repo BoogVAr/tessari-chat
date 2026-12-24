@@ -1151,6 +1151,11 @@ impl RootView {
     /// Removes an engine; the registry reloads on completion.
     pub(crate) fn remove_engine(&mut self, id: String, cx: &mut Context<Self>) {
         self.dispatch(Message::EngineBusy(true), cx);
+        // Removing the preferred GGUF provider must not leave a dangling
+        // default: fall back to stock llama.cpp.
+        if self.state.app_settings.gguf_engine == id {
+            super::RootView::set_gguf_engine(self, "llama.cpp".to_string(), cx);
+        }
         let store = self.store.clone();
         cx.spawn(async move |this, cx| {
             let message = match store.remove_engine(id).await {

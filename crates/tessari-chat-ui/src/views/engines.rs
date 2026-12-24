@@ -544,15 +544,33 @@ fn engine_card(
     }
     if let Some(engine) = installed {
         let id = engine.id.clone();
-        actions = actions.child(
-            Button::new("engine-remove")
-                .outline()
-                .child(super::icon_lead("\u{23fb}", "Remove"))
-                .disabled(busy)
-                .on_click(cx.listener(move |this, _event, _window, cx| {
-                    super::RootView::remove_engine(this, id.clone(), cx);
-                })),
-        );
+        let is_default = this.state.app_settings.gguf_engine == LLAMACPP_ID;
+        actions = actions
+            .child(
+                Button::new("engine-gguf-default")
+                    .outline()
+                    .child(super::icon_lead(
+                        "\u{25c9}",
+                        if is_default {
+                            "Default GGUF engine"
+                        } else {
+                            "Make the default GGUF engine"
+                        },
+                    ))
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        super::RootView::set_gguf_engine(this, LLAMACPP_ID.to_string(), cx);
+                    })),
+            )
+            .child(
+                Button::new("engine-remove")
+                    .outline()
+                    .child(super::icon_lead("\u{23fb}", "Remove"))
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        super::RootView::remove_engine(this, id.clone(), cx);
+                    })),
+            );
     }
 
     h_flex()
