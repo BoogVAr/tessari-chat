@@ -93,6 +93,10 @@ pub struct AppSettings {
     /// Reasoning levels learned per model path (engine rejections), so a
     /// model switch doesn't flicker the effort menu back to "everything".
     pub effort_levels: std::collections::HashMap<String, Vec<String>>,
+    /// Path of the last selected model in the launch page: restored (with
+    /// its saved launch settings) after a restart so the context size and
+    /// accelerators don't reset to defaults.
+    pub last_model_path: String,
 }
 
 #[cfg(test)]

@@ -146,6 +146,36 @@ impl RootView {
         .detach();
     }
 
+    /// Saves the current launch choices under the selected model. Every
+    /// control change persists immediately — without this the settings only
+    /// survived a load, and a restart reset the context size and
+    /// accelerators to defaults.
+    pub(super) fn persist_launch_settings(this: &mut RootView, cx: &mut Context<Self>) {
+        let Some(path) = this.selected_model_path.clone() else {
+            return;
+        };
+        let settings = crate::app::ModelLoadSettings {
+            preset: this.preset,
+            context_k: effective_context_k(this, cx),
+            gpu_layers: this.gpu_layers,
+            threads: this.threads,
+            mlock: this.mlock,
+            draft_model_path: this.draft_model_path.clone(),
+            draft_max_tokens: this.draft_max_tokens,
+            kv_cache: this.kv_cache,
+            flash_attn: this.flash_attn,
+            ssd_spill: this.ssd_spill,
+            moe_cache_mib: this.moe_cache_mib,
+            experts_in_ram: this.experts_in_ram,
+            dflash2: this.dflash2,
+        };
+        let store = this.store.clone();
+        cx.spawn(async move |_this, _cx| {
+            let _ = store.save_model_settings(path, settings).await;
+        })
+        .detach();
+    }
+
     pub(super) fn load_model(&mut self, path: String, preset: LoadPreset, cx: &mut Context<Self>) {
         // Remember the launch choices under this model; picking it again
         // restores them (apply_model_settings below).
@@ -898,6 +928,13 @@ fn model_menu(
                 .on_click(cx.listener(move |this, _event, _window, cx| {
                     this.selected_model_path = Some(path.clone());
                     this.state.model_menu_open = false;
+                    // Remember the selection across restarts (the settings
+                    // restore below picks up its saved launch choices).
+                    if this.state.app_settings.last_model_path != path {
+                        let mut settings = this.state.app_settings.clone();
+                        settings.last_model_path = path.clone();
+                        this.dispatch(Message::AppSettingsChanged(settings), cx);
+                    }
                     super::RootView::apply_model_settings(this, path.clone(), cx);
                     cx.notify();
                 }))
@@ -1183,6 +1220,7 @@ fn context_menu(
                         .update(cx, |input, cx| input.set_value("", window, cx));
                     this.state.context_custom_mode = false;
                     this.state.context_menu_open = false;
+                    RootView::persist_launch_settings(this, cx);
                     cx.notify();
                 }))
         }));
@@ -1205,6 +1243,7 @@ fn context_menu(
             .on_click(cx.listener(|this, _event, _window, cx| {
                 this.state.context_custom_mode = true;
                 this.state.context_menu_open = false;
+                RootView::persist_launch_settings(this, cx);
                 cx.notify();
             })),
     );
@@ -1238,6 +1277,7 @@ fn preset_button(
         .child(label)
         .on_click(cx.listener(move |this, _event, _window, cx| {
             this.preset = preset;
+            RootView::persist_launch_settings(this, cx);
             cx.notify();
         }))
 }
@@ -1342,6 +1382,7 @@ fn accelerator_chip(
         .child(label)
         .on_click(cx.listener(move |this, _event, _window, cx| {
             apply(this);
+            RootView::persist_launch_settings(this, cx);
             cx.notify();
         }))
 }

@@ -471,6 +471,18 @@ impl RootView {
                 self.refresh_strata_status(cx);
             }
             Message::Nav(crate::app::NavSection::Monitor) => self.refresh_event_log(cx),
+            // Models arrived: restore the last selected model (and through
+            // it the saved launch settings) so a restart doesn't reset the
+            // context size and accelerators to defaults.
+            Message::ModelsLoaded(models) => {
+                if self.selected_model_path.is_none() {
+                    let last = self.state.app_settings.last_model_path.clone();
+                    if !last.is_empty() && models.iter().any(|model| model.path == last) {
+                        self.selected_model_path = Some(last.clone());
+                        self.apply_model_settings(last, cx);
+                    }
+                }
+            }
             // The settings row moved: apply it, then persist it.
             Message::AppSettingsChanged(settings) => {
                 self.state.app_settings = settings.clone();

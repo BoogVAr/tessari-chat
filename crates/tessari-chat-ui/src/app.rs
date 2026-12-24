@@ -471,6 +471,12 @@ pub struct StreamingReply {
     pub reasoning_tokens: u64,
     /// Stream started at (for tok/s).
     pub started_millis: i64,
+    /// First/last VISIBLE token timestamps: tok/s is metered over this
+    /// window (pure generation speed, comparable to the Strata app), not
+    /// over the whole reply — reasoning pauses and tool rounds would
+    /// otherwise drag a 40 tok/s engine down to a misleading ~5.
+    pub first_token_millis: Option<i64>,
+    pub last_token_millis: i64,
     /// Tools the model called during this reply.
     pub tools_used: Vec<String>,
     /// Live task checklist published via todo_write.
@@ -485,11 +491,17 @@ impl StreamingReply {
         self.tokens.saturating_sub(self.reasoning_tokens)
     }
 
-    /// Throughput of VISIBLE tokens — reasoning tokens are metered apart
-    /// and must not inflate the generation speed the user sees.
+    /// Throughput of VISIBLE tokens over the active generation window
+    /// (first → last visible token; 100 ms floor so a one-token reply
+    /// doesn't divide by zero). Reasoning time and tool rounds are outside
+    /// the window — this is the generation speed figure, not a wall-clock
+    /// average over the whole reply.
     pub fn tokens_per_second(&self, now_millis: i64) -> f64 {
-        let elapsed_ms = now_millis.saturating_sub(self.started_millis).max(1);
-        self.visible_tokens() as f64 / (elapsed_ms as f64 / 1000.0)
+        let window_ms = match self.first_token_millis {
+            Some(first) => self.last_token_millis.saturating_sub(first).max(100),
+            None => now_millis.saturating_sub(self.started_millis).max(1),
+        };
+        self.visible_tokens() as f64 / (window_ms as f64 / 1000.0)
     }
 }
 
@@ -999,6 +1011,8 @@ impl AppState {
                     prompt_tokens: 0,
                     reasoning_tokens: 0,
                     started_millis: now_millis(),
+                    first_token_millis: None,
+                    last_token_millis: 0,
                     tools_used: Vec::new(),
                     tasks: Vec::new(),
                 });
@@ -1006,6 +1020,11 @@ impl AppState {
             }
             Message::ReplyToken { delta } => {
                 if let Some(reply) = &mut self.streaming {
+                    let now = now_millis();
+                    if reply.first_token_millis.is_none() {
+                        reply.first_token_millis = Some(now);
+                    }
+                    reply.last_token_millis = now;
                     reply.text.push_str(&delta);
                     reply.tokens = reply.tokens.saturating_add(1);
                 }
@@ -1209,7 +1228,10 @@ mod tests {
         let reply = state.streaming.as_ref().unwrap();
         assert_eq!(reply.text, "hello");
         assert_eq!(reply.tokens, 2);
-        assert!(reply.tokens_per_second(reply.started_millis + 1000) <= 2.0);
+        // tok/s is metered over the first→last visible-token window (with a
+        // 100 ms floor), NOT the whole reply: two tokens inside one instant
+        // window give 2 / 0.1 s = 20 tok/s regardless of the 1 s wall clock.
+        assert_eq!(reply.tokens_per_second(reply.started_millis + 1000), 20.0);
         state.update(Message::ReplyFinished);
         assert!(state.streaming.is_none());
     }
