@@ -112,27 +112,111 @@ struct ApiToolFunction<'a> {
     parameters: serde_json::Value,
 }
 
-/// Folds every system message into ONE leading block (see the caller for
-/// why: templates raise_exception on mid-conversation system messages).
+/// One recorded tool call from the persisted assistant turn (`⚒ {json}`).
+/// Owned strings: the arguments carry escaped quotes, which serde must
+/// unescape into fresh allocations — borrowed deserialization refuses them.
+#[derive(serde::Deserialize)]
+struct RecordedCall {
+    name: String,
+    arguments: String,
+}
+
+/// Parses the persisted tool-result header: `[tool name target] output`.
+fn parse_tool_result(content: &str) -> Option<(&str, &str)> {
+    let rest = content.strip_prefix("[tool ")?;
+    let (_, output) = rest.split_once("] ")?;
+    Some((rest, output))
+}
+
+/// Builds the wire messages. Tool turns use the standard OpenAI agentic
+/// shape (the way Strata's serve layer talks to the engine): an assistant
+/// message carries `tool_calls`, and each result rides back as a role
+/// "tool" message bound by `tool_call_id` — NOT as a system blob that the
+/// old folding pushed to the top of the prompt, where the model could not
+/// connect the file content to its own read_file call (the loop the user
+/// kept hitting). Remaining system messages fold into ONE leading block
+/// (templates raise_exception on mid-conversation system messages).
 fn fold_system_messages(messages: &[tessari_chat_core::chats::ChatMessage]) -> Vec<ApiMessage<'_>> {
     let mut system_parts: Vec<&str> = Vec::new();
     let mut api_messages: Vec<ApiMessage<'_>> = Vec::new();
-    for message in messages {
+    let mut index = 0;
+    while index < messages.len() {
+        let message = &messages[index];
+        // Assistant tool-call turn in the machine format?
+        if message.role() == tessari_chat_core::chats::Role::Assistant {
+            if let Some(json) = message.content().strip_prefix("\u{2692} ") {
+                if let Ok(calls) = serde_json::from_str::<Vec<RecordedCall>>(json) {
+                    let ids = (0..calls.len())
+                        .map(|at| format!("call_{index}_{at}"))
+                        .collect::<Vec<_>>();
+                    api_messages.push(ApiMessage {
+                        role: "assistant",
+                        content: None,
+                        tool_call_id: None,
+                        tool_calls: Some(
+                            calls
+                                .iter()
+                                .zip(ids.iter())
+                                .map(|(call, id)| ApiSentCall {
+                                    id: id.clone(),
+                                    kind: "function",
+                                    function: ApiSentFunction {
+                                        name: call.name.clone(),
+                                        arguments: call.arguments.clone(),
+                                    },
+                                })
+                                .collect(),
+                        ),
+                    });
+                    index += 1;
+                    // Bind the following tool results to their calls, in order.
+                    for id in &ids {
+                        let Some(next) = messages.get(index) else {
+                            break;
+                        };
+                        if next.role() != tessari_chat_core::chats::Role::System {
+                            break;
+                        }
+                        let Some((_, output)) = parse_tool_result(next.content()) else {
+                            break;
+                        };
+                        api_messages.push(ApiMessage {
+                            role: "tool",
+                            content: Some(std::borrow::Cow::Borrowed(output)),
+                            tool_call_id: Some(id.clone()),
+                            tool_calls: None,
+                        });
+                        index += 1;
+                    }
+                    continue;
+                }
+            }
+        }
         if message.role() == tessari_chat_core::chats::Role::System {
+            // Tool results bound to a machine turn were consumed above (the
+            // assistant branch advanced the index past them); anything left
+            // here — plain notes, or old-history results in the display
+            // format without a machine turn — folds into the leading block.
             system_parts.push(message.content());
+            index += 1;
             continue;
         }
         api_messages.push(ApiMessage {
             role: message.role().as_str(),
-            content: std::borrow::Cow::Borrowed(message.content()),
+            content: Some(std::borrow::Cow::Borrowed(message.content())),
+            tool_call_id: None,
+            tool_calls: None,
         });
+        index += 1;
     }
     if !system_parts.is_empty() {
         api_messages.insert(
             0,
             ApiMessage {
                 role: "system",
-                content: std::borrow::Cow::Owned(system_parts.join("\n\n")),
+                content: Some(std::borrow::Cow::Owned(system_parts.join("\n\n"))),
+                tool_call_id: None,
+                tool_calls: None,
             },
         );
     }
@@ -140,9 +224,28 @@ fn fold_system_messages(messages: &[tessari_chat_core::chats::ChatMessage]) -> V
 }
 
 #[derive(Serialize)]
+struct ApiSentFunction {
+    name: String,
+    arguments: String,
+}
+
+#[derive(Serialize)]
+struct ApiSentCall {
+    id: String,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    function: ApiSentFunction,
+}
+
+#[derive(Serialize)]
 struct ApiMessage<'a> {
     role: &'a str,
-    content: std::borrow::Cow<'a, str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content: Option<std::borrow::Cow<'a, str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_calls: Option<Vec<ApiSentCall>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -535,6 +638,53 @@ fn push_event(
 
 #[cfg(test)]
 mod tests {
+    use tessari_chat_core::chats::{ChatMessage, Role};
+    use tessari_chat_types::ChatId;
+
+    fn make(role: Role, content: &str) -> ChatMessage {
+        ChatMessage::new(
+            tessari_chat_types::MessageId::new(),
+            ChatId::new(),
+            role,
+            content.to_string(),
+            std::time::SystemTime::now(),
+        )
+        .expect("message")
+    }
+
+    #[test]
+    fn tool_turns_use_protocol_tool_messages() {
+        // The persisted machine turn (⚒ + JSON) becomes an assistant message
+        // carrying tool_calls; each following tool result becomes a
+        // role:"tool" message bound by tool_call_id — the result stays
+        // attached to its call instead of folding into a leading system blob.
+        let messages = vec![
+            make(Role::User, "read the file"),
+            make(
+                Role::Assistant,
+                "\u{2692} [{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}]",
+            ),
+            make(Role::System, "[tool read_file a.txt] file body here"),
+            make(Role::Assistant, "done"),
+        ];
+        let folded = fold_system_messages(&messages);
+        assert_eq!(folded.len(), 4);
+        assert_eq!(folded[0].role, "user");
+        let calls = folded[1].tool_calls.as_ref().expect("tool_calls");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].function.name, "read_file");
+        assert_eq!(calls[0].id, "call_1_0");
+        assert!(folded[1].content.is_none());
+        assert_eq!(folded[2].role, "tool");
+        assert_eq!(folded[2].tool_call_id.as_deref(), Some("call_1_0"));
+        assert!(folded[2]
+            .content
+            .as_ref()
+            .expect("tool content")
+            .contains("file body here"));
+        assert_eq!(folded[3].role, "assistant");
+    }
+
     use super::*;
 
     #[test]
@@ -564,6 +714,8 @@ mod tests {
         assert_eq!(folded[0].role, "system");
         assert!(folded[0]
             .content
+            .as_ref()
+            .expect("system content")
             .contains("[tool list_files] ok\n\nskills note"));
         assert_eq!(folded[1].role, "user");
         assert_eq!(folded[2].role, "assistant");
@@ -660,7 +812,9 @@ mod tests {
     fn reasoning_effort_serializes_only_when_set() {
         let message = ApiMessage {
             role: "user",
-            content: std::borrow::Cow::Borrowed("hi"),
+            content: Some(std::borrow::Cow::Borrowed("hi")),
+            tool_calls: None,
+            tool_call_id: None,
         };
         let none = ApiRequest {
             model: "m",

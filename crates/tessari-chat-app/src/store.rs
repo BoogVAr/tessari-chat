@@ -2114,7 +2114,16 @@ impl ChatStore for StorageStore {
                 .unwrap_or_default();
             let mut final_text = String::new();
             let mut last_prompt_tokens: u64 = 0;
-            for round in 0..6 {
+            // Loop guard the way other agents do it: no hard low round cap,
+            // but the SAME call with the SAME arguments repeating means the
+            // model is not getting what it needs (empty folder, wrong path,
+            // guessed skill name) — stop there with an explanation instead
+            // of spinning until a counter runs out.
+            let mut call_counts: std::collections::HashMap<(String, String), u32> =
+                std::collections::HashMap::new();
+            let mut repeated_call: Option<String> = None;
+            const MAX_ROUNDS: u32 = 16;
+            for round in 0..MAX_ROUNDS {
                 let mut history = match chats.get_chat(chat_id).await {
                     Ok(chat) => chat.messages().to_vec(),
                     Err(error) => {
@@ -2289,24 +2298,59 @@ impl ChatStore for StorageStore {
                 // Execute the calls inside the working dir and feed results
                 // back. Read-only tools run directly; write tools wait on the
                 // approvals dock (unless the user chose Always).
-                // The assistant's tool-call turn is persisted FIRST: without
-                // it the history jumped from the user straight to a system
-                // tool result, and the model could not tell the file content
-                // belonged to its own read_file call — it read as if the
-                // read had never happened.
-                let calls_line = tool_calls
-                    .iter()
-                    .map(|(name, arguments)| {
-                        let target =
-                            tessari_chat_infrastructure::tools::describe_call(name, arguments);
-                        if target.is_empty() {
-                            format!("\u{2692} {name}")
-                        } else {
-                            format!("\u{2692} {name} {target}")
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("; ");
+                // The assistant's tool-call turn is persisted FIRST, in a
+                // machine format (⚒ + JSON array of {name, arguments}): the
+                // request builder rebuilds proper OpenAI tool_calls from it
+                // and attaches each result as a role:"tool" message — the
+                // protocol shape Strata's serve layer uses. Without it the
+                // history jumped from the user straight to a system blob,
+                // and the model could not tell the file content belonged to
+                // its own read_file call — it read as if the read had never
+                // happened. The chat UI folds this line into the tool group.
+                #[derive(serde::Serialize)]
+                struct CallRecord<'a> {
+                    name: &'a str,
+                    arguments: &'a str,
+                }
+                let calls_json = serde_json::to_string(
+                    &tool_calls
+                        .iter()
+                        .map(|(name, arguments)| CallRecord {
+                            name,
+                            arguments,
+                        })
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap_or_default();
+                let calls_line = format!("\u{2692} {calls_json}");
+                // Same call + same arguments three times means the model is
+                // stuck on something it cannot resolve by probing (empty
+                // folder, wrong path, guessed skill name) — the other agents'
+                // loop guard. Stop with a named explanation instead of
+                // spinning to the round cap.
+                for (name, arguments) in &tool_calls {
+                    let count = call_counts
+                        .entry((name.clone(), arguments.clone()))
+                        .or_insert(0);
+                    *count = count.saturating_add(1);
+                    if *count >= 3 {
+                        repeated_call = Some(format!("{name} {arguments}"));
+                    }
+                }
+                if let Some(repeated) = repeated_call.clone() {
+                    let note = format!(
+                        "Stopped: the model called `{repeated}` three times with the same arguments — it is not getting what it needs. Check the working folder (folder bar above the composer) or the skill/file name, then send the message again."
+                    );
+                    record_event(&event_log, &log_file, "stream", &note);
+                    if let Err(error) = chats
+                        .append_message(chat_id, Role::System, note, Vec::new())
+                        .await
+                    {
+                        send(Err(error.to_string()));
+                        return;
+                    }
+                    break;
+                }
                 if !calls_line.is_empty() {
                     match chats
                         .append_message(chat_id, Role::Assistant, calls_line, Vec::new())
@@ -2556,7 +2600,7 @@ impl ChatStore for StorageStore {
             // reply (the model kept calling tools, e.g. the same two calls
             // in a loop; user log 2026-12-24).
             if final_text.trim().is_empty() {
-                let note = "Stopped after 6 tool rounds — the model kept calling tools without producing an answer. The working folder may be empty or wrong: set it in the folder bar above the composer, then send the message again.";
+                let note = format!("Stopped after {MAX_ROUNDS} tool rounds — the model kept calling tools without producing an answer. The working folder may be empty or wrong: set it in the folder bar above the composer, then send the message again.");
                 match chats
                     .append_message(chat_id, Role::Assistant, note.to_string(), Vec::new())
                     .await
