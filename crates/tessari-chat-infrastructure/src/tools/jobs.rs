@@ -1,15 +1,13 @@
 //! In-memory background job registry modeled on `dsh-jobs-local` (`job_output`/`list`/`kill`).
 
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::job_render::{render_model_delta, MAX_OUTPUT_BYTES};
+use super::job_ring::Ring;
 
 pub const MAX_CONCURRENT_JOBS: usize = 10;
-pub const RETAIN_BYTES: u64 = 256 * 1024;
-pub const SETTLED_RETAIN_BYTES: u64 = 16 * 1024;
 pub const DEFAULT_WAIT_MS: f64 = 30_000.0;
 pub const MAX_WAIT_MS: f64 = 600_000.0;
 const MAX_SPILL_BYTES: usize = 64 * 1024 * 1024;
@@ -39,82 +37,6 @@ impl JobStatus {
     }
 }
 
-#[derive(Debug)]
-struct RingChunk {
-    is_stderr: bool,
-    bytes: Vec<u8>,
-}
-
-#[derive(Debug, Default)]
-struct Ring {
-    chunks: VecDeque<RingChunk>,
-    total: u64,
-    retained: u64,
-}
-
-impl Ring {
-    fn earliest(&self) -> u64 {
-        self.total.saturating_sub(self.retained)
-    }
-
-    fn push(&mut self, is_stderr: bool, bytes: &[u8]) {
-        if bytes.is_empty() {
-            return;
-        }
-        let len = u64::try_from(bytes.len()).unwrap_or(0);
-        self.total = self.total.saturating_add(len);
-        self.retained = self.retained.saturating_add(len);
-        self.chunks.push_back(RingChunk {
-            is_stderr,
-            bytes: bytes.to_vec(),
-        });
-        self.trim(RETAIN_BYTES);
-    }
-
-    fn trim(&mut self, target: u64) {
-        while self.retained > target {
-            let Some(front) = self.chunks.front_mut() else {
-                break;
-            };
-            let flen = u64::try_from(front.bytes.len()).unwrap_or(0);
-            let drop_bytes = (self.retained - target).min(flen);
-            let n = usize::try_from(drop_bytes).unwrap_or(0);
-            if n >= front.bytes.len() {
-                self.chunks.pop_front();
-            } else {
-                front.bytes.drain(..n);
-            }
-            self.retained = self.retained.saturating_sub(drop_bytes);
-        }
-    }
-
-    fn read_from(&self, cursor: u64) -> (String, String, u64, bool) {
-        let lossy = cursor < self.earliest();
-        let mut pos = self.earliest();
-        let mut out = String::new();
-        let mut err = String::new();
-        for chunk in &self.chunks {
-            let clen = u64::try_from(chunk.bytes.len()).unwrap_or(0);
-            let cend = pos.saturating_add(clen);
-            let s = cursor.max(pos);
-            if cend > s {
-                let i0 = usize::try_from(s - pos).unwrap_or(0).min(chunk.bytes.len());
-                let i1 = usize::try_from(cend - pos)
-                    .unwrap_or(chunk.bytes.len())
-                    .min(chunk.bytes.len());
-                let text = String::from_utf8_lossy(&chunk.bytes[i0..i1]);
-                if chunk.is_stderr {
-                    err.push_str(&text);
-                } else {
-                    out.push_str(&text);
-                }
-            }
-            pos = cend;
-        }
-        (out, err, self.total, lossy)
-    }
-}
-
 pub struct JobRecord {
     pub id: String,
     pub kind: String,
@@ -129,6 +51,7 @@ pub struct JobRecord {
     pub spill_paths: Vec<String>,
     pub final_result_text: Option<String>,
     pub cancel_flag: Arc<AtomicBool>,
+    pub pgid: Option<u32>,
     ring: Ring,
     model_cursor: u64,
 }
@@ -149,6 +72,7 @@ impl JobRecord {
             spill_paths: Vec::new(),
             final_result_text: None,
             cancel_flag: Arc::new(AtomicBool::new(false)),
+            pgid: None,
             ring: Ring::default(),
             model_cursor: 0,
         }
@@ -283,6 +207,18 @@ impl JobRegistry {
         }
     }
 
+    pub fn set_pgid(&self, id: &str, pgid: u32) {
+        let mut jobs = self.lock();
+        if let Some(job) = jobs.iter_mut().find(|j| j.id == id) {
+            job.pgid = Some(pgid);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn pgid_of(&self, id: &str) -> Option<u32> {
+        self.lock().iter().find(|j| j.id == id).and_then(|j| j.pgid)
+    }
+
     pub fn cancel_flag(&self, id: &str) -> Option<Arc<AtomicBool>> {
         self.lock()
             .iter()
@@ -333,7 +269,8 @@ impl JobRegistry {
                 job.detail = detail;
                 job.final_result_text = Some(final_text);
                 let unread = job.ring.total.saturating_sub(job.model_cursor);
-                job.ring.trim(SETTLED_RETAIN_BYTES.max(unread));
+                job.ring
+                    .trim(super::job_ring::SETTLED_RETAIN_BYTES.max(unread));
             }
         }
         self.cv.notify_all();
@@ -433,7 +370,7 @@ impl JobRegistry {
             let (out, err, new_cursor, lossy) = job.ring.read_from(job.model_cursor);
             job.model_cursor = new_cursor;
             if job.status.is_terminal() {
-                job.ring.trim(SETTLED_RETAIN_BYTES);
+                job.ring.trim(super::job_ring::SETTLED_RETAIN_BYTES);
             }
             if lossy {
                 job.refresh_spills();
@@ -465,21 +402,32 @@ impl JobRegistry {
         caller: Option<&str>,
         reason: Option<String>,
     ) -> Result<(bool, String, Option<String>), String> {
-        let mut jobs = self.lock();
-        let job = jobs
-            .iter_mut()
-            .find(|j| j.id == id)
-            .ok_or_else(|| format!("unknown job {id}"))?;
-        Self::access_check(job, caller)?;
-        if job.status.is_terminal() {
-            return Ok((true, job.status.as_str().to_string(), job.detail.clone()));
+        let (result, pgid) = {
+            let mut jobs = self.lock();
+            let job = jobs
+                .iter_mut()
+                .find(|j| j.id == id)
+                .ok_or_else(|| format!("unknown job {id}"))?;
+            Self::access_check(job, caller)?;
+            if job.status.is_terminal() {
+                return Ok((true, job.status.as_str().to_string(), job.detail.clone()));
+            }
+            job.status = JobStatus::Stopping;
+            if reason.is_some() {
+                job.kill_reason = reason;
+            }
+            job.cancel_flag.store(true, Ordering::SeqCst);
+            (
+                (false, job.status.as_str().to_string(), job.detail.clone()),
+                job.pgid,
+            )
+        };
+        // Deliver TERM to the process group synchronously before returning; the
+        // supervisor thread still escalates to KILL after the grace window and reaps.
+        if let Some(pgid) = pgid {
+            super::bash_op::signal_group(pgid, "TERM");
         }
-        job.status = JobStatus::Stopping;
-        if reason.is_some() {
-            job.kill_reason = reason;
-        }
-        job.cancel_flag.store(true, Ordering::SeqCst);
-        Ok((false, job.status.as_str().to_string(), job.detail.clone()))
+        Ok(result)
     }
 
     pub fn validate_job_id(id: &str) -> Result<(), String> {

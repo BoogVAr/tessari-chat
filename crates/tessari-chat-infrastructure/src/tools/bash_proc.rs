@@ -143,6 +143,7 @@ pub(crate) fn spawn_job(
         }
     };
     let pid = shell.child.id();
+    registry.set_pgid(&id, pid);
     let reg = Arc::clone(registry);
     let job_id = id.clone();
     // bgv-allow(raw-thread-spawn): one owned supervisor per background job (blocks on pipe channel recv_timeout + try_wait, handles cancel SIGTERM/SIGKILL grace and settles via Condvar; cannot use rayon which forbids blocking I/O and cannot use tokio task from sync execute_tool).

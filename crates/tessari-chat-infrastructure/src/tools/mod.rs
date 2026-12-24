@@ -6,8 +6,12 @@ mod bash_op;
 mod bash_proc;
 mod contracts;
 mod fs_ops;
+mod goal_ops;
+mod goal_tools;
+mod goal_types;
 mod job_ops;
 mod job_render;
+mod job_ring;
 mod jobs;
 mod rg_runner;
 mod sandbox;
@@ -16,6 +20,13 @@ mod search_ops;
 mod skill_ops;
 mod xml_call;
 
+mod args_validate;
+#[cfg(test)]
+mod b2_goal_tests;
+#[cfg(test)]
+mod b2_tests;
+#[cfg(test)]
+mod b2_wiring_tests;
 #[cfg(test)]
 mod dsh_action_tests;
 #[cfg(test)]
@@ -23,7 +34,11 @@ mod dsh_fs_tests;
 #[cfg(test)]
 mod dsh_schema_tests;
 #[cfg(test)]
+mod job_kill_sync_tests;
+#[cfg(test)]
 mod jobs_b1_tests;
+mod present_wd_ops;
+mod read_image_op;
 #[cfg(test)]
 mod skill_search_tests;
 #[cfg(test)]
@@ -38,8 +53,36 @@ pub use skill_ops::{discover_skill_entries, execute_skill_tool_searching, SkillE
 pub use xml_call::extract_tool_calls;
 
 pub use contracts::DSH_TOOL_SECTIONS;
+pub use goal_ops::{shared_goal_store, start_next_goal_round, GoalAuthority, GoalStore};
+pub use read_image_op::{lookup_image_data_url, ImageRouteInfo};
 
-/// Every dsh-compatible tool offered to the model (11 dsh tools + `read_skill_ref`).
+/// Session-scoped context for executing a chat tool with goal/image/cwd state.
+pub struct ToolSessionContext<'a> {
+    pub owner: Option<&'a str>,
+    pub image_route: Option<ImageRouteInfo>,
+    pub goal_authority: GoalAuthority,
+    pub goal_store: &'a GoalStore,
+}
+
+/// Result of a session-scoped tool call plus optional side-channel effects.
+#[derive(Debug)]
+pub struct ToolSessionOutcome {
+    pub result: Result<String, String>,
+    pub new_working_dir: Option<String>,
+    pub deferred_notice: Option<String>,
+}
+
+impl ToolSessionOutcome {
+    fn plain(result: Result<String, String>) -> Self {
+        Self {
+            result,
+            new_working_dir: None,
+            deferred_notice: None,
+        }
+    }
+}
+
+/// Every dsh-compatible tool offered to the model (17 dsh tools + `read_skill_ref`).
 pub fn tool_specs() -> Vec<ToolSpec> {
     contracts::core_tool_specs()
 }
@@ -72,29 +115,93 @@ pub fn execute_tool_with_owner(
     extra_roots: &[PathBuf],
     owner: Option<&str>,
 ) -> Result<String, String> {
+    execute_tool_session(
+        name,
+        arguments_json,
+        working_dir,
+        extra_roots,
+        &ToolSessionContext {
+            owner,
+            image_route: None,
+            goal_authority: GoalAuthority::DirectHuman,
+            goal_store: shared_goal_store(),
+        },
+    )
+    .result
+}
+
+/// Executes a tool call carrying session goal authority, image route and cwd change output.
+pub fn execute_tool_session(
+    name: &str,
+    arguments_json: &str,
+    working_dir: Option<&str>,
+    extra_roots: &[PathBuf],
+    ctx: &ToolSessionContext<'_>,
+) -> ToolSessionOutcome {
     let raw_args = if arguments_json.trim().is_empty() {
         "{}"
     } else {
         arguments_json
     };
-    let args: Value =
-        serde_json::from_str(raw_args).map_err(|error| format!("bad arguments: {error}"))?;
-    let roots = resolve_roots(working_dir, extra_roots)?;
+    let args: Value = match serde_json::from_str(raw_args) {
+        Ok(v) => v,
+        Err(error) => return ToolSessionOutcome::plain(Err(format!("bad arguments: {error}"))),
+    };
+    let roots = match resolve_roots(working_dir, extra_roots) {
+        Ok(r) => r,
+        Err(e) => return ToolSessionOutcome::plain(Err(e)),
+    };
     match name {
-        "read" => {
-            let p = resolve_inside(&roots, file_path_arg(&args)?)?;
-            fs_ops::read(&p, &args)
+        "get_goal" | "create_goal" | "update_goal" => {
+            let key = ctx.owner.or(working_dir).unwrap_or("");
+            match goal_ops::execute_goal_tool(
+                name,
+                &args,
+                key,
+                ctx.goal_authority.clone(),
+                ctx.goal_store,
+            ) {
+                Ok(out) => ToolSessionOutcome {
+                    result: Ok(out.text),
+                    new_working_dir: None,
+                    deferred_notice: out.deferred_notice,
+                },
+                Err(e) => ToolSessionOutcome::plain(Err(e)),
+            }
         }
-        "write" => {
-            let p = resolve_write_inside(&roots, file_path_arg(&args)?)?;
+        "working_directory" => {
+            match present_wd_ops::execute_working_directory_tool(&args, &roots) {
+                Ok(dir) => {
+                    let has_cd = args.get("cd").is_some_and(|v| !v.is_null());
+                    ToolSessionOutcome {
+                        result: Ok(dir.clone()),
+                        new_working_dir: if has_cd { Some(dir) } else { None },
+                        deferred_notice: None,
+                    }
+                }
+                Err(e) => ToolSessionOutcome::plain(Err(e)),
+            }
+        }
+        "present" => ToolSessionOutcome::plain(present_wd_ops::execute_present_tool(&args, &roots)),
+        "read_image" => ToolSessionOutcome::plain(read_image_op::execute_read_image_tool(
+            &args,
+            &roots,
+            ctx.image_route.as_ref(),
+        )),
+        "read" => ToolSessionOutcome::plain(
+            file_path_arg(&args)
+                .and_then(|raw| resolve_inside(&roots, raw))
+                .and_then(|p| fs_ops::read(&p, &args)),
+        ),
+        "write" => ToolSessionOutcome::plain(file_path_arg(&args).and_then(|raw| {
+            let p = resolve_write_inside(&roots, raw)?;
             let content = args
                 .get("content")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "content must be a string".to_string())?;
             fs_ops::write(&p, content)
-        }
-        "edit" => {
-            // Validate argument constraints before touching disk paths.
+        })),
+        "edit" => ToolSessionOutcome::plain((|| -> Result<String, String> {
             let raw_path = file_path_arg(&args)?;
             let old_string = args
                 .get("old_string")
@@ -116,20 +223,23 @@ pub fn execute_tool_with_owner(
                 .unwrap_or(false);
             let p = resolve_write_inside(&roots, raw_path)?;
             fs_ops::edit(&p, old_string, new_string, replace_all)
-        }
-        "glob" => search_ops::glob(&args, &roots),
-        "grep" => search_ops::grep(&args, &roots),
-        "bash" | "shell" => {
-            job_ops::execute_bash_tool(&args, &roots, owner, &job_ops::default_job_registry())
-        }
-        "job_output" | "job_list" | "job_kill" => {
-            job_ops::execute_job_tool(name, &args, owner, &job_ops::default_job_registry())
-        }
-        "todo_write" => skill_ops::execute_todo_write(arguments_json),
-        "skill" | "read_skill_ref" => Err(format!(
-            "{name} requires skill registry context (execute_skill_tool)"
+        })()),
+        "glob" => ToolSessionOutcome::plain(search_ops::glob(&args, &roots)),
+        "grep" => ToolSessionOutcome::plain(search_ops::grep(&args, &roots)),
+        "bash" | "shell" => ToolSessionOutcome::plain(job_ops::execute_bash_tool(
+            &args,
+            &roots,
+            ctx.owner,
+            &job_ops::default_job_registry(),
         )),
-        other => Err(format!("unknown tool: {other}")),
+        "job_output" | "job_list" | "job_kill" => ToolSessionOutcome::plain(
+            job_ops::execute_job_tool(name, &args, ctx.owner, &job_ops::default_job_registry()),
+        ),
+        "todo_write" => ToolSessionOutcome::plain(skill_ops::execute_todo_write(arguments_json)),
+        "skill" | "read_skill_ref" => ToolSessionOutcome::plain(Err(format!(
+            "{name} requires skill registry context (execute_skill_tool)"
+        ))),
+        other => ToolSessionOutcome::plain(Err(format!("unknown tool: {other}"))),
     }
 }
 
@@ -158,6 +268,9 @@ pub fn is_read_only(name: &str) -> bool {
             | "read_skill_ref"
             | "job_output"
             | "job_list"
+            | "get_goal"
+            | "present"
+            | "read_image"
     )
 }
 
@@ -197,10 +310,11 @@ pub fn describe_call(name: &str, arguments_json: &str) -> String {
     };
     let get_str = |key: &str| args.get(key).and_then(Value::as_str);
     let target = match name {
-        "bash" => get_str("description").or_else(|| get_str("command")),
-        "shell" => get_str("description").or_else(|| get_str("command")),
-        "read" | "write" | "edit" => get_str("file_path"),
+        "bash" | "shell" => get_str("description").or_else(|| get_str("command")),
+        "read" | "write" | "edit" | "read_image" => get_str("file_path"),
         "glob" | "grep" => get_str("pattern").or_else(|| get_str("path")),
+        "working_directory" => get_str("cd"),
+        "create_goal" => get_str("objective"),
         "skill" => get_str("name"),
         "read_skill_ref" => get_str("skill"),
         "job_output" | "job_kill" => get_str("job_id"),

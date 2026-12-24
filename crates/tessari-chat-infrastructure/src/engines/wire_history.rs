@@ -24,22 +24,71 @@ pub struct WireToolCall {
     pub function: WireToolFunction,
 }
 
-/// OpenAI chat message on the wire.
+/// Image URL block inside a multimodal tool result (OpenAI `image_url` shape).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WireImageUrl {
+    pub url: String,
+}
+
+/// One content block in a multimodal message (`type: "text"` or `type: "image_url"`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type")]
+pub enum WireContentPart {
+    #[serde(rename = "text")]
+    Text { text: String },
+    #[serde(rename = "image_url")]
+    ImageUrl { image_url: WireImageUrl },
+}
+
+/// OpenAI chat message on the wire.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WireMessage {
     /// OpenAI role (`system`, `user`, `assistant`, `tool`).
     pub role: String,
     /// Text content; `null` beside `tool_calls` as OpenAI sends it.
     pub content: Option<String>,
+    /// Multimodal content parts serialized as the `content` array when non-empty.
+    pub content_parts: Option<Vec<WireContentPart>>,
     /// Assistant tool calls, when present.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<WireToolCall>>,
     /// Bound tool call id on `role:"tool"` messages.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
     /// Prior assistant reasoning (`<think>` continuity on Qwen4/Strata templates).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_content: Option<String>,
+}
+
+impl Serialize for WireMessage {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(untagged)]
+        enum Body<'a> {
+            Text(&'a str),
+            Parts(&'a [WireContentPart]),
+        }
+        #[derive(Serialize)]
+        struct BodyView<'a> {
+            role: &'a str,
+            content: Option<Body<'a>>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            tool_calls: Option<&'a [WireToolCall]>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            tool_call_id: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            reasoning_content: Option<&'a str>,
+        }
+        let content = match &self.content_parts {
+            Some(parts) if !parts.is_empty() => Some(Body::Parts(parts.as_slice())),
+            _ => self.content.as_deref().map(Body::Text),
+        };
+        BodyView {
+            role: &self.role,
+            content,
+            tool_calls: self.tool_calls.as_deref(),
+            tool_call_id: self.tool_call_id.as_deref(),
+            reasoning_content: self.reasoning_content.as_deref(),
+        }
+        .serialize(serializer)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -180,13 +229,25 @@ pub fn decode_tool_turn_record(record: &str) -> Option<DecodedToolTurn> {
 }
 
 fn tool_message(content: &str, id: &str) -> WireMessage {
+    let text = if content.is_empty() {
+        "(no tool output)".to_string()
+    } else {
+        content.to_string()
+    };
+    // Image bytes ride on the wire beside the text envelope (`role:"tool"` array content);
+    // only the envelope text is stored in chat history, looked up in the bounded image cache.
+    let content_parts = crate::tools::lookup_image_data_url(&text).map(|url| {
+        vec![
+            WireContentPart::Text { text: text.clone() },
+            WireContentPart::ImageUrl {
+                image_url: WireImageUrl { url },
+            },
+        ]
+    });
     WireMessage {
         role: "tool".to_string(),
-        content: Some(if content.is_empty() {
-            "(no tool output)".to_string()
-        } else {
-            content.to_string()
-        }),
+        content: Some(text),
+        content_parts,
         tool_calls: None,
         tool_call_id: Some(id.to_string()),
         reasoning_content: None,
@@ -209,6 +270,7 @@ pub(super) fn build_wire_messages(messages: &[ChatMessage]) -> Vec<WireMessage> 
             .collect::<Vec<_>>()
             .join("\n\n");
         out.push(WireMessage {
+            content_parts: None,
             role: "system".to_string(),
             content: Some(merged),
             tool_calls: None,
@@ -236,6 +298,7 @@ pub(super) fn build_wire_messages(messages: &[ChatMessage]) -> Vec<WireMessage> 
             };
             if !message.content().trim().is_empty() {
                 out.push(WireMessage {
+                    content_parts: None,
                     role: role.to_string(),
                     content: Some(message.content().to_string()),
                     tool_calls: None,
@@ -254,6 +317,7 @@ pub(super) fn build_wire_messages(messages: &[ChatMessage]) -> Vec<WireMessage> 
         if calls.is_empty() {
             if !preamble.trim().is_empty() {
                 out.push(WireMessage {
+                    content_parts: None,
                     role: "assistant".to_string(),
                     content: Some(preamble),
                     tool_calls: None,
@@ -295,6 +359,7 @@ pub(super) fn build_wire_messages(messages: &[ChatMessage]) -> Vec<WireMessage> 
             })
             .collect();
         out.push(WireMessage {
+            content_parts: None,
             role: "assistant".to_string(),
             content: if preamble.trim().is_empty() {
                 None

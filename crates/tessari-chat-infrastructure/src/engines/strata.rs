@@ -375,6 +375,10 @@ impl tessari_chat_core::engines::Engine for StrataEngine {
     fn context_window(&self) -> Option<u64> {
         Some(self.context_tokens)
     }
+
+    fn supports_images(&self) -> bool {
+        super::strata_vision::install_config_supports_images(self.install_config.as_deref())
+    }
 }
 
 #[cfg(test)]

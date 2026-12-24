@@ -870,6 +870,7 @@ mod tests {
     #[test]
     fn reasoning_effort_serializes_only_when_set() {
         let message = crate::engines::wire_history::WireMessage {
+            content_parts: None,
             role: "user".to_string(),
             content: Some("hi".to_string()),
             tool_calls: None,

@@ -209,11 +209,22 @@ fn bash_runs_in_workdir_with_markers_timeout_and_shell_alias() {
         "promoteOnTimeout moves command to background job instead of killing: {timed}"
     );
     if let Some(pos) = timed.find("bash-") {
-        let id: String = timed[pos..]
-            .chars()
-            .take_while(|c| c.is_ascii_hexdigit() || *c == '-')
-            .collect();
-        let _ = execute_tool("job_kill", &format!("{{\"job_id\":\"{id}\"}}"), Some(wd));
+        let hex: String = timed[pos + 5..].chars().take(16).collect();
+        assert_eq!(hex.len(), 16, "16 hex job id suffix: {timed}");
+        let id = format!("bash-{hex}");
+        let killed = execute_tool("job_kill", &format!("{{\"job_id\":\"{id}\"}}"), Some(wd))
+            .expect("cleanup job_kill must find the promoted job");
+        assert_eq!(killed, format!("requested cancellation of job {id}"));
+        let waited = execute_tool(
+            "job_output",
+            &format!("{{\"job_id\":\"{id}\",\"wait\":true,\"timeout_ms\":5000}}"),
+            Some(wd),
+        )
+        .expect("cleanup job_output wait");
+        assert!(
+            waited.contains("[status: killed"),
+            "promoted timeout job must be dead at test exit: {waited}"
+        );
     }
     let _ = std::fs::remove_dir_all(&r);
 }

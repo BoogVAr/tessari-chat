@@ -61,22 +61,28 @@ fn schema_properties_preserve_dsh_parameter_order_in_raw_json() {
 }
 
 #[test]
-fn tool_specs_offer_twelve_tools_with_job_controls() {
+fn tool_specs_offer_eighteen_tools_after_b2() {
     let specs = tool_specs();
     let mut names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
     names.sort_unstable();
     let mut expected = vec![
         "bash",
+        "create_goal",
         "edit",
+        "get_goal",
         "glob",
         "grep",
         "job_kill",
         "job_list",
         "job_output",
+        "present",
         "read",
+        "read_image",
         "read_skill_ref",
         "skill",
         "todo_write",
+        "update_goal",
+        "working_directory",
         "write",
     ];
     expected.sort_unstable();
@@ -94,7 +100,7 @@ fn tool_specs_offer_twelve_tools_with_job_controls() {
             "properties for {}",
             s.name
         );
-        if s.name == "job_list" {
+        if s.name == "job_list" || s.name == "get_goal" {
             assert!(
                 schema.get("required").is_none(),
                 "dsh job_list schema omits required key: {schema}"
@@ -103,6 +109,11 @@ fn tool_specs_offer_twelve_tools_with_job_controls() {
                 schema["properties"],
                 serde_json::json!({}),
                 "job_list empty props"
+            );
+        } else if s.name == "working_directory" {
+            assert!(
+                schema.get("required").is_none(),
+                "working_directory cd is optional without required: {schema}"
             );
         } else {
             assert!(
@@ -264,8 +275,19 @@ fn is_read_only_and_describe_call_match_dsh_surface() {
         "read_skill_ref",
         "job_output",
         "job_list",
+        "get_goal",
+        "present",
+        "read_image",
     ];
-    let write_names = ["write", "edit", "bash", "job_kill"];
+    let write_names = [
+        "write",
+        "edit",
+        "bash",
+        "job_kill",
+        "create_goal",
+        "update_goal",
+        "working_directory",
+    ];
     for spec in tool_specs() {
         let expected = read_only_names.contains(&spec.name.as_str());
         assert_eq!(

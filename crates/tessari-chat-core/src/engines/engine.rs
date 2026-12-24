@@ -21,6 +21,14 @@ pub trait Engine: Send + Sync {
         None
     }
 
+    /// Whether the running model route declares image input (`read_image` gate).
+    ///
+    /// Default `false`: only adapters that actually launch with image input enabled
+    /// (for example a Strata run config with an active `vision` section) override this.
+    fn supports_images(&self) -> bool {
+        false
+    }
+
     /// Stops the engine and releases its resources.
     ///
     /// Default: no-op (remote engines hold nothing to release). Managed

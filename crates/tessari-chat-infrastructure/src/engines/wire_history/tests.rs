@@ -325,6 +325,107 @@ fn decode_tool_turn_record_round_trips_preamble_ids_and_argument_order() {
 }
 
 #[test]
+fn read_image_tool_result_serializes_multimodal_content_array_on_wire() {
+    let dir = std::env::temp_dir().join(format!("wire-img-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir image dir");
+    let mut png = vec![137u8, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13];
+    png.extend_from_slice(b"IHDR");
+    png.extend_from_slice(&12u32.to_be_bytes());
+    png.extend_from_slice(&5u32.to_be_bytes());
+    png.extend_from_slice(&[0, 0, 0, 0]);
+    std::fs::write(dir.join("pic.png"), &png).expect("write png");
+    let roots = [dir.canonicalize().expect("canon")];
+    let route = crate::tools::ImageRouteInfo {
+        model_label: "vision".to_string(),
+        supports_images: true,
+    };
+    let envelope = crate::tools::execute_tool_session(
+        "read_image",
+        r#"{"file_path":"pic.png"}"#,
+        Some(roots[0].to_string_lossy().as_ref()),
+        &[],
+        &crate::tools::ToolSessionContext {
+            owner: Some("wire-img-test"),
+            image_route: Some(route),
+            goal_authority: crate::tools::GoalAuthority::DirectHuman,
+            goal_store: crate::tools::shared_goal_store(),
+        },
+    )
+    .result
+    .expect("read_image produces envelope");
+
+    let turn = encode_tool_turn_record(
+        "",
+        &[(
+            "call_img".to_string(),
+            "read_image".to_string(),
+            r#"{"file_path":"pic.png"}"#.to_string(),
+        )],
+    );
+    let stored_result = format!("[tool read_image pic.png] {envelope}");
+    let msgs = vec![
+        make(Role::User, "look at pic.png"),
+        make(Role::Assistant, &turn),
+        make(Role::System, &stored_result),
+        make(Role::Assistant, "It is an image."),
+    ];
+    let wire = build_wire_messages(&msgs);
+    let tool_msg = wire
+        .iter()
+        .find(|m| m.role == "tool")
+        .expect("tool wire message present");
+    assert_eq!(
+        tool_msg.content.as_deref(),
+        Some(envelope.as_str()),
+        "stored model-visible content stays text envelope (no base64 in DB/string field)"
+    );
+    let json = serde_json::to_value(&wire).expect("serialize wire");
+    let tool_json = json
+        .as_array()
+        .expect("wire array")
+        .iter()
+        .find(|m| m["role"] == "tool")
+        .expect("tool json");
+    let content = tool_json["content"]
+        .as_array()
+        .expect("image tool result content must serialize as array of content parts");
+    assert_eq!(content.len(), 2, "text + image_url parts: {content:?}");
+    assert_eq!(content[0]["type"], "text");
+    assert_eq!(content[0]["text"], envelope.as_str());
+    assert_eq!(content[1]["type"], "image_url");
+    assert_eq!(
+        content[1]["image_url"]["url"],
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAwAAAAFAAAAAA=="
+    );
+
+    // Ordinary tool output stays plain string content (no content array).
+    let bash_turn = encode_tool_turn_record(
+        "",
+        &[(
+            "call_bash".to_string(),
+            "bash".to_string(),
+            "{}".to_string(),
+        )],
+    );
+    let plain_wire = build_wire_messages(&[
+        make(Role::User, "ls"),
+        make(Role::Assistant, &bash_turn),
+        make(Role::System, "[tool bash ls] ok"),
+    ]);
+    let plain_json = serde_json::to_value(&plain_wire).expect("serialize plain wire");
+    let plain_tool = plain_json
+        .as_array()
+        .expect("plain array")
+        .iter()
+        .find(|m| m["role"] == "tool")
+        .expect("plain tool");
+    assert_eq!(plain_tool["content"], "ok");
+    assert_eq!(plain_tool["tool_call_id"], "call_bash");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn decode_tool_turn_record_handles_legacy_array_and_rejects_non_records() {
     let legacy = encode_tool_turn_record(
         "",

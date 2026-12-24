@@ -2350,7 +2350,7 @@ impl ChatStore for StorageStore {
             // Agent loop: the model may call tools; each call is executed
             // inside the chat's working directory and fed back as a system
             // message, until a round produces no tool calls (bounded).
-            let working_dir = chat
+            let mut working_dir = chat
                 .working_dir()
                 .map(str::to_string)
                 .or_else(|| {
@@ -2423,6 +2423,10 @@ impl ChatStore for StorageStore {
             let mut pending_notices: Vec<String> = Vec::new();
             let mut rounds_done: u32 = 0;
             let mut last_prompt_tokens: u64 = 0;
+            let goal_store = tessari_chat_infrastructure::tools::shared_goal_store();
+            let mut goal_authority =
+                tessari_chat_infrastructure::tools::GoalAuthority::DirectHuman;
+            let supports_images = engine.supports_images();
 
             loop {
                 if cancel.load(Ordering::Relaxed) {
@@ -2619,6 +2623,45 @@ impl ChatStore for StorageStore {
                             }
                         }
                     }
+                    // Automatic goal continuation (dsh goal-round driver): only in modes
+                    // that offer update_goal, never after Stop, bounded by the loop ceiling.
+                    if matches!(
+                        mode,
+                        tessari_chat_ui::ComposerMode::Auto | tessari_chat_ui::ComposerMode::AskFirst
+                    ) && !cancel.load(Ordering::Relaxed)
+                    {
+                        if let Some(next_goal) = tessari_chat_infrastructure::tools::start_next_goal_round(
+                            chat_id.to_string().as_str(),
+                            goal_store,
+                        ) {
+                            if rounds_done >= crate::loop_guard::ABSOLUTE_MAX_ROUNDS {
+                                let note = LoopStop::RoundCeiling.note();
+                                record_event(&event_log, &log_file, "stream", note.as_str());
+                                let _ = append_chat_row(
+                                    &chats, chat_id, Role::Assistant, note, 0, 0,
+                                )
+                                .await;
+                                break;
+                            }
+                            rounds_done = rounds_done.saturating_add(1);
+                            if let Some(reason) = guard.end_step() {
+                                record_event(&event_log, &log_file, "stream", reason.note().as_str());
+                                let _ = append_chat_row(
+                                    &chats, chat_id, Role::Assistant, reason.note(), 0, 0,
+                                )
+                                .await;
+                                break;
+                            }
+                            goal_authority =
+                                tessari_chat_infrastructure::tools::GoalAuthority::GoalRound {
+                                    goal_id: next_goal.goal_id,
+                                    revision: next_goal.revision,
+                                    round: next_goal.round,
+                                };
+                            pending_notices.push(next_goal.prompt);
+                            continue;
+                        }
+                    }
                     break;
                 }
 
@@ -2746,37 +2789,70 @@ impl ChatStore for StorageStore {
                             let result = {
                                 let name_for_call = name.to_string();
                                 let arguments_for_call = arguments.to_string();
-                                let working_dir = working_dir.clone();
+                                let working_dir_for_call = working_dir.clone();
                                 let skill_roots = skill_roots.clone();
                                 let skill_entries = skill_entries.clone();
                                 let search_dirs_for_skill = search_dirs.clone();
                                 let custom_folders_for_skill = custom_skill_folders.clone();
                                 let owner_for_call = chat_id.to_string();
+                                let image_route_for_call = Some(
+                                    tessari_chat_infrastructure::tools::ImageRouteInfo {
+                                        model_label: model.clone(),
+                                        supports_images,
+                                    },
+                                );
+                                let authority_for_call = goal_authority.clone();
                                 tokio::task::spawn_blocking(move || {
                                     if tessari_chat_infrastructure::tools::is_skill_tool(
                                         &name_for_call,
                                     ) {
-                                        return tessari_chat_infrastructure::tools::execute_skill_tool_searching(
-                                            &name_for_call,
-                                            &arguments_for_call,
-                                            &skill_entries,
-                                            &search_dirs_for_skill,
-                                            &custom_folders_for_skill,
-                                        );
+                                        return tessari_chat_infrastructure::tools::ToolSessionOutcome {
+                                            result: tessari_chat_infrastructure::tools::execute_skill_tool_searching(
+                                                &name_for_call,
+                                                &arguments_for_call,
+                                                &skill_entries,
+                                                &search_dirs_for_skill,
+                                                &custom_folders_for_skill,
+                                            ),
+                                            new_working_dir: None,
+                                            deferred_notice: None,
+                                        };
                                     }
-                                    tessari_chat_infrastructure::tools::execute_tool_with_owner(
+                                    let ctx = tessari_chat_infrastructure::tools::ToolSessionContext {
+                                        owner: Some(owner_for_call.as_str()),
+                                        image_route: image_route_for_call,
+                                        goal_authority: authority_for_call,
+                                        goal_store,
+                                    };
+                                    tessari_chat_infrastructure::tools::execute_tool_session(
                                         &name_for_call,
                                         &arguments_for_call,
-                                        working_dir.as_deref(),
+                                        working_dir_for_call.as_deref(),
                                         &skill_roots,
-                                        Some(owner_for_call.as_str()),
+                                        &ctx,
                                     )
                                 })
                                 .await
                             };
                             match result {
-                                Ok(Ok(value)) => value,
-                                Ok(Err(error)) => format!("error: {error}"),
+                                Ok(outcome) => {
+                                    if let Some(dir) = outcome.new_working_dir {
+                                        working_dir = Some(dir.clone());
+                                        if let Ok(updated) =
+                                            chats.set_chat_working_dir(chat_id, dir).await
+                                        {
+                                            chat = updated;
+                                            send(Ok(StreamEvent::Chat(chat.clone())));
+                                        }
+                                    }
+                                    if let Some(notice) = outcome.deferred_notice {
+                                        pending_notices.push(notice);
+                                    }
+                                    match outcome.result {
+                                        Ok(value) => value,
+                                        Err(error) => format!("error: {error}"),
+                                    }
+                                }
                                 Err(error) => format!("error: {error}"),
                             }
                         } else if cancel.load(Ordering::Relaxed) {
@@ -2957,7 +3033,7 @@ mod tests {
     #[test]
     fn every_offered_tool_schema_has_a_specific_monochrome_svg_icon() {
         let specs = tessari_chat_infrastructure::tools::tool_specs();
-        assert_eq!(specs.len(), 12);
+        assert_eq!(specs.len(), 18);
         for spec in specs {
             let stem = tessari_chat_ui::tool_icons::icon_asset_for_tool(&spec.name);
             assert_ne!(stem, "tool", "{} must map to a specific icon", spec.name);

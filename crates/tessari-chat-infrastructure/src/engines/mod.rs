@@ -16,6 +16,7 @@ pub mod strata_download;
 pub mod strata_download_stream;
 pub mod strata_models;
 pub mod strata_python;
+mod strata_vision;
 mod wire_history;
 
 pub use echo::EchoEngine;

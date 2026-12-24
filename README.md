@@ -32,14 +32,22 @@ Both Model Search and Library (downloaded models) have the three tabs **`All`**,
 ### Chat, tools and modes
 
 - **Working folder discipline:** every chat has a working folder shown as a full path in the composer bar (persisted per chat). File writes and shell commands run inside that folder.
-- **Faithful dsh-compatible tool contracts** (`@deepseek-ai/dsh-*` parameter names, ordering, descriptions, prompt sections and refusals). Currently offered: 11 dsh tools (`read`, `write`, `edit`, `glob`, `grep`, `bash`, `job_output`, `job_list`, `job_kill`, `skill`, `todo_write`) plus our extra **`read_skill_ref`** tool for reading skill reference files (12 schemas total).
+- **Faithful dsh-compatible tool contracts** (`@deepseek-ai/dsh-*` parameter names, ordering, descriptions, prompt sections and refusals). Currently offered: 17 dsh tools (`read`, `write`, `edit`, `glob`, `grep`, `bash`, `job_output`, `job_list`, `job_kill`, `skill`, `todo_write`, `get_goal`, `create_goal`, `update_goal`, `working_directory`, `present`, `read_image`) plus our extra **`read_skill_ref`** tool for reading skill reference files (18 schemas total). Argument validation follows the dsh schema validator before domain checks.
 - **Shell and background jobs** (`dsh-bash-local` / `dsh-jobs-local` defaults):
   - `bash` requires `description` and `command`, runs `/bin/bash -c` in its own process group, defaults to 120 s timeout (cap 600 s), and moves a foreground command to a background job on timeout (`promoteOnTimeout`) instead of killing it.
   - `run_in_background: true` returns a job id immediately; `job_output` consumes output since the previous read (`wait: true` blocks on a condition variable up to `timeout_ms`), `job_list` lists your session's jobs and `job_kill` terminates a job's process group (SIGTERM then SIGKILL).
   - Long output keeps the UTF-8-safe 64 KB tail per stream and writes the full output to a spill file whose path is reported. Jobs are scoped to their chat session (`job <id> belongs to another session` on cross-session access), with at most 10 active jobs per owner.
+- **Session goals** (`get_goal`, `create_goal`, `update_goal`, dsh `tool:goal` guidance):
+  - State is held per chat session in process memory (goals reset when the app process restarts). `create_goal` defaults to `max_goal_rounds` 256.
+  - `edit`/`pause`/`resume`/`create_goal` require a direct human turn; a model round cannot resume a paused goal (`the model cannot resume a paused goal; the user must resume it`). `blocked` from an automatic goal round requires at least 3 goal rounds.
+  - In `Ask first` / `Auto` modes an active armed goal continues in bounded automatic `<goal_round>` turns capped by its round budget and the chat loop's 64-round safety ceiling; Stop is honored. Goal-round `complete`/`blocked` inject the dsh closing-message prompt before the reply ends.
+- **Working directory and deliverables**:
+  - `working_directory` reads the chat working folder or `cd`s into an existing directory inside it, persisting the new folder for subsequent turns.
+  - `present` declares 1-8 existing regular files (`Cannot present <path>: not a regular file` for symlinks/directories; runtime default cap is 8 per dsh config even though the parameter description says "at most 4").
+- **Images** (`read_image`): accepts PNG/JPEG/WebP/GIF by extension and file signature (20 MiB byte cap, 8192 px side / 64 MP pixel caps, confined to readable roots). It only runs when the model route supports image input — for Strata this requires a non-empty `vision` section in its run config and `ui_vision_enabled` not `false` (`server.py` `vision_policy` rule); other engines default to `false`. Image bytes are sent on the wire as a `role: "tool"` `content` array (`text` envelope + base64 `image_url`), while only the text envelope is stored in chat history. Exercised by unit and wire-serialization tests; a live turn against a real vision model is still pending under Roadmap live E2E.
 - **Composer modes** (exact UI labels):
   - `Chat only` — tools disabled.
-  - `Read only` — only look-only tools offered/run (`bash`, `job_kill` and write tools are excluded).
+  - `Read only` — only read-only tools offered/run (`glob`, `grep`, `read`, `read_image`, `skill`, `read_skill_ref`, `todo_write`, `get_goal`, `job_output`, `job_list`, `present`; `bash`, `job_kill`, goal mutations and write/`cd` tools are excluded).
   - `Ask first` — approval dock asks before mutating/executing calls (`bash` background jobs included) with `Allow` / `Always` / `Deny` choices.
   - `Auto` — tools run without per-call approval prompts while user Stop remains honored.
 - **Prompt and context behavior:** a hidden built-in system prompt is always active and states the working folder and tool rules; the system prompt field in Settings is added on top for the user (it does not replace the built-in prompt). Raw `<tool_call>` markup from model text is cleaned before display.
@@ -117,7 +125,7 @@ Bundle identifier: `ai.tessari.macos.chat`. Package version: `0.0.1`. License: A
 
 The following items are planned in the project tracker and are **not** yet finished on `dev`:
 
-- Full dsh tool surface parity (35 in-scope dsh tools + `read_skill_ref` = 36 schemas): `get_goal`/`create_goal`/`update_goal`, `working_directory`, `present`, `read_image`, `web_fetch`/`web_search`, `ask_user_question`, `str_replace_editor`, `terminal_*`, `load_workspace_dependencies`, subagent delegation tools and `workflow`. Strata skill-file and chat-surface refinements continue alongside.
+- Full dsh tool surface parity (35 in-scope dsh tools + `read_skill_ref` = 36 schemas; 18 offered now): remaining slices `web_fetch`/`web_search`, `ask_user_question`, `str_replace_editor`, 6 `terminal_*` tools, `load_workspace_dependencies`, 6 subagent/delegation tools and `workflow`, followed by live model-driven E2E of the full surface (including multimodal `read_image` on a vision model).
 - Per-family compact packing and presenter cards for every tool family (`U23`), plus brand logo tray mark replacement (the standard brand `T`/mesh template icon is prepared under `docs/brand/`).
 - Own parameterized wrapper options exposed in the UI for Strata launch (`user_args`/KV/draft-window overrides) with measured decode-speed parity, and full missing-sidecar downloads for partial model folders.
 - TurboQuant `turbo3` / `turbo4` KV cache chips wired to automatic TurboQuant build selection.
