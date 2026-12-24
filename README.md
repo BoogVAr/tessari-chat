@@ -60,17 +60,18 @@ Both Model Search and Library (downloaded models) have the three tabs **`All`**,
 
 - The `skill` and `read_skill_ref` tools find and load skills **by name themselves**, searching only the app's `system-skills` and `skills` folders plus explicitly registered custom folders — never Strata's skill folders.
 - Built-in command `/compact` compacts the current chat history immediately.
-- Every registered skill is also a `/{skill}` slash command. **Live status note (`not_verified`, priority fix `W-CHATFIX`):** user live-testing reported that focus/arrows still reach chat and input keeps entering the composer instead of the popup. Rework to move input/arrows/search into the popup (first-row search input + options) is scheduled right after Slice B3. Intended keyboard contract below (unit-tested pure state logic, live GUI behavior pending `W-CHATFIX` verification):
-  - **`Up` / `Down`** move the highlighted item with wrap-around (without moving the cursor or scrolling the chat).
-  - **`Tab`** inserts the selected command plus a trailing space into the chat input, closes the palette and places the caret after the command so you can immediately type additional text. Clicking a row does the same.
+- Every registered skill is also a `/{skill}` slash command. Typing `/` (or a single `/word`) at the start of the composer opens the command palette popup: its **first row is a search input** (`Search commands and skills...`) with matching command and skill options below it (or `No matching commands` when nothing matches). Real GPUI keyboard focus moves into the popup search input when it opens, so typing filters inside the popup instead of piling text into the chat input:
+  - **`Up` / `Down`** move the highlighted option with wrap-around (captured before the text input's cursor actions, so focus and selection stay in the popup).
+  - **`Tab`** closes the palette and inserts the selected command plus a trailing space into the chat input, with the caret at the end and keyboard focus back in the chat input so you can type extra arguments. Clicking an option row does the same.
   - **`Enter`** closes the palette and runs the highlighted command immediately (loads the skill into the chat when given alone, or compacts for `/compact`).
-  - **`Esc`** dismisses the palette. Outside the palette, `Cmd+Enter` (`Ctrl+Enter`) sends the draft.
+  - **`Esc`** closes the palette, clears its search field and restores keyboard focus to the chat input; clicking outside the popup or back into the chat input also closes it. `Cmd+Enter` (`Ctrl+Enter` on non-macOS bindings) still sends the draft.
+  - Verified by pure filter/reducer unit tests and headless GPUI window tests on `RootView` that simulate real keystrokes and assert focus targets, input values, selection indices and store calls. A screenshot taken by the agent from a live desktop session is `not_verified` (headless test windows cannot capture screenshots); reopen the rebuilt app to confirm on screen.
 
 ### Tool cards, chat scrolling and navigation
 
 - One monochrome Outline SVG icon family for tools and a `TurnBlock` tree per message: collapsible `Thinking` (kept after reply finishes, driven by persisted reasoning), assistant text separate from tool groups, latest tool group open by default and earlier groups collapsed with explicit click override.
 - `write` and `edit` results render as **compact diffs** (added/removed lines with unchanged middle lines hidden behind `... N unchanged lines ...` gaps).
-- **Live status note (`not_verified`, priority fix `W-CHATFIX`):** user live-testing reports chat scrolling / jump-to-bottom still not working despite the earlier `min_h_0` change. Full root-cause layout review is queued in `W-CHATFIX` right after Slice B3. Intended behavior: auto-scroll while near the bottom, pause on user scroll-up, and a `↓` button to jump to bottom.
+- **Chat scrolling:** the conversation column `messages-scroll` sits inside a bounded flex container (the earlier non-flex block wrapper kept it at full content height with `max_offset = 0`). It auto-follows the bottom while pinned, scrolling up with the wheel unpins auto-follow, and the floating `↓` button jumps back to the bottom and re-pins it. Covered by a headless GPUI window test asserting `max_offset > 0`, wheel offset movement on simulated scroll events, and jump-to-bottom offset recovery; a live desktop screenshot from the agent is `not_verified` (reopen the rebuilt app to check visually).
 - Copying a message shows a centered `Copied` toast that disappears automatically; messages have a resend/retry button. The non-working top-bar `Choose a model` button was removed.
 - Sidebar bottom navigation is vertical (`Library`, `Search`, `Monitor`, `Settings`, `More`) with the active model card below it; `More` opens a flyout **to the right** holding `Chats`, `Engines` and `Skills`.
 - The app runs with a system tray icon (monochrome template icon).
@@ -92,7 +93,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 ```
 
-After pulling new commits, **quit and reopen the app** (or re-run `cargo run -p tessari-chat-app`) so the running window loads the freshly built binary.
+After pulling new commits, **quit and reopen the app** (or re-run `cargo run -p tessari-chat-app`) so the running window loads the freshly built binary. Both `target/debug/tessari-chat-app` and the release bundle `target/tessari-chat.app` (`just open`) are refreshed from source builds.
 
 ### Data locations
 
@@ -129,9 +130,8 @@ Bundle identifier: `ai.tessari.macos.chat`. Package version: `0.0.1`. License: A
 
 The following items are planned in the project tracker and are **not** yet finished on `dev`:
 
-- Live GUI fixes in priority wave `W-CHATFIX` (scheduled right after Slice B3, before B4): chat scroll/jump-to-bottom root-cause fix and `/` popup keyboard focus with first-row search input plus option rows.
 - Full dsh tool surface parity (35 in-scope dsh tools + `read_skill_ref` = 36 schemas; 20 offered now): remaining slices `ask_user_question`, `str_replace_editor`, 6 `terminal_*` tools, `load_workspace_dependencies`, 6 subagent/delegation tools and `workflow`.
-- Maximal tool and chat hardening pass (`W-HARDEN`, user directive: after all current items — after B4–B7, `W-CHATFIX` and deferred `W-SCROLL2` dropdown double-scroll): systematic failure-mode audit and fault-injection tests of the tool loop, working folder, sandbox/skills roots, mode/approval enforcement, background job cleanup and chat UI interactions, then live model-driven E2E of the full surface (including multimodal `read_image` on a vision model).
+- Maximal tool and chat hardening pass (`W-HARDEN`, user directive: after all current items — after B4–B7 and the deferred `W-SCROLL2` dropdown double-scroll): systematic failure-mode audit and fault-injection tests of the tool loop, working folder, sandbox/skills roots, mode/approval enforcement, background job cleanup and chat UI interactions, then live model-driven E2E of the full surface (including multimodal `read_image` on a vision model).
 - Per-family compact packing and presenter cards for every tool family (`U23`), plus brand logo tray mark replacement (the standard brand `T`/mesh template icon is prepared under `docs/brand/`).
 - Own parameterized wrapper options exposed in the UI for Strata launch (`user_args`/KV/draft-window overrides) with measured decode-speed parity, and full missing-sidecar downloads for partial model folders.
 - TurboQuant `turbo3` / `turbo4` KV cache chips wired to automatic TurboQuant build selection.

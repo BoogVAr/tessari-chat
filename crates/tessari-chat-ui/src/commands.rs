@@ -112,6 +112,46 @@ pub fn palette_key_action(commands: &[String], index: usize, key: PaletteKey) ->
     }
 }
 
+/// Query seeded into the popup search input when the palette opens from `draft`.
+pub fn palette_query_from_draft(draft: &str) -> String {
+    draft.trim_start().trim_start_matches('/').to_string()
+}
+
+/// Indices of `(command, description)` rows matching `query`: name-prefix
+/// matches first, then name-substring, then description-substring (stable order
+/// inside each rank). A leading `/` in `query` and surrounding spaces are ignored.
+pub fn filter_palette_entries(query: &str, entries: &[(String, String)]) -> Vec<usize> {
+    let needle = query.trim().trim_start_matches('/').to_lowercase();
+    if needle.is_empty() {
+        return (0..entries.len()).collect();
+    }
+    let mut ranked: Vec<(u8, usize)> = Vec::new();
+    for (index, (command, description)) in entries.iter().enumerate() {
+        let name = command.trim_start_matches('/').to_lowercase();
+        let rank = if name.starts_with(&needle) {
+            0
+        } else if name.contains(&needle) {
+            1
+        } else if description.to_lowercase().contains(&needle) {
+            2
+        } else {
+            continue;
+        };
+        ranked.push((rank, index));
+    }
+    ranked.sort_by_key(|(rank, _)| *rank);
+    ranked.into_iter().map(|(_, index)| index).collect()
+}
+
+/// Highlight index clamped into `0..row_count` (`0` when `row_count == 0`).
+pub fn clamp_palette_index(index: usize, row_count: usize) -> usize {
+    if row_count == 0 {
+        0
+    } else {
+        index.min(row_count - 1)
+    }
+}
+
 /// 0-based character column at the end of single-line `text` (for `set_cursor_position`).
 pub fn cursor_column_at_end(text: &str) -> u32 {
     u32::try_from(text.chars().count()).unwrap_or(u32::MAX)
@@ -266,6 +306,61 @@ mod tests {
             palette_key_action(&cmds, 0, PaletteKey::Escape),
             PaletteAction::Dismiss
         );
+    }
+
+    #[test]
+    fn palette_query_from_draft_strips_leading_slash() {
+        assert_eq!(palette_query_from_draft("/"), "");
+        assert_eq!(palette_query_from_draft("/ru"), "ru");
+        assert_eq!(palette_query_from_draft("  /SQL"), "SQL");
+    }
+
+    #[test]
+    fn filter_palette_entries_ranks_prefix_then_contains_then_description() {
+        let entries = vec![
+            (
+                "/compact".to_string(),
+                "Compact the chat history now".to_string(),
+            ),
+            ("/compact-clear".to_string(), "Clear more".to_string()),
+            ("/review".to_string(), "Review code changes".to_string()),
+            (
+                "/rust-dev".to_string(),
+                "Rust development skill".to_string(),
+            ),
+        ];
+        assert_eq!(filter_palette_entries("", &entries), vec![0, 1, 2, 3]);
+        assert_eq!(filter_palette_entries("   ", &entries), vec![0, 1, 2, 3]);
+        assert_eq!(filter_palette_entries("comp", &entries), vec![0, 1]);
+        assert_eq!(filter_palette_entries("/COMP", &entries), vec![0, 1]);
+        assert_eq!(
+            filter_palette_entries("view", &entries),
+            vec![2],
+            "description and name substring match"
+        );
+        assert_eq!(
+            filter_palette_entries("skill", &entries),
+            vec![3],
+            "description-only match comes last"
+        );
+        assert_eq!(filter_palette_entries("zzz", &entries), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn filter_palette_entries_orders_name_contains_before_description_only() {
+        let entries = vec![
+            ("/alpha".to_string(), "matches target".to_string()),
+            ("/target-tool".to_string(), "other".to_string()),
+        ];
+        assert_eq!(filter_palette_entries("target", &entries), vec![1, 0]);
+    }
+
+    #[test]
+    fn clamp_palette_index_handles_empty_and_overflow() {
+        assert_eq!(clamp_palette_index(0, 0), 0);
+        assert_eq!(clamp_palette_index(7, 0), 0);
+        assert_eq!(clamp_palette_index(2, 4), 2);
+        assert_eq!(clamp_palette_index(9, 4), 3);
     }
 
     #[test]

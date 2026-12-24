@@ -3,11 +3,13 @@
 use std::sync::Arc;
 
 use gpui::{
-    div, px, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Window,
+    div, px, App, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::input::{
+    Enter, Escape, IndentInline, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState,
+};
 use gpui_component::{h_flex, v_flex};
 use tessari_chat_core::chats::{Chat, ChatProject};
 use tessari_chat_types::{ChatId, ProjectId};
@@ -411,8 +413,12 @@ pub struct RootView {
     pub(crate) seen_message_count: usize,
     /// Highlighted row of the `/` command palette (arrow-key selection).
     palette_index: usize,
-    /// Escape dismissed the palette for the current draft word.
-    palette_dismissed: bool,
+    /// Whether the slash command palette popup is open (owns popup search focus).
+    palette_open: bool,
+    /// Search input inside the command palette popup (first row of the popup).
+    palette_search: Entity<InputState>,
+    /// Pending initial search text to push into the popup search input in `render`.
+    palette_seed: Option<String>,
     /// Skill instructions to inject into the NEXT stream only (the
     /// `/{skill} args` composer command sets it before re-sending).
     pending_skill: Option<(String, String)>,
@@ -430,9 +436,24 @@ impl RootView {
         let settings_prompt_input = cx.new(|cx| {
             TextareaState::new(window, cx).placeholder("System prompt applied to every chat…")
         });
-        cx.subscribe(&composer, |this, _, _event: &InputEvent, cx| {
+        let palette_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search commands and skills..."));
+        cx.subscribe(&composer, |this, _, event: &InputEvent, cx| {
             let text = this.composer.read(cx).value().to_string();
+            if matches!(event, InputEvent::Focus)
+                && this.palette_open
+                && this.palette_seed.is_none()
+            {
+                this.close_palette_popup();
+            }
             this.dispatch(Message::DraftChanged(text), cx);
+        })
+        .detach();
+        cx.subscribe(&palette_search, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.palette_index = 0;
+                cx.notify();
+            }
         })
         .detach();
         // The system-prompt editor feeds the settings row live.
@@ -499,7 +520,9 @@ impl RootView {
             stick_to_bottom: true,
             seen_message_count: 0,
             palette_index: 0,
-            palette_dismissed: false,
+            palette_open: false,
+            palette_search,
+            palette_seed: None,
             pending_skill: None,
             download_tasks: std::collections::HashMap::new(),
         };
@@ -529,10 +552,15 @@ impl RootView {
 
     pub(crate) fn dispatch(&mut self, message: Message, cx: &mut Context<Self>) {
         match &message {
-            // A new draft word re-opens the command palette.
-            Message::DraftChanged(_) => {
-                self.palette_index = 0;
-                self.palette_dismissed = false;
+            // A fresh slash-word typed in the chat composer opens the palette,
+            // which moves focus and search text into its own search input.
+            Message::DraftChanged(text) => {
+                if !self.palette_open && crate::commands::palette_open_for_draft(text, false) {
+                    let query = crate::commands::palette_query_from_draft(text);
+                    self.palette_open = true;
+                    self.palette_index = 0;
+                    self.palette_seed = Some(query);
+                }
             }
             // Opening the Engines or Monitor page refreshes the probe that
             // backs its Ollama row / log view.
@@ -1948,8 +1976,38 @@ fn composer_bar(
         .border_color(t.border)
         .p_3()
         .gap(px(theme.space_2))
-        .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-            handle_palette_capture_key(this, event, window, cx);
+        .capture_action(cx.listener(|this, _: &MoveUp, _window, cx| {
+            if this.palette_open {
+                this.move_palette_selection(crate::commands::PaletteKey::Up, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .capture_action(cx.listener(|this, _: &MoveDown, _window, cx| {
+            if this.palette_open {
+                this.move_palette_selection(crate::commands::PaletteKey::Down, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+            if this.palette_open {
+                cx.stop_propagation();
+                this.handle_palette_escape(window, cx);
+            }
+        }))
+        .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+            if this.palette_open {
+                cx.stop_propagation();
+                this.handle_palette_tab(window, cx);
+            }
+        }))
+        .capture_action(cx.listener(|this, action: &Enter, window, cx| {
+            if action.secondary {
+                cx.stop_propagation();
+                this.send_draft(window, cx);
+            } else if this.palette_open {
+                cx.stop_propagation();
+                this.handle_palette_enter(window, cx);
+            }
         }))
         .child(folder_bar(this, current_chat.as_ref(), theme, cx))
         .children((!this.state.draft_attachments.is_empty()).then(|| {
@@ -2007,7 +2065,18 @@ fn composer_bar(
                     this.state.mode.label(),
                 )),
         )
-        .children(command_palette(this, theme, cx))
+        .children(if this.palette_open {
+            let rows = this.palette_rows(cx);
+            Some(super::command_palette_view::render_command_palette(
+                &this.palette_search,
+                &rows,
+                this.palette_index,
+                theme,
+                cx,
+            ))
+        } else {
+            None
+        })
         .child(
             h_flex()
                 .w_full()
@@ -2244,130 +2313,132 @@ fn folder_bar(
         }))
 }
 
-/// Attachment line for a message bubble: image preview or file chip.
-/// `/` command palette rows: built-ins plus every registered skill,
-/// filtered by the word typed so far (name prefix or description match).
-/// Empty unless the draft is exactly one slash-word — the palette closes
-/// once a command is chosen and a space is typed.
-fn palette_rows(this: &RootView) -> Vec<(String, String, &'static str)> {
-    if !crate::commands::palette_open_for_draft(&this.state.draft, this.palette_dismissed) {
-        return Vec::new();
-    }
-    let filter = this
-        .state
-        .draft
-        .trim_start()
-        .trim_start_matches('/')
-        .to_lowercase();
-    let mut rows: Vec<(String, String, &'static str)> = crate::commands::BUILTIN_COMMANDS
-        .iter()
-        .map(|(command, description)| {
-            (
-                (*command).to_string(),
-                (*description).to_string(),
-                "\u{29c9}",
-            )
-        })
-        .collect();
-    rows.extend(this.state.skills.iter().map(|skill| {
-        (
-            format!("/{}", skill.name),
-            skill.description.clone(),
-            "\u{2b21}",
-        )
-    }));
-    rows.retain(|(command, description, _)| {
-        filter.is_empty()
-            || command
-                .trim_start_matches('/')
-                .to_lowercase()
-                .starts_with(&filter)
-            || description.to_lowercase().contains(&filter)
-    });
-    rows
-}
-
-/// The palette card above the composer (nothing unless the draft is a
-/// slash-word). Rows are click- or Enter-accepting: they replace the draft
-/// with the chosen command plus a trailing space.
-fn command_palette(
-    this: &RootView,
-    theme: &crate::theme::Theme,
-    cx: &mut Context<RootView>,
-) -> Option<gpui::AnyElement> {
-    let rows = palette_rows(this);
-    if rows.is_empty() {
-        return None;
-    }
-    let t = theme.colors;
-    let highlight = this.palette_index.min(rows.len().saturating_sub(1));
-    let mut list = v_flex()
-        .id("command-palette")
-        .role(gpui::Role::Menu)
-        .aria_label("Slash commands")
-        .w_full()
-        .max_h(px(240.0))
-        .overflow_y_scroll()
-        .rounded(px(theme.radius_interactive))
-        .border_1()
-        .border_color(t.border)
-        .bg(t.surface_base)
-        .py(px(2.0));
-    for (at, (command, description, icon)) in rows.iter().enumerate() {
-        let command = command.clone();
-        list = list.child(
-            h_flex()
-                .id(gpui::SharedString::from(format!("palette-{at}")))
-                .role(gpui::Role::MenuItem)
-                .aria_label(format!("Select command {command}"))
-                .w_full()
-                .items_center()
-                .gap(px(theme.space_2))
-                .px(px(theme.space_2))
-                .py(px(theme.space_1))
-                .rounded(px(theme.radius_interactive))
-                .bg(if at == highlight {
-                    t.surface_raised
-                } else {
-                    t.surface_base
-                })
-                .cursor_pointer()
-                .child(div().text_xs().text_color(t.accent).child(*icon))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(if at == highlight {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(t.text_primary)
-                        .child(command.clone()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .text_xs()
-                        .text_color(t.text_secondary)
-                        .child(description.clone()),
-                )
-                .on_click(cx.listener(move |this, _event, window, cx| {
-                    this.insert_palette_command(format!("{command} "), window, cx);
-                })),
-        );
-    }
-    list = list.child(
-        div()
-            .px_2()
-            .py_1()
-            .text_xs()
-            .text_color(t.text_secondary)
-            .child("Up/Down select | Tab insert | Enter run | Esc close"),
-    );
-    Some(list.into_any_element())
-}
-
 impl RootView {
+    /// Pushes initial search text into the popup search input, clears the
+    /// composer's slash token and moves real GPUI focus into the popup.
+    fn sync_palette_widgets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(seed) = self.palette_seed.take() {
+            self.composer
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.palette_search.update(cx, |input, cx| {
+                input.set_value(seed.clone(), window, cx);
+                input.set_cursor_position(
+                    gpui_component::input::Position {
+                        line: 0,
+                        character: crate::commands::cursor_column_at_end(&seed),
+                    },
+                    window,
+                    cx,
+                );
+            });
+            let handle = self.palette_search.focus_handle(cx);
+            handle.focus(window, cx);
+        }
+    }
+
+    /// Visible palette rows `(command, description, icon)` filtered by popup search.
+    pub(crate) fn palette_rows(&self, cx: &App) -> Vec<(String, String, &'static str)> {
+        if !self.palette_open {
+            return Vec::new();
+        }
+        let mut candidates: Vec<(String, String, &'static str)> = crate::commands::BUILTIN_COMMANDS
+            .iter()
+            .map(|(command, description)| {
+                (
+                    (*command).to_string(),
+                    (*description).to_string(),
+                    "\u{29c9}",
+                )
+            })
+            .collect();
+        candidates.extend(self.state.skills.iter().map(|skill| {
+            (
+                format!("/{}", skill.name),
+                skill.description.clone(),
+                "\u{2b21}",
+            )
+        }));
+        let pairs: Vec<(String, String)> = candidates
+            .iter()
+            .map(|(command, description, _)| (command.clone(), description.clone()))
+            .collect();
+        let query = self.palette_search.read(cx).value().to_string();
+        crate::commands::filter_palette_entries(&query, &pairs)
+            .into_iter()
+            .filter_map(|index| candidates.get(index).cloned())
+            .collect()
+    }
+
+    pub(crate) fn close_palette_popup(&mut self) {
+        self.palette_open = false;
+        self.palette_index = 0;
+    }
+
+    fn move_palette_selection(&mut self, key: crate::commands::PaletteKey, cx: &mut Context<Self>) {
+        let rows = self.palette_rows(cx);
+        let commands: Vec<String> = rows.iter().map(|row| row.0.clone()).collect();
+        self.palette_index = crate::commands::clamp_palette_index(self.palette_index, rows.len());
+        if let crate::commands::PaletteAction::Move(next) =
+            crate::commands::palette_key_action(&commands, self.palette_index, key)
+        {
+            self.palette_index = next;
+        }
+        cx.notify();
+    }
+
+    fn handle_palette_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.palette_rows(cx);
+        let commands: Vec<String> = rows.iter().map(|row| row.0.clone()).collect();
+        let index = crate::commands::clamp_palette_index(self.palette_index, rows.len());
+        let action =
+            crate::commands::palette_key_action(&commands, index, crate::commands::PaletteKey::Tab);
+        self.close_palette_popup();
+        match action {
+            crate::commands::PaletteAction::InsertText(text) => {
+                self.insert_palette_command(text, window, cx);
+            }
+            _ => {
+                let handle = self.composer.focus_handle(cx);
+                handle.focus(window, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    fn handle_palette_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.palette_rows(cx);
+        let commands: Vec<String> = rows.iter().map(|row| row.0.clone()).collect();
+        let index = crate::commands::clamp_palette_index(self.palette_index, rows.len());
+        let action = crate::commands::palette_key_action(
+            &commands,
+            index,
+            crate::commands::PaletteKey::Enter,
+        );
+        if let crate::commands::PaletteAction::RunCommand(command) = action {
+            self.composer
+                .update(cx, |input, cx| input.set_value(command.clone(), window, cx));
+            self.dispatch(Message::DraftChanged(command), cx);
+            self.close_palette_popup();
+            self.send_draft(window, cx);
+        } else {
+            self.close_palette_popup();
+        }
+        self.palette_search
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        let handle = self.composer.focus_handle(cx);
+        handle.focus(window, cx);
+        cx.notify();
+    }
+
+    fn handle_palette_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_palette_popup();
+        self.palette_search
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        let handle = self.composer.focus_handle(cx);
+        handle.focus(window, cx);
+        cx.notify();
+    }
+
     /// Inserts a palette command with trailing space, cursor at end and focus on composer.
     pub(crate) fn insert_palette_command(
         &mut self,
@@ -2375,6 +2446,7 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_palette_popup();
         let col = crate::commands::cursor_column_at_end(&text);
         self.composer.update(cx, |input, cx| {
             input.set_value(text.clone(), window, cx);
@@ -2387,71 +2459,16 @@ impl RootView {
                 cx,
             );
         });
+        self.palette_search
+            .update(cx, |input, cx| input.set_value("", window, cx));
         self.dispatch(Message::DraftChanged(text), cx);
-        self.palette_index = 0;
-        self.palette_dismissed = false;
+        let handle = self.composer.focus_handle(cx);
+        handle.focus(window, cx);
         cx.notify();
     }
 }
 
-/// Capture-phase handler on `composer-card` so keys reach the palette before `Textarea`.
-fn handle_palette_capture_key(
-    this: &mut RootView,
-    event: &gpui::KeyDownEvent,
-    window: &mut Window,
-    cx: &mut Context<RootView>,
-) {
-    let rows = palette_rows(this);
-    let platform_or_ctrl = event.keystroke.modifiers.platform || event.keystroke.modifiers.control;
-    if rows.is_empty() {
-        if event.keystroke.key.as_str() == "enter" && platform_or_ctrl {
-            this.send_draft(window, cx);
-            cx.stop_propagation();
-        }
-        return;
-    }
-
-    let key = match event.keystroke.key.as_str() {
-        "up" => Some(crate::commands::PaletteKey::Up),
-        "down" => Some(crate::commands::PaletteKey::Down),
-        "escape" => Some(crate::commands::PaletteKey::Escape),
-        "tab" if !platform_or_ctrl => Some(crate::commands::PaletteKey::Tab),
-        "enter" if !platform_or_ctrl => Some(crate::commands::PaletteKey::Enter),
-        _ => None,
-    };
-    let Some(key) = key else {
-        return;
-    };
-    let commands: Vec<String> = rows.iter().map(|row| row.0.clone()).collect();
-    let action = crate::commands::palette_key_action(&commands, this.palette_index, key);
-    cx.stop_propagation();
-    match action {
-        crate::commands::PaletteAction::None => cx.notify(),
-        crate::commands::PaletteAction::Move(next) => {
-            this.palette_index = next;
-            cx.notify();
-        }
-        crate::commands::PaletteAction::Dismiss => {
-            this.palette_dismissed = true;
-            this.palette_index = 0;
-            cx.notify();
-        }
-        crate::commands::PaletteAction::InsertText(text) => {
-            this.insert_palette_command(text, window, cx);
-        }
-        crate::commands::PaletteAction::RunCommand(command) => {
-            this.palette_dismissed = true;
-            this.palette_index = 0;
-            this.composer
-                .update(cx, |input, cx| input.set_value(command.clone(), window, cx));
-            this.dispatch(Message::DraftChanged(command), cx);
-            this.palette_dismissed = true;
-            this.send_draft(window, cx);
-            cx.notify();
-        }
-    }
-}
-
+/// Attachment line for a message bubble: image preview or file chip.
 fn attachment_element(path: &str, theme: &crate::theme::Theme) -> gpui::AnyElement {
     let t = theme.colors;
     let file_name = std::path::Path::new(path)
@@ -2894,8 +2911,13 @@ fn mode_menu(
         .into_any_element()
 }
 
+#[cfg(test)]
+#[path = "root_chatfix_tests.rs"]
+mod root_chatfix_tests;
+
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_palette_widgets(window, cx);
         if self.settings_prompt_dirty {
             // The loaded system prompt reaches the editor here, where the
             // window is available (dispatch has none).
@@ -2940,6 +2962,7 @@ impl RootView {
                 .child(
                     div()
                         .relative()
+                        .flex()
                         .flex_col()
                         .flex_1()
                         .min_w_0()

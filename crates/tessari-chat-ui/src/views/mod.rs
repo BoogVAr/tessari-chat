@@ -1,6 +1,7 @@
 //! Window views: sidebar rail, conversation surface, models, composer-first empty state.
 
 mod chat_tree;
+mod command_palette_view;
 mod engines;
 mod model_tab_views;
 mod models;
@@ -13,6 +14,8 @@ mod sidebar;
 mod skills_view;
 mod stats;
 mod strata_family_view;
+#[cfg(test)]
+mod test_store;
 mod tool_blocks_view;
 mod widgets;
 
