@@ -17,8 +17,8 @@ fn b3_web_schemas_count_twenty_one_and_mode_flags() {
     let specs = tool_specs();
     assert_eq!(
         specs.len(),
-        21,
-        "20 dsh + read_skill_ref = 21 offered after B4"
+        29,
+        "28 dsh + read_skill_ref = 29 offered after B5"
     );
     assert!(
         is_read_only("ask_user_question"),

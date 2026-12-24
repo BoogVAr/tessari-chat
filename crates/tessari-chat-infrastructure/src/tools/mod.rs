@@ -22,6 +22,14 @@ mod xml_call;
 
 mod args_validate;
 mod ask_user;
+mod editor_op;
+mod pty_driver;
+mod terminal_buf;
+mod terminal_ops;
+mod terminal_schemas;
+mod terminal_session;
+mod terminal_types;
+mod ws_deps_op;
 pub use ask_user::{
     ask_user_question_tool_spec, format_ask_user_answers, parse_ask_user_questions, AskAnswer,
     AskOption, AskQuestion, ASK_USER_ABORTED_MESSAGE,
@@ -40,6 +48,16 @@ mod b3_web_parse_tests;
 mod b3_web_tests;
 #[cfg(test)]
 mod b4_ask_user_tests;
+#[cfg(test)]
+mod b5_editor_tests;
+#[cfg(test)]
+mod b5_schema_tests;
+#[cfg(test)]
+mod b5_terminal_render_tests;
+#[cfg(test)]
+mod b5_terminal_tests;
+#[cfg(test)]
+mod b5_ws_deps_tests;
 #[cfg(test)]
 mod dsh_action_tests;
 #[cfg(test)]
@@ -104,7 +122,7 @@ impl ToolSessionOutcome {
     }
 }
 
-/// Every dsh-compatible tool offered to the model (20 dsh tools + `read_skill_ref` after B4).
+/// Every dsh-compatible tool offered to the model (28 dsh tools + `read_skill_ref` after B5).
 pub fn tool_specs() -> Vec<ToolSpec> {
     contracts::core_tool_specs()
 }
@@ -260,6 +278,22 @@ pub fn execute_tool_session(
             job_ops::execute_job_tool(name, &args, ctx.owner, &job_ops::default_job_registry()),
         ),
         "todo_write" => ToolSessionOutcome::plain(skill_ops::execute_todo_write(arguments_json)),
+        "str_replace_editor" => {
+            ToolSessionOutcome::plain(editor_op::execute_str_replace_editor_tool(&args, &roots))
+        }
+        "terminal_open" | "terminal_send" | "terminal_read" | "terminal_signal"
+        | "terminal_close" | "terminal_list" => {
+            ToolSessionOutcome::plain(terminal_ops::execute_terminal_with_shared_jobs(
+                name,
+                &args,
+                working_dir,
+                &roots,
+                ctx.owner,
+            ))
+        }
+        "load_workspace_dependencies" => {
+            ToolSessionOutcome::plain(ws_deps_op::execute_load_workspace_dependencies_tool(&args))
+        }
         "ask_user_question" => {
             ToolSessionOutcome::plain(ask_user::execute_ask_user_without_bridge(arguments_json))
         }
@@ -299,6 +333,9 @@ pub fn is_read_only(name: &str) -> bool {
             | "present"
             | "read_image"
             | "ask_user_question"
+            | "terminal_read"
+            | "terminal_list"
+            | "load_workspace_dependencies"
     )
 }
 
@@ -342,6 +379,11 @@ pub fn describe_call(name: &str, arguments_json: &str) -> String {
         "read" | "write" | "edit" | "read_image" => get_str("file_path"),
         "glob" | "grep" => get_str("pattern").or_else(|| get_str("path")),
         "working_directory" => get_str("cd"),
+        "str_replace_editor" => get_str("path"),
+        "terminal_open" => get_str("name").or_else(|| get_str("type")),
+        "terminal_send" | "terminal_read" | "terminal_signal" | "terminal_close" => {
+            get_str("sessionId")
+        }
         "create_goal" => get_str("objective"),
         "web_fetch" => get_str("url"),
         "web_search" => args

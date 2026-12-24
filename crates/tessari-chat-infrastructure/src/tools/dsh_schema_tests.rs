@@ -61,7 +61,7 @@ fn schema_properties_preserve_dsh_parameter_order_in_raw_json() {
 }
 
 #[test]
-fn tool_specs_offer_twenty_one_tools_after_b4() {
+fn tool_specs_offer_twenty_nine_tools_after_b5() {
     let specs = tool_specs();
     let mut names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
     names.sort_unstable();
@@ -87,6 +87,14 @@ fn tool_specs_offer_twenty_one_tools_after_b4() {
         "write",
         "web_fetch",
         "web_search",
+        "str_replace_editor",
+        "terminal_open",
+        "terminal_send",
+        "terminal_read",
+        "terminal_signal",
+        "terminal_close",
+        "terminal_list",
+        "load_workspace_dependencies",
     ];
     expected.sort_unstable();
     assert_eq!(
@@ -103,7 +111,11 @@ fn tool_specs_offer_twenty_one_tools_after_b4() {
             "properties for {}",
             s.name
         );
-        if s.name == "job_list" || s.name == "get_goal" {
+        if s.name == "job_list"
+            || s.name == "get_goal"
+            || s.name == "terminal_list"
+            || s.name == "load_workspace_dependencies"
+        {
             assert!(
                 schema.get("required").is_none(),
                 "dsh job_list schema omits required key: {schema}"
@@ -282,8 +294,16 @@ fn is_read_only_and_describe_call_match_dsh_surface() {
         "present",
         "read_image",
         "ask_user_question",
+        "terminal_read",
+        "terminal_list",
+        "load_workspace_dependencies",
     ];
     let write_names = [
+        "str_replace_editor",
+        "terminal_open",
+        "terminal_send",
+        "terminal_signal",
+        "terminal_close",
         "write",
         "edit",
         "bash",

@@ -276,6 +276,21 @@ impl JobRegistry {
         self.cv.notify_all();
     }
 
+    /// Settles a non-ExitStatus owned task (e.g. background terminal send) once.
+    pub fn settle_external(&self, id: &str, status: JobStatus, detail: Option<String>) {
+        {
+            let mut jobs = self.lock();
+            if let Some(job) = jobs.iter_mut().find(|j| j.id == id) {
+                if job.status.is_terminal() {
+                    return;
+                }
+                job.status = status;
+                job.detail = detail;
+            }
+        }
+        self.cv.notify_all();
+    }
+
     pub fn fail_spawn(&self, id: &str, error: &str) {
         {
             let mut jobs = self.lock();

@@ -15,8 +15,8 @@ fn b4_ask_user_schema_is_exact_legacy_dsh_and_21st_offered() {
     let offered = tool_specs();
     assert_eq!(
         offered.len(),
-        21,
-        "20 dsh + read_skill_ref = 21 offered after B4"
+        29,
+        "28 dsh + read_skill_ref = 29 offered after B5"
     );
     assert!(offered.iter().any(|s| s.name == "ask_user_question"));
     assert!(is_read_only("ask_user_question"));

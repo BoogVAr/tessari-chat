@@ -59,6 +59,19 @@ fn check_node(
     items_order: Option<&[&str]>,
 ) -> Vec<String> {
     let mut violations = Vec::new();
+    if let Some(branches) = schema.get("oneOf").and_then(Value::as_array) {
+        let matches = branches
+            .iter()
+            .filter(|branch| check_node(branch, value, path, None, items_order).is_empty())
+            .count();
+        if matches != 1 {
+            return vec![format!(
+                "\"{}\" must match exactly one oneOf branch (matched {matches})",
+                diagnostic_path(path)
+            )];
+        }
+        return Vec::new();
+    }
     let ty = schema.get("type").and_then(Value::as_str);
     match ty {
         Some("object") => {
