@@ -7,6 +7,8 @@ pub mod views;
 mod app;
 pub mod app_settings;
 pub mod commands;
+pub mod tool_blocks;
+pub mod tool_icons;
 
 pub use app::{
     ActiveDownload, AppState, CatalogFileInfo, ComposerEffort, ComposerMode, DeleteSubject,

@@ -1,6 +1,6 @@
 //! Application state: typed model, messages and transitions (renderer-free logic).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use tessari_chat_core::chats::{Chat, ChatProject};
 use tessari_chat_types::{ChatId, ProjectId};
@@ -140,9 +140,13 @@ pub struct AppState {
     pub strata_status: Option<(bool, String, String, usize)>,
     /// Recent app events for the Monitor log (oldest first).
     pub event_log: Vec<String>,
-    /// Tool-result groups expanded in the chat (keyed by the first message
-    /// of the run); collapsed is the default.
-    pub expanded_tool_groups: HashSet<tessari_chat_types::MessageId>,
+    /// Explicit open/closed overrides of tool groups keyed by group anchor
+    /// message id. Absent = group `default_open` (latest open, earlier closed).
+    pub tool_group_overrides: HashMap<tessari_chat_types::MessageId, bool>,
+    /// Explicitly expanded call-output detail rows (keyed by `ToolCallItem.key`).
+    pub tool_row_open: HashSet<String>,
+    /// Explicitly expanded persisted `Thinking` blocks (keyed by message id).
+    pub reasoning_open_messages: HashSet<tessari_chat_types::MessageId>,
     /// Sidebar search filter (ephemeral).
     pub chat_filter: String,
     /// Whether the chat list has been loaded at least once.
@@ -454,7 +458,17 @@ pub struct TaskItem {
 }
 
 /// A reply being streamed in, with live throughput.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveToolDraft {
+    pub index: u64,
+    pub name: String,
+    pub target: String,
+    pub bytes: u64,
+    pub lines: u64,
+    pub tail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamingReply {
     /// Text received so far.
     pub text: String,
@@ -479,6 +493,8 @@ pub struct StreamingReply {
     pub last_token_millis: i64,
     /// Tools the model called during this reply.
     pub tools_used: Vec<String>,
+    /// Live write/argument drafts keyed by stream index (updated in place, no text dedup).
+    pub live_drafts: Vec<LiveToolDraft>,
     /// Live task checklist published via todo_write.
     pub tasks: Vec<TaskItem>,
 }
@@ -619,8 +635,15 @@ pub enum Message {
     },
     /// Newest manifest-provider versions (provider id -> tag).
     ProviderTagsLoaded(Vec<(String, String)>),
-    /// Toggles a tool-result group card between collapsed and expanded.
-    ToggleToolGroup(tessari_chat_types::MessageId),
+    /// Toggles a tool group relative to its current effective open state.
+    ToggleToolGroup {
+        anchor: tessari_chat_types::MessageId,
+        default_open: bool,
+    },
+    /// Toggles one tool call's output detail row by its stable key.
+    ToggleToolRow(String),
+    /// Toggles a persisted `Thinking` disclosure block by message id.
+    ToggleMessageReasoning(tessari_chat_types::MessageId),
     /// Ollama presence probed (installed, running, models).
     OllamaStatusLoaded((bool, bool, Vec<String>)),
     /// Strata presence probed (installed, binary path, version, models).
@@ -687,6 +710,15 @@ pub enum Message {
         name: String,
         /// What the call targets (file path, command) for the live row.
         target: String,
+    },
+    /// Live argument draft updated for a tool call at `index`.
+    ReplyToolDraft {
+        index: u64,
+        name: String,
+        target: String,
+        bytes: u64,
+        lines: u64,
+        tail: String,
     },
     /// A write tool needs the user's decision.
     ToolApproval {
@@ -992,9 +1024,25 @@ impl AppState {
             Message::EngineBusy(busy) => self.engine_busy = busy,
             Message::OllamaStatusLoaded(status) => self.ollama_status = Some(status),
             Message::StrataStatusLoaded(status) => self.strata_status = Some(status),
-            Message::ToggleToolGroup(anchor) => {
-                if !self.expanded_tool_groups.insert(anchor) {
-                    self.expanded_tool_groups.remove(&anchor);
+            Message::ToggleToolGroup {
+                anchor,
+                default_open,
+            } => {
+                let next = !crate::tool_blocks::is_group_open(
+                    &self.tool_group_overrides,
+                    anchor,
+                    default_open,
+                );
+                self.tool_group_overrides.insert(anchor, next);
+            }
+            Message::ToggleToolRow(key) => {
+                if !self.tool_row_open.insert(key.clone()) {
+                    self.tool_row_open.remove(&key);
+                }
+            }
+            Message::ToggleMessageReasoning(id) => {
+                if !self.reasoning_open_messages.insert(id) {
+                    self.reasoning_open_messages.remove(&id);
                 }
             }
             Message::EventLogLoaded(events) => self.event_log = events,
@@ -1014,6 +1062,7 @@ impl AppState {
                     first_token_millis: None,
                     last_token_millis: 0,
                     tools_used: Vec::new(),
+                    live_drafts: Vec::new(),
                     tasks: Vec::new(),
                 });
                 self.pending_approvals.clear();
@@ -1041,15 +1090,36 @@ impl AppState {
             }
             Message::ReplyTool { name, target } => {
                 if let Some(reply) = &mut self.streaming {
-                    // One row per call (same tool, different files = two
-                    // rows) so the live tree mirrors the persisted one.
+                    // One entry per call — repeated identical calls stay separate rows.
                     let line = if target.is_empty() {
                         name
                     } else {
                         format!("{name} {target}")
                     };
-                    if !reply.tools_used.contains(&line) {
-                        reply.tools_used.push(line);
+                    reply.tools_used.push(line);
+                }
+            }
+            Message::ReplyToolDraft {
+                index,
+                name,
+                target,
+                bytes,
+                lines,
+                tail,
+            } => {
+                if let Some(reply) = &mut self.streaming {
+                    let entry = LiveToolDraft {
+                        index,
+                        name,
+                        target,
+                        bytes,
+                        lines,
+                        tail,
+                    };
+                    if let Some(slot) = reply.live_drafts.iter_mut().find(|d| d.index == index) {
+                        *slot = entry;
+                    } else {
+                        reply.live_drafts.push(entry);
                     }
                 }
             }
@@ -1403,5 +1473,98 @@ mod tests {
         state.update(Message::ReplyStarted);
         assert!(state.pending_approvals.is_empty());
         assert!(state.streaming.is_some());
+    }
+
+    #[test]
+    fn repeated_identical_tool_calls_are_not_deduplicated_in_live_activity() {
+        let mut state = AppState::default();
+        state.update(Message::ReplyStarted);
+        for _ in 0..3 {
+            state.update(Message::ReplyTool {
+                name: "write".to_string(),
+                target: "a.rs".to_string(),
+            });
+        }
+        let reply = state.streaming.as_ref().expect("streaming active");
+        assert_eq!(
+            reply.tools_used.len(),
+            3,
+            "three identical write calls stay three rows"
+        );
+    }
+
+    #[test]
+    fn group_row_and_reasoning_toggles_flip_effective_state_deterministically() {
+        let mut state = AppState::default();
+        let group = tessari_chat_types::MessageId::new();
+        assert!(crate::tool_blocks::is_group_open(
+            &state.tool_group_overrides,
+            group,
+            true,
+        ));
+        state.update(Message::ToggleToolGroup {
+            anchor: group,
+            default_open: true,
+        });
+        assert!(!crate::tool_blocks::is_group_open(
+            &state.tool_group_overrides,
+            group,
+            true,
+        ));
+        state.update(Message::ToggleToolGroup {
+            anchor: group,
+            default_open: true,
+        });
+        assert!(crate::tool_blocks::is_group_open(
+            &state.tool_group_overrides,
+            group,
+            true,
+        ));
+
+        state.update(Message::ToggleToolRow("row-k".to_string()));
+        assert!(state.tool_row_open.contains("row-k"));
+        state.update(Message::ToggleToolRow("row-k".to_string()));
+        assert!(!state.tool_row_open.contains("row-k"));
+
+        let think_id = tessari_chat_types::MessageId::new();
+        state.update(Message::ToggleMessageReasoning(think_id));
+        assert!(state.reasoning_open_messages.contains(&think_id));
+        state.update(Message::ToggleMessageReasoning(think_id));
+        assert!(!state.reasoning_open_messages.contains(&think_id));
+    }
+
+    #[test]
+    fn live_drafts_keyed_by_index_keep_parallel_calls_without_loss() {
+        let mut state = AppState::default();
+        state.update(Message::ReplyStarted);
+        state.update(Message::ReplyToolDraft {
+            index: 0,
+            name: "write".to_string(),
+            target: "a.rs".to_string(),
+            bytes: 10,
+            lines: 1,
+            tail: "one".to_string(),
+        });
+        state.update(Message::ReplyToolDraft {
+            index: 1,
+            name: "write".to_string(),
+            target: "b.rs".to_string(),
+            bytes: 20,
+            lines: 2,
+            tail: "two".to_string(),
+        });
+        // Same index updates in place; distinct indices are never deduplicated by text.
+        state.update(Message::ReplyToolDraft {
+            index: 0,
+            name: "write".to_string(),
+            target: "a.rs".to_string(),
+            bytes: 35,
+            lines: 2,
+            tail: "updated".to_string(),
+        });
+        let reply = state.streaming.as_ref().expect("streaming active");
+        assert_eq!(reply.live_drafts.len(), 2);
+        assert_eq!(reply.live_drafts[0].bytes, 35);
+        assert_eq!(reply.live_drafts[1].target, "b.rs");
     }
 }

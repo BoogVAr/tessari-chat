@@ -276,7 +276,7 @@ fn clean_root(root: &Path) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_two_round_tool_loop_keeps_preamble_on_call_turn_and_tool_result_bound() {
     let mut first = sse(serde_json::json!({"choices":[{"delta":{"content":"Let me check. "}}]}));
-    first.push_str(&sse(serde_json::json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_r1","type":"function","function":{"name":"read_file","arguments":"{\"path\":"}}]}}]})));
+    first.push_str(&sse(serde_json::json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_r1","type":"function","function":{"name":"read","arguments":"{\"file_path\":"}}]}}]})));
     first.push_str(&sse(serde_json::json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"a.txt\"}"}}]}}]})));
     first.push_str(&sse(
         serde_json::json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]}),
@@ -316,12 +316,12 @@ async fn test_two_round_tool_loop_keeps_preamble_on_call_turn_and_tool_result_bo
         "preamble belongs on tool_calls message: {msgs:?}"
     );
     let call = &msgs[call_idx]["tool_calls"][0];
-    assert_eq!(call["function"]["name"], "read_file");
+    assert_eq!(call["function"]["name"], "read");
     let args_str = call["function"]["arguments"]
         .as_str()
         .expect("arguments string");
     let args: serde_json::Value = serde_json::from_str(args_str).expect("arguments valid JSON");
-    assert_eq!(args["path"], "a.txt");
+    assert_eq!(args["file_path"], "a.txt");
     assert_eq!(msgs[call_idx + 1]["role"], "tool");
     assert_eq!(msgs[call_idx + 1]["tool_call_id"], call["id"]);
     assert!(
@@ -356,10 +356,10 @@ async fn test_two_round_tool_loop_keeps_preamble_on_call_turn_and_tool_result_bo
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_identical_tool_loop_reminds_user_role_and_stops_cleanly_without_system_notes() {
     let server = spawn_scripted_server(vec![
-        tool_turn(&[("call_loop", "list_files", "{}")], "tool_calls"),
-        tool_turn(&[("call_loop", "list_files", "{}")], "tool_calls"),
-        tool_turn(&[("call_loop", "list_files", "{}")], "tool_calls"),
-        tool_turn(&[("call_loop", "list_files", "{}")], "tool_calls"),
+        tool_turn(&[("call_loop", "glob", r#"{"pattern":"*"}"#)], "tool_calls"),
+        tool_turn(&[("call_loop", "glob", r#"{"pattern":"*"}"#)], "tool_calls"),
+        tool_turn(&[("call_loop", "glob", r#"{"pattern":"*"}"#)], "tool_calls"),
+        tool_turn(&[("call_loop", "glob", r#"{"pattern":"*"}"#)], "tool_calls"),
     ]);
     let harness = make_harness(&server.base_url, "repeatloop").await;
 
@@ -456,20 +456,24 @@ async fn test_chat_only_mode_offers_zero_tools_and_answers_in_one_round() {
         .flatten()
         .find(|m| m["role"] == "system")
     {
+        let text = sys["content"].as_str().unwrap_or_default();
         assert!(
-            !sys["content"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("filesystem, shell and skill tools"),
-            "ChatOnly prompt must not advertise tools"
+            text.contains("without tools") || text.contains("tools are disabled"),
+            "ChatOnly built-in prompt must state tools disabled: {text}"
         );
+        assert!(
+            !text.contains("Use glob, grep and read"),
+            "ChatOnly prompt must not advertise tool usage: {text}"
+        );
+    } else {
+        panic!("built-in system prompt must be sent in ChatOnly mode");
     }
     clean_root(&harness.root_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_inline_xml_tool_call_runs_and_unclosed_markup_triggers_recovery_nudge() {
-    let xml = "I will read. <tool_call><function=read_file><parameter=path>notes.txt</parameter></function></tool_call>";
+    let xml = "I will read. <tool_call><function=read><parameter=file_path>notes.txt</parameter></function></tool_call>";
     let server = spawn_scripted_server(vec![
         text_turn(xml, "stop"),
         text_turn("Notes contain titanium.", "stop"),
@@ -606,8 +610,8 @@ async fn test_plain_length_cutoff_continues_once_and_stop_cancels_queued_ask_fir
 
     let server_cancel = spawn_scripted_server(vec![tool_turn(
         &[
-            ("w1", "write_file", r#"{"path":"never1.txt","content":"x"}"#),
-            ("w2", "write_file", r#"{"path":"never2.txt","content":"y"}"#),
+            ("w1", "write", r#"{"file_path":"never1.txt","content":"x"}"#),
+            ("w2", "write", r#"{"file_path":"never2.txt","content":"y"}"#),
         ],
         "tool_calls",
     )]);
@@ -654,7 +658,7 @@ async fn test_plain_length_cutoff_continues_once_and_stop_cancels_queued_ask_fir
         .iter()
         .filter(|m| {
             m.role() == Role::System
-                && m.content().starts_with("[tool write_file")
+                && m.content().starts_with("[tool write ")
                 && m.content()
                     .contains("error: tool call aborted before dispatch")
         })

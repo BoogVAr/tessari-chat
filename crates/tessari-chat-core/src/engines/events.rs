@@ -39,6 +39,25 @@ pub enum EngineEvent {
         /// Raw wire finish reason.
         reason: String,
     },
+    /// Unread-only or partial tool call is never executed (see `UnreadToolCall`).
+    /// Live bounded preview of a tool call still streaming its arguments
+    /// (latest-value snapshot, coalesced; final call arrives as `ToolCall`).
+    ToolDraft {
+        /// Tool call stream index (stable identity for replacing live rows).
+        index: u64,
+        /// Engine call id so far (may be empty early).
+        id: String,
+        /// Tool name so far.
+        name: String,
+        /// Target file path extracted so far.
+        target: String,
+        /// UTF-8 bytes of unescaped body argument so far.
+        bytes: u64,
+        /// Line count of unescaped body argument so far.
+        lines: u64,
+        /// Up to 3 readable trailing lines joined by newline (may be empty).
+        tail: String,
+    },
     /// Stream contained tool-call markup or arguments that could not be read
     /// completely; the caller must ask the model to rewrite the call instead
     /// of executing anything guessed.

@@ -56,6 +56,19 @@ impl ChatService {
         content: impl Into<String>,
         attachments: Vec<String>,
     ) -> Result<ChatMessage> {
+        self.append_message_with_reasoning(chat_id, role, content, attachments, None)
+            .await
+    }
+
+    /// Appends a message carrying optional assistant reasoning text.
+    pub async fn append_message_with_reasoning(
+        &self,
+        chat_id: ChatId,
+        role: Role,
+        content: impl Into<String>,
+        attachments: Vec<String>,
+        reasoning: Option<String>,
+    ) -> Result<ChatMessage> {
         let content = content.into();
         let now = now_millis()?;
         // Message keys sort by (created_at_millis, uuid v4); equal wall-clock
@@ -79,6 +92,7 @@ impl ChatService {
             attachments,
             prompt_tokens: None,
             completion_tokens: None,
+            reasoning: reasoning.filter(|r| !r.trim().is_empty()),
             created_at_millis: created_at,
         };
         let message = Self::entity_to_message(&entity)?;
@@ -299,6 +313,10 @@ impl ChatService {
             millis_to_system(entity.created_at_millis)?,
         )
         .map(|message| {
+            let message = match &entity.reasoning {
+                Some(r) if !r.trim().is_empty() => message.with_reasoning(r.clone()),
+                _ => message,
+            };
             let message = match (entity.prompt_tokens, entity.completion_tokens) {
                 (Some(prompt), Some(completion)) => message.with_usage(prompt, completion),
                 _ => message,
@@ -559,6 +577,64 @@ mod tests {
                 .await,
             Err(crate::Error::MessageNotFound)
         ));
+    }
+
+    #[tokio::test]
+    async fn reasoning_persists_across_reopen_and_usage_update_and_legacy_rows_load() {
+        let dir = std::env::temp_dir().join(format!("reasoning-kv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let legacy_json = r#"{"id":"550e8400-e29b-41d4-a716-446655440001","chat_id":"550e8400-e29b-41d4-a716-446655440002","role":"assistant","content":"old","created_at_millis":5}"#;
+        let legacy: MessageEntity =
+            serde_json::from_str(legacy_json).expect("legacy row without reasoning deserializes");
+        assert_eq!(legacy.reasoning, None);
+
+        let chat_id;
+        let message_id;
+        {
+            let storage = crate::Storage::open_tessarikv(&dir)
+                .await
+                .expect("open tessarikv");
+            let service = storage.chats();
+            let chat = service
+                .create_chat(Some("r".to_string()), None)
+                .await
+                .unwrap();
+            chat_id = chat.id();
+            let saved = service
+                .append_message_with_reasoning(
+                    chat_id,
+                    Role::Assistant,
+                    "final answer",
+                    Vec::new(),
+                    Some("let me check the directory first".to_string()),
+                )
+                .await
+                .expect("append with reasoning");
+            message_id = saved.id();
+            assert_eq!(saved.reasoning(), Some("let me check the directory first"));
+            service
+                .set_message_usage(chat_id, message_id, 120, 40)
+                .await
+                .expect("usage update");
+            // Fresh repository read from TessariKV (LSM JSON decode, not cached entity).
+            let fresh_rows = service
+                .messages(chat_id)
+                .await
+                .expect("messages read from lsm");
+            assert_eq!(fresh_rows.len(), 1);
+            assert_eq!(
+                fresh_rows[0].reasoning(),
+                Some("let me check the directory first")
+            );
+            let loaded = service.get_chat(chat_id).await.expect("reload chat");
+            assert_eq!(loaded.messages().len(), 1);
+            assert_eq!(
+                loaded.messages()[0].reasoning(),
+                Some("let me check the directory first")
+            );
+            assert_eq!(loaded.messages()[0].prompt_tokens(), Some(120));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

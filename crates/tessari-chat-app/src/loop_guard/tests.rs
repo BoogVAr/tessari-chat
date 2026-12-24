@@ -175,17 +175,23 @@ fn test_offered_tools_match_composer_mode() {
     assert!(read_only.iter().all(|t| is_read_only(&t.name)));
     assert!(!read_only
         .iter()
-        .any(|t| t.name == "write_file" || t.name == "run_command"));
+        .any(|t| t.name == "write" || t.name == "edit" || t.name == "bash"));
 
     for mode in [ComposerMode::Auto, ComposerMode::AskFirst] {
         let tools = offered_tools_for_mode(mode);
-        assert_eq!(tools.len(), 28);
+        assert_eq!(
+            tools.len(),
+            9,
+            "core W001 offered tools = 9 (expanded to full dsh set in W001B)"
+        );
     }
 }
 
 #[test]
 fn test_agent_system_prompt_carries_os_working_dir_and_completion_rule() {
-    assert!(agent_system_prompt_for(ComposerMode::ChatOnly, Some("/tmp/x")).is_none());
+    let chat_only = agent_system_prompt_for(ComposerMode::ChatOnly, Some("/tmp/x"))
+        .expect("built-in prompt always present, even in ChatOnly");
+    assert!(!chat_only.trim().is_empty());
     let prompt = agent_system_prompt_for(ComposerMode::Auto, Some("/tmp/work-x")).expect("prompt");
     assert!(prompt.contains("/tmp/work-x"));
     assert!(prompt.contains("Never end a turn right after a tool result"));
@@ -193,6 +199,57 @@ fn test_agent_system_prompt_carries_os_working_dir_and_completion_rule() {
     #[cfg(target_os = "macos")]
     assert!(prompt.contains("macOS"));
     assert!(!prompt.starts_with("[system]"));
+}
+
+#[test]
+fn test_builtin_prompt_for_every_mode_uses_dsh_names_and_sections() {
+    for mode in [
+        ComposerMode::ChatOnly,
+        ComposerMode::ReadOnly,
+        ComposerMode::AskFirst,
+        ComposerMode::Auto,
+    ] {
+        let text = agent_system_prompt_for(mode, Some("/tmp/wd-x")).expect("always non-empty");
+        assert!(text.contains("/tmp/wd-x"));
+        for old in [
+            "list_files",
+            "find_files",
+            "search_in_files",
+            "run_command",
+            "list_skills",
+        ] {
+            assert!(
+                !text.contains(old),
+                "old tool name {old} leaked in prompt: {text}"
+            );
+        }
+        if mode != ComposerMode::ChatOnly {
+            for needle in [
+                "Use the read tool — not shell commands like cat, sed, head, or tail",
+                "Use the glob tool — not shell find",
+                "Use the grep tool — not shell grep or rg",
+                "Check the [exit code: N] marker on every bash result",
+                "Read a file before editing it",
+                "`skill`",
+                "read_skill_ref",
+            ] {
+                assert!(
+                    text.contains(needle),
+                    "missing dsh guidance {needle} in {mode:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_bash_exit_code_marker_detected_as_tool_error() {
+    assert!(is_tool_error_result("bash", "out\n[exit code: 2]"));
+    assert!(
+        is_tool_error_result("bash", "[timed out after 120000ms]")
+            || is_tool_error_result("bash", "bad\n[exit code: 1]")
+    );
+    assert!(!is_tool_error_result("bash", "ok output"));
 }
 
 #[test]

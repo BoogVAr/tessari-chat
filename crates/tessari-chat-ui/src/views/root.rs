@@ -251,6 +251,21 @@ pub enum StreamEvent {
         /// What the call targets (file path, command) for the live row.
         target: String,
     },
+    /// Live bounded draft of a tool call still streaming its arguments.
+    ToolDraft {
+        /// Stream index (stable identity of this call in the round).
+        index: u64,
+        /// Tool name so far.
+        name: String,
+        /// Target file path so far.
+        target: String,
+        /// UTF-8 bytes of body argument written so far.
+        bytes: u64,
+        /// Line count of body argument so far.
+        lines: u64,
+        /// Up to 3 trailing body lines.
+        tail: String,
+    },
     /// A write tool needs the user's decision (approvals dock).
     ToolApproval {
         /// Approval request id.
@@ -711,7 +726,7 @@ impl RootView {
 
     /// Renders one non-tool message: user bubble (right), assistant text or
     /// a quiet system note, plus the action row and the usage stats.
-    fn message_row(
+    pub(crate) fn message_row(
         &self,
         message: &tessari_chat_core::chats::ChatMessage,
         index: usize,
@@ -848,185 +863,6 @@ impl RootView {
             }
         }
         column.into_any_element()
-    }
-
-    /// A run of consecutive tool results as an execution tree: a group
-    /// header (collapsed by default) and one row per call — each row a
-    /// single execution line (tool · target · status) that expands to the
-    /// call's output card on click.
-    fn tool_group_row(
-        &self,
-        calls: Vec<(tessari_chat_types::MessageId, String, String, bool, String)>,
-        theme: &crate::theme::Theme,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let t = theme.colors;
-        let failed = calls.iter().filter(|(_, _, _, failed, _)| *failed).count();
-        let group_open = calls
-            .iter()
-            .any(|(id, _, _, _, _)| self.state.expanded_tool_groups.contains(id));
-        let group_marker: &str = if group_open { "\u{25be}" } else { "\u{25b8}" };
-        let first_id = calls
-            .first()
-            .map(|(id, _, _, _, _)| *id)
-            .expect("non-empty");
-        let mut card = v_flex()
-            .id(gpui::SharedString::from(format!("tool-group-{first_id}")))
-            .rounded(px(theme.radius_card))
-            .max_w(px(640.0))
-            .bg(t.surface_raised)
-            .px_3()
-            .py_2()
-            .gap(px(theme.space_1))
-            .child(
-                div()
-                    .id("tool-group-toggle")
-                    .role(gpui::Role::Button)
-                    .cursor_pointer()
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                h_flex()
-                                    .gap(px(theme.space_2))
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .text_color(if failed > 0 {
-                                                t.error
-                                            } else {
-                                                t.success
-                                            })
-                                            .child("\u{2692}"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(t.text_primary)
-                                            .child(format!(
-                                                "{group_marker} Tools · {}",
-                                                calls.len()
-                                            )),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(if failed > 0 {
-                                        t.error
-                                    } else {
-                                        t.text_secondary
-                                    })
-                                    .child(if failed > 0 {
-                                        format!("{failed} failed")
-                                    } else {
-                                        "done".to_string()
-                                    }),
-                            ),
-                    )
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        this.dispatch(Message::ToggleToolGroup(first_id), cx);
-                    })),
-            );
-        if group_open {
-            for (id, name, target, failed, output) in &calls {
-                let id = *id;
-                let open = self.state.expanded_tool_groups.contains(&id);
-                let marker: &str = if open { "\u{25be}" } else { "\u{25b8}" };
-                let mut row = v_flex().gap(px(2.0)).child(
-                    div()
-                        .id(gpui::SharedString::from(format!("tool-call-{id}")))
-                        .role(gpui::Role::Button)
-                        .cursor_pointer()
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .gap(px(theme.space_2))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(if *failed { t.error } else { t.success })
-                                        .child(if *failed { "\u{2715}" } else { "\u{2713}" }),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(t.text_primary)
-                                        .child(name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(t.text_secondary)
-                                        .child(target.clone()),
-                                )
-                                .child(div().flex_1())
-                                .child(div().text_xs().text_color(t.text_secondary).child(marker)),
-                        )
-                        .on_click(cx.listener(move |this, _event, _window, cx| {
-                            this.dispatch(Message::ToggleToolGroup(id), cx);
-                        })),
-                );
-                if open {
-                    // Expanded card: the full target line with a copy
-                    // button, then the call's output (or its error).
-                    let copy_text = output.clone();
-                    row = row.child(
-                        div()
-                            .ml(px(theme.space_4))
-                            .rounded(px(theme.radius_interactive))
-                            .border_1()
-                            .border_color(t.border)
-                            .px_2p5()
-                            .py_2()
-                            .gap(px(theme.space_2))
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(theme.space_2))
-                                    .child(div().text_xs().text_color(t.text_secondary).child(
-                                        if target.is_empty() {
-                                            name.clone()
-                                        } else {
-                                            format!("{name} — {target}")
-                                        },
-                                    ))
-                                    .child(
-                                        div()
-                                            .id(gpui::SharedString::from(format!("tool-copy-{id}")))
-                                            .role(gpui::Role::Button)
-                                            .cursor_pointer()
-                                            .text_color(t.text_secondary)
-                                            .child("\u{29c9}")
-                                            .on_click(cx.listener(
-                                                move |this, _event, _window, cx| {
-                                                    cx.write_to_clipboard(
-                                                        gpui::ClipboardItem::new_string(
-                                                            copy_text.clone(),
-                                                        ),
-                                                    );
-                                                    this.dispatch(Message::ToggleToolGroup(id), cx);
-                                                },
-                                            )),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .text_xs()
-                                    .text_color(t.text_secondary)
-                                    .child(output.clone()),
-                            ),
-                    );
-                }
-                card = card.child(row);
-            }
-        }
-        card.into_any_element()
     }
 
     /// Makes the engine the default GGUF runner (Engines page radio).
@@ -1861,6 +1697,21 @@ impl RootView {
                         Ok(StreamEvent::ToolCall { name, target }) => {
                             Message::ReplyTool { name, target }
                         }
+                        Ok(StreamEvent::ToolDraft {
+                            index,
+                            name,
+                            target,
+                            bytes,
+                            lines,
+                            tail,
+                        }) => Message::ReplyToolDraft {
+                            index,
+                            name,
+                            target,
+                            bytes,
+                            lines,
+                            tail,
+                        },
                         Ok(StreamEvent::SupportedEfforts(levels)) => {
                             Message::SupportedEfforts(levels)
                         }
@@ -2361,19 +2212,6 @@ fn accept_palette(this: &mut RootView, window: &mut Window, cx: &mut Context<Roo
     this.dispatch(Message::DraftChanged(format!("{command} ")), cx);
     this.palette_index = 0;
     true
-}
-
-/// Parses a persisted tool result into (tool name, target, output). The
-/// target ("src/main.rs") sits in the header line between the name and the
-/// closing bracket when the call had one (`[tool read_file src/main.rs]`);
-/// older messages without it parse with an empty target.
-fn parse_tool_result(content: &str) -> Option<(&str, &str, &str)> {
-    let rest = content.strip_prefix("[tool ")?;
-    let (head, output) = rest.split_once("] ")?;
-    match head.split_once(' ') {
-        Some((name, target)) => Some((name.trim(), target.trim(), output)),
-        None => Some((head.trim(), "", output)),
-    }
 }
 
 fn attachment_element(path: &str, theme: &crate::theme::Theme) -> gpui::AnyElement {
@@ -2879,68 +2717,23 @@ impl RootView {
                         .track_scroll(&self.messages_scroll)
                         .children({
                             let messages = chat.messages();
-                            let mut rows: Vec<gpui::AnyElement> = Vec::new();
-                            let mut index = 0;
-                            while index < messages.len() {
-                                let message = &messages[index];
-                                let is_tool = message.role()
-                                    == tessari_chat_core::chats::Role::System
-                                    && parse_tool_result(message.content()).is_some();
-                                // The persisted assistant line listing the
-                                // calls ("⚒ read_file a; ⚒ list_files") folds
-                                // INTO the tool group that follows it — one
-                                // tree per round, not a lone bubble plus a
-                                // detached card.
-                                let folds_into_tools = message.role()
-                                    == tessari_chat_core::chats::Role::Assistant
-                                    && message.content().starts_with('\u{2692}')
-                                    && messages.get(index + 1).is_some_and(|next| {
-                                        next.role() == tessari_chat_core::chats::Role::System
-                                            && parse_tool_result(next.content()).is_some()
-                                    });
-                                if folds_into_tools {
-                                    index += 1;
-                                    continue;
-                                }
-                                if is_tool {
-                                    // Consecutive tool results collapse into
-                                    // ONE compact card (expanded on click).
-                                    let mut calls: Vec<(
-                                        tessari_chat_types::MessageId,
-                                        String,
-                                        String,
-                                        bool,
-                                        String,
-                                    )> = Vec::new();
-                                    while index < messages.len() {
-                                        let current = &messages[index];
-                                        if current.role()
-                                            != tessari_chat_core::chats::Role::System
-                                        {
-                                            break;
-                                        }
-                                        match parse_tool_result(current.content()) {
-                                            Some((name, target, output)) => {
-                                                calls.push((
-                                                    current.id(),
-                                                    name.to_string(),
-                                                    target.to_string(),
-                                                    output.starts_with("error:"),
-                                                    output.chars().take(2_000).collect(),
-                                                ));
-                                                index += 1;
-                                            }
-                                            None => break,
-                                        }
-                                    }
-                                    rows.push(self.tool_group_row(calls, &theme, cx));
-                                } else {
-                                    rows.push(self.message_row(message, index, &chat, &theme, cx));
-                                    index += 1;
-                                }
-                            }
-                            rows
-                        })
+                            let positions: std::collections::HashMap<
+                                tessari_chat_types::MessageId,
+                                usize,
+                            > = messages
+                                .iter()
+                                .enumerate()
+                                .map(|(i, m)| (m.id(), i))
+                                .collect();
+                            crate::tool_blocks::build_turn_blocks(messages)
+                                .into_iter()
+                                .map(|block| {
+                                    super::tool_blocks_view::render_turn_block(
+                                        self, &block, &positions, &chat, &theme, cx,
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+})
                         .children(self.state.pending_user.as_ref().map(|content| {
                             div()
                                 .rounded(px(theme.radius_card))
@@ -3116,10 +2909,16 @@ impl RootView {
                                                         }),
                                                 )
                                                 .child(
+                                                    super::tool_blocks_view::tool_icon_element(
+                                                        tool,
+                                                        t.text_secondary,
+                                                    ),
+                                                )
+                                                .child(
                                                     div()
                                                         .text_color(t.text_secondary)
                                                         .text_xs()
-                                                        .child(format!("\u{2692} {tool}")),
+                                                        .child(tool.clone()),
                                                 )
                                                 .child(if running {
                                                     div()
@@ -3135,6 +2934,42 @@ impl RootView {
                                         }),
                                     ),
                                 );
+                            }
+                            for draft in &reply.live_drafts {
+                                let size_label =
+                                    tessari_chat_core::engines::tool_draft::format_draft_size(draft.bytes);
+                                let target_label = if draft.target.is_empty() {
+                                    draft.name.clone()
+                                } else {
+                                    format!("{} {}", draft.name, draft.target)
+                                };
+                                let mut draft_box = v_flex()
+                                    .gap(px(2.0))
+                                    .rounded(px(theme.radius_card))
+                                    .px_3()
+                                    .py_2()
+                                    .max_w(px(640.0))
+                                    .bg(t.surface_raised)
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.text_primary)
+                                            .child(format!(
+                                                "{target_label} · {size_label} · {} lines",
+                                                draft.lines
+                                            )),
+                                    );
+                                if !draft.tail.is_empty() {
+                                    draft_box = draft_box.child(
+                                        div()
+                                            .text_xs()
+                                            .font_family("monospace")
+                                            .text_color(t.text_secondary)
+                                            .child(draft.tail.clone()),
+                                    );
+                                }
+                                column = column.child(draft_box);
                             }
                             if !reply.text.is_empty() {
                                 column = column.child(
@@ -3787,29 +3622,4 @@ fn downloads_window(
                         .into_any_element()
                 }),
         )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parse_tool_result;
-
-    #[test]
-    fn parses_tool_result_system_messages() {
-        // New format: the target rides in the header line.
-        assert_eq!(
-            parse_tool_result("[tool read_file src/main.rs] fn main() {}"),
-            Some(("read_file", "src/main.rs", "fn main() {}"))
-        );
-        // Old messages, and tools without a target, parse with an empty one.
-        assert_eq!(
-            parse_tool_result("[tool list_files] notes/ src/"),
-            Some(("list_files", "", "notes/ src/"))
-        );
-        assert_eq!(
-            parse_tool_result("[tool read_file] error: not a file"),
-            Some(("read_file", "", "error: not a file"))
-        );
-        assert_eq!(parse_tool_result("plain system note"), None);
-        assert_eq!(parse_tool_result("[tool loose]"), None);
-    }
 }

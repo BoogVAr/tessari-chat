@@ -48,6 +48,7 @@ pub struct ChatMessage {
     attachments: Vec<String>,
     prompt_tokens: Option<u64>,
     completion_tokens: Option<u64>,
+    reasoning: Option<String>,
 }
 
 impl ChatMessage {
@@ -73,6 +74,7 @@ impl ChatMessage {
             attachments: Vec::new(),
             prompt_tokens: None,
             completion_tokens: None,
+            reasoning: None,
         })
     }
 
@@ -120,6 +122,20 @@ impl ChatMessage {
     /// Completion tokens the engine reported for this message, when known.
     pub fn completion_tokens(&self) -> Option<u64> {
         self.completion_tokens
+    }
+
+    /// Attaches model reasoning (thinking) text; builder style.
+    pub fn with_reasoning(mut self, reasoning: impl Into<String>) -> Self {
+        let text = reasoning.into();
+        if !text.trim().is_empty() {
+            self.reasoning = Some(text);
+        }
+        self
+    }
+
+    /// Model reasoning text attached to this message, when non-empty.
+    pub fn reasoning(&self) -> Option<&str> {
+        self.reasoning.as_deref()
     }
 
     /// Message id.
@@ -187,6 +203,30 @@ mod tests {
         .unwrap();
         assert_eq!(fresh.prompt_tokens(), None);
         assert_eq!(fresh.completion_tokens(), None);
+    }
+
+    #[test]
+    fn reasoning_builder_stores_non_blank_and_drops_blank() {
+        let m = ChatMessage::new(
+            MessageId::new(),
+            ChatId::new(),
+            Role::Assistant,
+            "answer",
+            SystemTime::now(),
+        )
+        .expect("valid")
+        .with_reasoning("First inspect the workspace");
+        assert_eq!(m.reasoning(), Some("First inspect the workspace"));
+        let blank = ChatMessage::new(
+            MessageId::new(),
+            ChatId::new(),
+            Role::Assistant,
+            "answer",
+            SystemTime::now(),
+        )
+        .expect("valid")
+        .with_reasoning("   \n  ");
+        assert_eq!(blank.reasoning(), None);
     }
 
     #[test]

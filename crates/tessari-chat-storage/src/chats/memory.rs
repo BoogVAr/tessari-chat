@@ -156,6 +156,7 @@ mod tests {
             attachments: Vec::new(),
             prompt_tokens: None,
             completion_tokens: None,
+            reasoning: None,
             created_at_millis: 2,
         };
         repo.append_message(&message).await.unwrap();

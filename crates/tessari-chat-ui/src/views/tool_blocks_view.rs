@@ -1,0 +1,363 @@
+//! GPUI rendering of chronological `TurnBlock` items (thinking, text, tool groups).
+
+use std::collections::HashMap;
+
+use gpui::{
+    div, px, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role,
+    SharedString, StatefulInteractiveElement, Styled,
+};
+use gpui_component::{h_flex, v_flex};
+use tessari_chat_core::chats::{Chat, ChatMessage};
+use tessari_chat_types::MessageId;
+
+use super::root::RootView;
+use crate::app::Message;
+use crate::theme::Theme;
+use crate::tool_blocks::{is_group_open, CallStatus, ToolCallItem, ToolGroup, TurnBlock};
+use crate::tool_icons::{block_icon_bytes, tool_icon_bytes};
+
+fn icon(bytes: &[u8], color: Hsla) -> gpui::Svg {
+    gpui::svg()
+        .data(bytes)
+        .w(px(16.0))
+        .h(px(16.0))
+        .flex_none()
+        .text_color(color)
+}
+
+/// Standalone tool icon element tinted by theme color (used by live stream rows too).
+pub(crate) fn tool_icon_element(tool_line: &str, color: Hsla) -> gpui::Svg {
+    let name = tool_line
+        .split_once(' ')
+        .map(|(n, _)| n)
+        .unwrap_or(tool_line);
+    icon(tool_icon_bytes(name), color)
+}
+
+pub(crate) fn render_turn_block(
+    view: &RootView,
+    block: &TurnBlock,
+    positions: &HashMap<MessageId, usize>,
+    chat: &Chat,
+    theme: &Theme,
+    cx: &mut Context<RootView>,
+) -> gpui::AnyElement {
+    match block {
+        TurnBlock::Thinking { message_id, text } => {
+            render_thinking(*message_id, text, view, theme, cx).into_any_element()
+        }
+        TurnBlock::Text { message_id, text } => {
+            if let Some(&idx) = positions.get(message_id) {
+                let msg: &ChatMessage = &chat.messages()[idx];
+                if msg.content().starts_with('\u{2692}') {
+                    return div()
+                        .px_2()
+                        .py_1()
+                        .max_w(px(640.0))
+                        .text_sm()
+                        .text_color(theme.colors.text_primary)
+                        .child(text.clone())
+                        .into_any_element();
+                }
+                return view.message_row(msg, idx, chat, theme, cx);
+            }
+            div().text_sm().child(text.clone()).into_any_element()
+        }
+        TurnBlock::ToolGroup(group) => render_group(group, view, theme, cx).into_any_element(),
+    }
+}
+
+fn render_thinking(
+    message_id: MessageId,
+    text: &str,
+    view: &RootView,
+    theme: &Theme,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let t = theme.colors;
+    let open = view.state.reasoning_open_messages.contains(&message_id);
+    let chevron = if open {
+        "chevron-down"
+    } else {
+        "chevron-right"
+    };
+    let label = if open {
+        "Collapse thinking"
+    } else {
+        "Expand thinking"
+    };
+    let mut col = v_flex().gap(px(theme.space_1)).max_w(px(640.0)).child(
+        div()
+            .id(gpui::SharedString::from(format!("thinking-{message_id}")))
+            .role(Role::Button)
+            .aria_label(label)
+            .cursor_pointer()
+            .rounded(px(theme.radius_interactive))
+            .px_2()
+            .py_1()
+            .hover(|s| s.bg(t.surface_hover))
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.dispatch(Message::ToggleMessageReasoning(message_id), cx);
+            }))
+            .child(
+                h_flex()
+                    .gap(px(theme.space_2))
+                    .items_center()
+                    .child(icon(block_icon_bytes("bulb"), t.text_secondary))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text_secondary)
+                            .child("Thinking"),
+                    )
+                    .child(icon(block_icon_bytes(chevron), t.text_secondary)),
+            ),
+    );
+    if open {
+        col = col.child(
+            div()
+                .ml(px(theme.space_4))
+                .rounded(px(theme.radius_interactive))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.surface_raised)
+                .px_3()
+                .py_2()
+                .text_xs()
+                .text_color(t.text_secondary)
+                .child(text.to_string()),
+        );
+    }
+    col
+}
+
+fn render_group(
+    group: &ToolGroup,
+    view: &RootView,
+    theme: &Theme,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let t = theme.colors;
+    let open = is_group_open(
+        &view.state.tool_group_overrides,
+        group.anchor,
+        group.default_open,
+    );
+    let failed = group.failed_count;
+    let pending = group.calls.iter().any(|c| c.status == CallStatus::Pending);
+    let status_text = if failed > 0 {
+        format!("{failed} failed")
+    } else if pending {
+        "running...".to_string()
+    } else {
+        "done".to_string()
+    };
+    let status_color = if failed > 0 {
+        t.error
+    } else if pending {
+        t.accent
+    } else {
+        t.text_secondary
+    };
+    let chevron = if open {
+        "chevron-down"
+    } else {
+        "chevron-right"
+    };
+    let aria = format!(
+        "{} tool group: {}",
+        if open { "Collapse" } else { "Expand" },
+        group.summary
+    );
+    let anchor = group.anchor;
+    let default_open = group.default_open;
+
+    let mut col = v_flex().gap(px(2.0)).max_w(px(640.0)).child(
+        div()
+            .id(gpui::SharedString::from(format!("tg-{anchor}")))
+            .role(Role::Button)
+            .aria_label(aria)
+            .cursor_pointer()
+            .rounded(px(theme.radius_interactive))
+            .px_2()
+            .py_1()
+            .hover(|s| s.bg(t.surface_hover))
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.dispatch(
+                    Message::ToggleToolGroup {
+                        anchor,
+                        default_open,
+                    },
+                    cx,
+                );
+            }))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(theme.space_2))
+                    .items_center()
+                    .child(icon(
+                        tool_icon_bytes(
+                            group
+                                .calls
+                                .first()
+                                .map(|c| c.name.as_str())
+                                .unwrap_or("tool"),
+                        ),
+                        if failed > 0 {
+                            t.error
+                        } else {
+                            t.text_secondary
+                        },
+                    ))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if open {
+                                t.text_primary
+                            } else {
+                                t.text_secondary
+                            })
+                            .child(group.summary.clone()),
+                    )
+                    .child(div().flex_1())
+                    .child(div().text_xs().text_color(status_color).child(status_text))
+                    .child(icon(block_icon_bytes(chevron), t.text_secondary)),
+            ),
+    );
+    // Group header carries its own leading icon per group kind below (override generic icon).
+    if open {
+        for item in &group.calls {
+            col = col.child(render_call_row(item, view, theme, cx));
+        }
+    }
+    col
+}
+
+fn render_call_row(
+    item: &ToolCallItem,
+    view: &RootView,
+    theme: &Theme,
+    cx: &mut Context<RootView>,
+) -> gpui::AnyElement {
+    let t = theme.colors;
+    let row_open = view.state.tool_row_open.contains(&item.key);
+    let status_color = match item.status {
+        CallStatus::Failed => t.error,
+        CallStatus::Pending => t.accent,
+        CallStatus::Done => t.success,
+    };
+    let key = item.key.clone();
+    let toggle_key = key.clone();
+    let copy_text = item.output.clone();
+    let mut row = v_flex().gap(px(2.0)).ml(px(theme.space_4)).child(
+        div()
+            .id(SharedString::from(format!("trow-{key}")))
+            .role(Role::Button)
+            .aria_label(format!(
+                "{} {} - {}",
+                item.verb,
+                item.target,
+                item.status.label()
+            ))
+            .cursor_pointer()
+            .rounded(px(theme.radius_interactive))
+            .px_2()
+            .py_1()
+            .hover(|s| s.bg(t.surface_hover))
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.dispatch(Message::ToggleToolRow(toggle_key.clone()), cx);
+            }))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(theme.space_2))
+                    .items_center()
+                    .child(icon(tool_icon_bytes(&item.name), t.text_secondary))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(t.text_primary)
+                            .child(item.verb.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(t.text_secondary)
+                            .truncate()
+                            .child(item.target.clone()),
+                    )
+                    .children(item.size_label.as_ref().map(|s| {
+                        div()
+                            .text_xs()
+                            .text_color(t.text_secondary)
+                            .child(format!("· {s}"))
+                    }))
+                    .child(div().text_xs().text_color(status_color).child(format!(
+                        "{} {}",
+                        item.status.marker(),
+                        item.status.label()
+                    )))
+                    .child(icon(
+                        block_icon_bytes(if row_open {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        }),
+                        t.text_secondary,
+                    )),
+            ),
+    );
+    if row_open {
+        let shown: String = item.output.chars().take(2_000).collect();
+        let body = if shown.trim().is_empty() {
+            "(no output)".to_string()
+        } else if item.output.chars().count() > 2_000 {
+            format!("{shown}...")
+        } else {
+            shown
+        };
+        row = row.child(
+            v_flex()
+                .ml(px(theme.space_4))
+                .rounded(px(theme.radius_interactive))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.surface_raised)
+                .px_3()
+                .py_2()
+                .gap(px(theme.space_1))
+                .child(
+                    h_flex().w_full().justify_end().child(
+                        div()
+                            .id(SharedString::from(format!("tcopy-{key}")))
+                            .role(Role::Button)
+                            .aria_label("Copy tool output")
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(t.text_secondary)
+                            .child("\u{29c9}")
+                            .on_click(cx.listener(move |_this, _event, _window, cx| {
+                                cx.stop_propagation();
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    copy_text.clone(),
+                                ));
+                            })),
+                    ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .text_xs()
+                        .font_family("monospace")
+                        .text_color(t.text_secondary)
+                        .child(body),
+                ),
+        );
+    }
+    row.into_any_element()
+}

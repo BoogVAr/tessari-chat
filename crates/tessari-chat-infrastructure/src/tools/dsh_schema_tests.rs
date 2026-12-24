@@ -1,0 +1,275 @@
+//! Schema parity tests for the dsh-compatible tool surface.
+
+use super::*;
+use std::path::PathBuf;
+
+fn root(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("dsh-schema-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp root");
+    dir.canonicalize().expect("canonical temp root")
+}
+
+fn spec(name: &str) -> ToolSpec {
+    tool_specs()
+        .into_iter()
+        .find(|s| s.name == name)
+        .unwrap_or_else(|| panic!("missing tool spec {name}"))
+}
+
+#[test]
+fn schema_properties_preserve_dsh_parameter_order_in_raw_json() {
+    for (tool, expected_keys) in [
+        ("read", &["file_path", "offset", "limit"][..]),
+        ("write", &["file_path", "content"][..]),
+        (
+            "edit",
+            &["file_path", "old_string", "new_string", "replace_all"][..],
+        ),
+        (
+            "bash",
+            &["description", "command", "timeoutMs", "workdir"][..],
+        ),
+    ] {
+        let s = spec(tool);
+        let raw = &s.parameters_json;
+        let start =
+            raw.find("\"properties\":{").expect("properties start") + "\"properties\":{".len();
+        let end = raw.find("},\"required\"").expect("properties end");
+        assert!(end > start, "well-formed properties slice for {tool}");
+        let slice = &raw[start..end];
+        let mut prev: Option<usize> = None;
+        for key in expected_keys {
+            let pos = slice
+                .find(&format!("\"{key}\":"))
+                .unwrap_or_else(|| panic!("key {key} present in {tool} properties: {slice}"));
+            if let Some(p) = prev {
+                assert!(
+                    pos > p,
+                    "{tool} property {key} must follow previous in dsh order: {slice}"
+                );
+            }
+            prev = Some(pos);
+        }
+    }
+}
+
+#[test]
+fn tool_specs_offer_exactly_nine_dsh_tools_and_read_skill_ref() {
+    let specs = tool_specs();
+    let mut names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+    names.sort_unstable();
+    let mut expected = vec![
+        "bash",
+        "edit",
+        "glob",
+        "grep",
+        "read",
+        "read_skill_ref",
+        "skill",
+        "todo_write",
+        "write",
+    ];
+    expected.sort_unstable();
+    assert_eq!(
+        names, expected,
+        "offered tool names must be exact dsh set + read_skill_ref"
+    );
+
+    for s in &specs {
+        let schema: serde_json::Value =
+            serde_json::from_str(&s.parameters_json).expect("schema json");
+        assert_eq!(schema["type"], "object", "type for {}", s.name);
+        assert!(
+            schema["properties"].is_object(),
+            "properties for {}",
+            s.name
+        );
+        assert!(
+            schema["required"].is_array(),
+            "required array for {}",
+            s.name
+        );
+        assert!(
+            !s.description.trim().is_empty(),
+            "non-empty description for {}",
+            s.name
+        );
+    }
+
+    let required_of = |name: &str| -> Vec<String> {
+        let sc: serde_json::Value =
+            serde_json::from_str(&spec(name).parameters_json).expect("test expectation");
+        sc["required"]
+            .as_array()
+            .expect("test expectation")
+            .iter()
+            .map(|v| v.as_str().expect("test expectation").to_string())
+            .collect()
+    };
+    assert_eq!(required_of("read"), vec!["file_path"]);
+    assert_eq!(required_of("write"), vec!["file_path", "content"]);
+    assert_eq!(
+        required_of("edit"),
+        vec!["file_path", "old_string", "new_string"]
+    );
+    assert_eq!(required_of("glob"), vec!["pattern"]);
+    assert_eq!(required_of("grep"), vec!["pattern"]);
+    assert_eq!(required_of("bash"), vec!["description", "command"]);
+    assert_eq!(required_of("skill"), vec!["name"]);
+    assert_eq!(required_of("todo_write"), vec!["todos"]);
+    assert_eq!(required_of("read_skill_ref"), vec!["skill"]);
+
+    let read_sc: serde_json::Value =
+        serde_json::from_str(&spec("read").parameters_json).expect("test expectation");
+    assert_eq!(read_sc["properties"]["file_path"]["type"], "string");
+    assert_eq!(read_sc["properties"]["offset"]["type"], "number");
+    assert_eq!(read_sc["properties"]["limit"]["type"], "number");
+    assert!(read_sc["properties"]["limit"]["description"]
+        .as_str()
+        .unwrap_or("")
+        .contains("2000"));
+
+    let todo_sc: serde_json::Value =
+        serde_json::from_str(&spec("todo_write").parameters_json).expect("test expectation");
+    let status_enum = todo_sc["properties"]["todos"]["items"]["properties"]["status"]["enum"]
+        .as_array()
+        .expect("status enum");
+    assert_eq!(status_enum.len(), 3);
+    assert_eq!(status_enum[0], "pending");
+    assert_eq!(status_enum[1], "in_progress");
+    assert_eq!(status_enum[2], "completed");
+
+    let skill_spec = spec("skill");
+    assert_eq!(
+        skill_spec.description,
+        "Load the full instructions for a skill. Call it before acting on a task that names or clearly matches a skill in the session skill catalog."
+    );
+    assert!(spec("write")
+        .description
+        .contains("Create or fully replace"));
+}
+
+#[test]
+fn legacy_invented_tools_are_neither_offered_nor_executed() {
+    let r = root("no-legacy");
+    let wd = r.to_str().expect("test expectation");
+    for gone in [
+        "list_files",
+        "read_file",
+        "write_file",
+        "append_file",
+        "edit_file",
+        "run_command",
+        "get_working_dir",
+        "context_info",
+        "list_skills",
+        "list_skill_refs",
+        "delete_file",
+    ] {
+        assert!(
+            !tool_specs().iter().any(|s| s.name == gone),
+            "legacy tool {gone} must not be offered"
+        );
+        assert!(
+            !is_read_only(gone),
+            "legacy tool {gone} not marked read-only"
+        );
+        let res = execute_tool(gone, r#"{"path":"x.txt","content":"bad"}"#, Some(wd));
+        assert!(
+            res.is_err(),
+            "legacy tool {gone} must refuse execution: {res:?}"
+        );
+    }
+    assert!(
+        !r.join("x.txt").exists(),
+        "deleted write_file handler must not write files"
+    );
+    let _ = std::fs::remove_dir_all(&r);
+}
+
+#[test]
+fn skill_prune_ceiling_keeps_large_skill_bodies_whole() {
+    let body = "instruction text for skill execution\n".repeat(600); // ~22 KB
+    let kept = prune_tool_output_for("skill", &body);
+    assert!(
+        kept.contains("instruction text for skill execution"),
+        "not mid-truncated"
+    );
+    assert!(
+        !kept.contains("omitted"),
+        "skill body under 96000 chars not pruned: {}",
+        kept.len()
+    );
+    let bash_big = "x".repeat(20_000);
+    assert!(prune_tool_output_for("bash", &bash_big).contains("omitted"));
+}
+
+#[test]
+fn todo_write_dsh_todos_summary_and_validation() {
+    let out = execute_tool(
+        "todo_write",
+        r#"{"todos":[{"content":"one","status":"completed"},{"content":"two","status":"in_progress"},{"content":"three","status":"pending"}]}"#,
+        None,
+    )
+    .expect("todo_write ok");
+    assert_eq!(
+        out, "Updated todo list: 1 pending, 1 in progress, 1 completed.",
+        "{out}"
+    );
+
+    assert!(execute_tool(
+        "todo_write",
+        r#"{"todos":[{"content":" ","status":"pending"}]}"#,
+        None
+    )
+    .is_err());
+    assert!(execute_tool(
+        "todo_write",
+        r#"{"todos":[{"content":"dup","status":"pending"},{"content":"dup","status":"completed"}]}"#,
+        None
+    )
+    .is_err());
+}
+
+#[test]
+fn is_read_only_and_describe_call_match_dsh_surface() {
+    let read_only_names = [
+        "glob",
+        "grep",
+        "read",
+        "skill",
+        "todo_write",
+        "read_skill_ref",
+    ];
+    let write_names = ["write", "edit", "bash"];
+    for spec in tool_specs() {
+        let expected = read_only_names.contains(&spec.name.as_str());
+        assert_eq!(
+            is_read_only(&spec.name),
+            expected,
+            "is_read_only mismatch for {} (write_names set {:?})",
+            spec.name,
+            write_names.contains(&spec.name.as_str())
+        );
+    }
+    assert_eq!(
+        describe_call("read", r#"{"file_path":"src/main.rs"}"#),
+        "src/main.rs"
+    );
+    assert_eq!(
+        describe_call("bash", r#"{"description":"List files","command":"ls -la"}"#),
+        "List files"
+    );
+    assert_eq!(
+        describe_call("bash", r#"{"command":"ls -la"}"#),
+        "ls -la",
+        "fallback to command when description absent"
+    );
+    assert_eq!(describe_call("skill", r#"{"name":"rust-dev"}"#), "rust-dev");
+    assert_eq!(describe_call("glob", r#"{"pattern":"**/*.rs"}"#), "**/*.rs");
+    assert_eq!(
+        describe_call("read_skill_ref", r#"{"skill":"demo","file":"a.md"}"#),
+        "demo"
+    );
+}

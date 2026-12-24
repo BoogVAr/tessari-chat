@@ -10,6 +10,7 @@ mod settings;
 mod sidebar;
 mod skills_view;
 mod stats;
+mod tool_blocks_view;
 mod widgets;
 
 pub use models::{Accelerators, LoadPreset, ModelListItem};

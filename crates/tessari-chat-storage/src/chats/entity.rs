@@ -58,6 +58,9 @@ pub(crate) struct MessageEntity {
     /// Completion tokens the engine reported for this message, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion_tokens: Option<u64>,
+    /// Assistant reasoning text preserved for wire `<think>` continuity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
     /// Creation time (unix millis).
     pub created_at_millis: i64,
 }

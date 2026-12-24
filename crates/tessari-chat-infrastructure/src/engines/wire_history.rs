@@ -37,6 +37,9 @@ pub struct WireMessage {
     /// Bound tool call id on `role:"tool"` messages.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// Prior assistant reasoning (`<think>` continuity on Qwen4/Strata templates).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,8 +110,10 @@ fn normalize_wire_arguments(raw: &str) -> String {
         return "{}".to_string();
     }
     match serde_json::from_str::<serde_json::Value>(raw) {
-        Ok(value @ serde_json::Value::Object(_)) => {
-            serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_string())
+        Ok(value) if value.is_object() => {
+            // Preserve original parameter order (dsh expects file_path before content and
+            // description before command); re-serializing a map alphabetizes keys.
+            raw.trim().to_string()
         }
         // Non-object or unparsed arguments ride under "arguments" (Strata tool_arguments).
         Ok(other) => serde_json::to_string(&ArgsWrapValue { arguments: other })
@@ -140,6 +145,40 @@ fn decode_turn(payload: &str) -> Option<(String, Vec<RecordedCall>)> {
     }
 }
 
+/// Decodes a persisted `⚒ ...` tool-turn row into `(preamble, [DecodedToolCall])`.
+///
+/// Returns `None` when `record` is not a `⚒` row with a JSON object/array payload;
+/// callers that still want the text of a malformed legacy row fall back to stripping `⚒`.
+/// One decoded tool call from a persisted `⚒` record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedToolCall {
+    /// Engine tool call id when recorded.
+    pub id: Option<String>,
+    /// Tool name.
+    pub name: String,
+    /// Arguments JSON string in recorded parameter order.
+    pub arguments: String,
+}
+
+/// Decoded persisted tool turn: `(preamble text, ordered calls)`.
+pub type DecodedToolTurn = (String, Vec<DecodedToolCall>);
+
+pub fn decode_tool_turn_record(record: &str) -> Option<DecodedToolTurn> {
+    let payload = record.strip_prefix("\u{2692}")?;
+    let (preamble, calls) = decode_turn(payload.trim())?;
+    Some((
+        preamble,
+        calls
+            .into_iter()
+            .map(|call| DecodedToolCall {
+                id: call.id,
+                name: call.name,
+                arguments: call.arguments,
+            })
+            .collect(),
+    ))
+}
+
 fn tool_message(content: &str, id: &str) -> WireMessage {
     WireMessage {
         role: "tool".to_string(),
@@ -150,6 +189,7 @@ fn tool_message(content: &str, id: &str) -> WireMessage {
         }),
         tool_calls: None,
         tool_call_id: Some(id.to_string()),
+        reasoning_content: None,
     }
 }
 
@@ -173,6 +213,7 @@ pub(super) fn build_wire_messages(messages: &[ChatMessage]) -> Vec<WireMessage> 
             content: Some(merged),
             tool_calls: None,
             tool_call_id: None,
+            reasoning_content: None,
         });
     }
 
@@ -199,6 +240,11 @@ pub(super) fn build_wire_messages(messages: &[ChatMessage]) -> Vec<WireMessage> 
                     content: Some(message.content().to_string()),
                     tool_calls: None,
                     tool_call_id: None,
+                    reasoning_content: if message.role() == Role::Assistant {
+                        message.reasoning().map(str::to_string)
+                    } else {
+                        None
+                    },
                 });
             }
             index += 1;
@@ -212,6 +258,7 @@ pub(super) fn build_wire_messages(messages: &[ChatMessage]) -> Vec<WireMessage> 
                     content: Some(preamble),
                     tool_calls: None,
                     tool_call_id: None,
+                    reasoning_content: message.reasoning().map(str::to_string),
                 });
             }
             index += 1;
@@ -256,6 +303,7 @@ pub(super) fn build_wire_messages(messages: &[ChatMessage]) -> Vec<WireMessage> 
             },
             tool_calls: Some(tool_calls),
             tool_call_id: None,
+            reasoning_content: message.reasoning().map(str::to_string),
         });
 
         // Gather the contiguous run of stored tool results immediately after

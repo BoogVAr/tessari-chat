@@ -168,6 +168,41 @@ fn test_wire_arguments_are_always_valid_json_object_strings() {
 }
 
 #[test]
+fn wire_arguments_preserve_model_parameter_order_verbatim() {
+    let row = encode_tool_turn_record(
+        "",
+        &[
+            (
+                "c_w".to_string(),
+                "write".to_string(),
+                r#"{"file_path":"a.py","content":"print(1)"}"#.to_string(),
+            ),
+            (
+                "c_b".to_string(),
+                "bash".to_string(),
+                r#"{"description":"List files","command":"ls"}"#.to_string(),
+            ),
+        ],
+    );
+    let wire = build_wire_messages(&[
+        make(Role::User, "write then list"),
+        make(Role::Assistant, &row),
+        make(Role::System, "[tool write a.py] ok"),
+        make(Role::System, "[tool bash List files] ok"),
+    ]);
+    let calls = wire[1].tool_calls.as_ref().expect("tool_calls");
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].function.arguments, r#"{"file_path":"a.py","content":"print(1)"}"#,
+        "write arguments must keep file_path before content on wire history replay"
+    );
+    assert_eq!(
+        calls[1].function.arguments, r#"{"description":"List files","command":"ls"}"#,
+        "bash arguments must keep description before command on wire history replay"
+    );
+}
+
+#[test]
 fn test_empty_tool_output_gets_placeholder_and_bracket_target_keeps_output() {
     let wire = build_wire_messages(&[
         make(Role::User, "run"),
@@ -210,4 +245,98 @@ fn test_swapped_results_of_different_tools_reorder_to_match_their_calls() {
     assert_eq!(wire[2].content.as_deref(), Some("READ_RESULT"));
     assert_eq!(wire[3].tool_call_id.as_deref(), Some("c_list"));
     assert_eq!(wire[3].content.as_deref(), Some("LIST_RESULT"));
+}
+
+#[test]
+fn assistant_reasoning_content_reaches_wire_for_plain_and_tool_turns_only() {
+    let turn = encode_tool_turn_record(
+        "Let me check",
+        &[(
+            "c1".to_string(),
+            "read".to_string(),
+            r#"{"file_path":"a.txt"}"#.to_string(),
+        )],
+    );
+    let messages = vec![
+        make(Role::User, "question").with_reasoning("user must not leak reasoning"),
+        make(Role::Assistant, &turn).with_reasoning("reasoning on tool turn"),
+        make(Role::System, "[tool read a.txt] body"),
+        make(Role::Assistant, "final answer").with_reasoning("final thinking"),
+    ];
+    let wire = build_wire_messages(&messages);
+    assert_eq!(wire[0].role, "user");
+    assert_eq!(
+        wire[0].reasoning_content, None,
+        "user row never gets reasoning_content"
+    );
+    assert_eq!(wire[1].role, "assistant");
+    assert_eq!(
+        wire[1].reasoning_content.as_deref(),
+        Some("reasoning on tool turn")
+    );
+    assert_eq!(wire[2].role, "tool");
+    assert_eq!(
+        wire[2].reasoning_content, None,
+        "tool result never gets reasoning_content"
+    );
+    let last = wire.last().expect("final assistant row");
+    assert_eq!(last.reasoning_content.as_deref(), Some("final thinking"));
+    let json = serde_json::to_string(&wire[1]).expect("serialize");
+    assert!(
+        json.contains("\"reasoning_content\":\"reasoning on tool turn\""),
+        "{json}"
+    );
+    let sys_json = serde_json::to_string(&wire[0]).expect("serialize user");
+    assert!(
+        !sys_json.contains("reasoning_content"),
+        "skip when None: {sys_json}"
+    );
+}
+
+#[test]
+fn decode_tool_turn_record_round_trips_preamble_ids_and_argument_order() {
+    let calls = vec![
+        (
+            "call_1".to_string(),
+            "write".to_string(),
+            r#"{"file_path":"a.py","content":"print(1)"}"#.to_string(),
+        ),
+        (
+            "call_2".to_string(),
+            "bash".to_string(),
+            r#"{"description":"List files","command":"ls"}"#.to_string(),
+        ),
+    ];
+    let encoded = encode_tool_turn_record("I'll create a.py and list files.", &calls);
+    let (preamble, decoded) = decode_tool_turn_record(&encoded).expect("decodable turn");
+    assert_eq!(preamble, "I'll create a.py and list files.");
+    assert_eq!(decoded.len(), 2);
+    assert_eq!(decoded[0].id.as_deref(), Some("call_1"));
+    assert_eq!(decoded[0].name, "write");
+    assert_eq!(
+        decoded[0].arguments, r#"{"file_path":"a.py","content":"print(1)"}"#,
+        "arguments keep file_path before content verbatim"
+    );
+    assert_eq!(decoded[1].name, "bash");
+    assert_eq!(
+        decoded[1].arguments, r#"{"description":"List files","command":"ls"}"#,
+        "arguments keep description before command verbatim"
+    );
+}
+
+#[test]
+fn decode_tool_turn_record_handles_legacy_array_and_rejects_non_records() {
+    let legacy = encode_tool_turn_record(
+        "",
+        &[("".to_string(), "read".to_string(), "{}".to_string())],
+    );
+    let (preamble, calls) = decode_tool_turn_record(&legacy).expect("legacy array decodes");
+    assert_eq!(preamble, "");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].id, None);
+    assert_eq!(calls[0].name, "read");
+    assert_eq!(calls[0].arguments, "{}");
+
+    assert_eq!(decode_tool_turn_record("plain assistant text"), None);
+    assert_eq!(decode_tool_turn_record("\u{2692} not json"), None);
 }

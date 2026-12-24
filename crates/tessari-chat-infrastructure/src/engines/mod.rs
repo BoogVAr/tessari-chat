@@ -24,4 +24,4 @@ pub use mlx::{resolve_python, MlxEngine};
 pub use openai::OpenAiCompatibleEngine;
 pub use registry::EngineRegistry;
 pub use strata::{resolve_strata, StrataDrafting, StrataEngine, StrataOptions};
-pub use wire_history::encode_tool_turn_record;
+pub use wire_history::{decode_tool_turn_record, encode_tool_turn_record, DecodedToolCall};

@@ -199,6 +199,7 @@ async fn stream_round(
     use std::sync::atomic::Ordering;
 
     let mut text = String::new();
+    let mut reasoning = String::new();
     let mut native_calls: Vec<RoundCall> = Vec::new();
     let mut stream_unread = false;
     let mut finish_reason: Option<String> = None;
@@ -216,6 +217,7 @@ async fn stream_round(
                 finish_reason,
                 prompt_tokens,
                 completion_tokens,
+                reasoning,
             });
         }
         let next = stream.next().await;
@@ -230,6 +232,7 @@ async fn stream_round(
                 finish_reason,
                 prompt_tokens,
                 completion_tokens,
+                reasoning,
             });
         }
         match event {
@@ -238,6 +241,7 @@ async fn stream_round(
                 send(Ok(StreamEvent::Token(delta)));
             }
             Ok(EngineEvent::Reasoning { delta }) => {
+                reasoning.push_str(&delta);
                 send(Ok(StreamEvent::Reasoning(delta)));
             }
             Ok(EngineEvent::ToolCall {
@@ -280,6 +284,24 @@ async fn stream_round(
                 }));
             }
             Ok(EngineEvent::Done) => break,
+            Ok(EngineEvent::ToolDraft {
+                index,
+                name,
+                target,
+                bytes,
+                lines,
+                tail,
+                ..
+            }) => {
+                send(Ok(StreamEvent::ToolDraft {
+                    index,
+                    name,
+                    target,
+                    bytes,
+                    lines,
+                    tail,
+                }));
+            }
             Err(error) => return Err(error.to_string()),
         }
     }
@@ -309,6 +331,7 @@ async fn stream_round(
             finish_reason,
             prompt_tokens,
             completion_tokens,
+            reasoning,
         });
     }
     Ok(RoundOutcome {
@@ -318,6 +341,7 @@ async fn stream_round(
         finish_reason,
         prompt_tokens,
         completion_tokens,
+        reasoning,
     })
 }
 
@@ -331,8 +355,34 @@ async fn append_chat_row(
     prompt_tokens: u64,
     completion_tokens: u64,
 ) -> std::result::Result<(), String> {
+    append_chat_row_with_reasoning(
+        chats,
+        chat_id,
+        role,
+        content,
+        prompt_tokens,
+        completion_tokens,
+        "",
+    )
+    .await
+}
+
+async fn append_chat_row_with_reasoning(
+    chats: &tessari_chat_storage::chats::ChatService,
+    chat_id: ChatId,
+    role: Role,
+    content: String,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    reasoning: &str,
+) -> std::result::Result<(), String> {
+    let reasoning_opt = if reasoning.trim().is_empty() {
+        None
+    } else {
+        Some(reasoning.to_string())
+    };
     let message = chats
-        .append_message(chat_id, role, content, Vec::new())
+        .append_message_with_reasoning(chat_id, role, content, Vec::new(), reasoning_opt)
         .await
         .map_err(|error| error.to_string())?;
     if completion_tokens > 0 {
@@ -691,22 +741,23 @@ impl StorageStore {
     }
 }
 
-/// Parses todo_write arguments (`{"tasks": [{content, status}]}`) into the
-/// checklist items shown in the chat; unknown shapes yield an empty list.
+/// Parses todo_write arguments (dsh `{"todos": [{content, status}]}`, plus legacy `tasks`)
+/// into checklist items; unknown shapes yield an empty list.
 fn parse_todo_tasks(arguments: &str) -> Vec<tessari_chat_ui::TaskItem> {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(arguments) else {
         return Vec::new();
     };
     value
-        .get("tasks")
+        .get("todos")
+        .or_else(|| value.get("tasks"))
         .and_then(serde_json::Value::as_array)
         .map(|items| {
             items
                 .iter()
                 .filter_map(|item| {
                     let content = item.get("content")?.as_str()?.to_string();
-                    let done =
-                        item.get("status").and_then(serde_json::Value::as_str) == Some("done");
+                    let status = item.get("status").and_then(serde_json::Value::as_str);
+                    let done = matches!(status, Some("completed") | Some("done"));
                     Some(tessari_chat_ui::TaskItem { content, done })
                 })
                 .collect()
@@ -727,25 +778,26 @@ fn tool_result_message(name: &str, arguments: &str, output: &str) -> String {
     }
 }
 
-/// Formats the skills registry as one ephemeral system note so the model
-/// knows which skills exist and where each SKILL.md lives.
+/// Formats the registered skills as Strata's `dsh-tool-skill` `<available_skills>`
+/// `<system-reminder>` catalog (loaded via the 1-step `skill` tool, never folder probing).
 fn skills_context_note(records: &[tessari_chat_storage::skills::SkillRecord]) -> String {
-    let items: Vec<String> = records
+    let entries: Vec<String> = records
         .iter()
-        .map(|record| {
-            format!(
-                "{} — {} [{}] {}",
-                record.name,
-                record.description,
-                record.source.as_str(),
-                record.path
-            )
-        })
+        .map(|record| format!("- `{}`: {}", record.name, record.description))
         .collect();
-    format!(
-        "[system] Available skills (read the SKILL.md in a skill's folder to use it): {}",
-        items.join("; ")
-    )
+    [
+        "<system-reminder>".to_string(),
+        "A skill is a reusable set of task-specific instructions. The following skills are available in this session:".to_string(),
+        String::new(),
+        "<available_skills>".to_string(),
+        entries.join("\n"),
+        "</available_skills>".to_string(),
+        String::new(),
+        "If the user names a skill, or the task clearly matches a skill's description, call the `skill` tool with the exact skill name before taking task actions. Load all applicable skills, then follow their full instructions. This catalog contains summaries only; do not infer or follow a skill's instructions until it has been loaded.".to_string(),
+        "A user may also invoke a skill directly; its <skill_content> block then appears in this conversation. Follow it, and do not call the `skill` tool again for that skill. To read additional reference files inside a skill folder, use `read_skill_ref` with `skill` and `file` (e.g. `references/<file>.md`).".to_string(),
+        "</system-reminder>".to_string(),
+    ]
+    .join("\n")
 }
 
 async fn refresh_skills_inner(
@@ -2135,6 +2187,7 @@ impl ChatStore for StorageStore {
         // read_skill_ref) answer from; filled when the stream worker reads
         // the skills table for the ephemeral note.
         let mut skill_entries: Vec<tessari_chat_infrastructure::tools::SkillEntry> = Vec::new();
+        let fallback_model_label = self.engine_id.as_str().to_string();
         // Events are forwarded as they arrive (live tokens), not collected:
         // the worker sends into the channel right after each engine event.
         let (sender, receiver) = futures::channel::mpsc::unbounded();
@@ -2148,11 +2201,11 @@ impl ChatStore for StorageStore {
                 }
                 let _ = sender.unbounded_send(event);
             };
-            let (engine, engine_id) = {
+            let (engine, engine_id, active_label) = {
                 let active = active_slot.read().await;
                 match &active.engine {
-                    Some(engine) => (engine.clone(), active.id.clone()),
-                    None => fallback,
+                    Some(engine) => (engine.clone(), active.id.clone(), active.label.clone()),
+                    None => (fallback.0.clone(), fallback.1.clone(), String::new()),
                 }
             };
             if let Err(error) = chats
@@ -2170,7 +2223,7 @@ impl ChatStore for StorageStore {
                     return;
                 }
             };
-            let model = chat.title().to_string();
+            let model = request_model_name(&active_label, &fallback_model_label);
             // Agent loop: the model may call tools; each call is executed
             // inside the chat's working directory and fed back as a system
             // message, until a round produces no tool calls (bounded).
@@ -2266,15 +2319,18 @@ impl ChatStore for StorageStore {
                 // block (user prompt, agent prompt matching mode, skills, skill
                 // command); wire_history merges contiguous leading System rows.
                 let mut standing_texts: Vec<String> = Vec::new();
-                if !app_settings.system_prompt.trim().is_empty()
-                    && !history.first().is_some_and(|message| message.role() == Role::System)
-                {
-                    standing_texts.push(app_settings.system_prompt.clone());
-                }
-                if let Some(agent_prompt) =
+                // Built-in system prompt ALWAYS first; Settings prompt is additional
+                // (never replaces built-in, never skipped because a System row exists).
+                if let Some(builtin_prompt) =
                     crate::loop_guard::agent_system_prompt_for(mode, working_dir.as_deref())
                 {
-                    standing_texts.push(agent_prompt);
+                    standing_texts.push(builtin_prompt);
+                }
+                if !app_settings.system_prompt.trim().is_empty() {
+                    standing_texts.push(format!(
+                        "Additional user instructions:\n{}",
+                        app_settings.system_prompt.trim()
+                    ));
                 }
                 if let Some(note) = &skills_note {
                     standing_texts.push(note.clone());
@@ -2391,13 +2447,14 @@ impl ChatStore for StorageStore {
 
                 if outcome.calls.is_empty() && !outcome.unread {
                     if !outcome.text.trim().is_empty() {
-                        if let Err(error) = append_chat_row(
+                        if let Err(error) = append_chat_row_with_reasoning(
                             &chats,
                             chat_id,
                             Role::Assistant,
                             outcome.text.clone(),
                             outcome.prompt_tokens,
                             outcome.completion_tokens,
+                            &outcome.reasoning,
                         )
                         .await
                         {
@@ -2440,8 +2497,14 @@ impl ChatStore for StorageStore {
                             &outcome.text,
                             &triples,
                         );
-                    if let Err(error) = append_chat_row(
-                        &chats, chat_id, Role::Assistant, calls_line, 0, 0,
+                    if let Err(error) = append_chat_row_with_reasoning(
+                        &chats,
+                        chat_id,
+                        Role::Assistant,
+                        calls_line,
+                        0,
+                        0,
+                        &outcome.reasoning,
                     )
                     .await
                     {
@@ -2478,19 +2541,12 @@ impl ChatStore for StorageStore {
                             crate::loop_guard::no_such_tool_correction(name, &declared_names)
                         )
                     } else if name == "todo_write" {
-                        send(Ok(StreamEvent::TodoList(parse_todo_tasks(arguments))));
-                        "ok".to_string()
-                    } else if name == "context_info" {
-                        let window = engine.context_window().unwrap_or(0);
-                        let used = last_prompt_tokens;
-                        if window == 0 {
-                            format!("context window size unknown; last request sent {used} tokens")
-                        } else {
-                            let free = window.saturating_sub(used);
-                            let pct = used.saturating_mul(100) / window.max(1);
-                            format!(
-                                "context window: {window} tokens total; {used} used ({pct}%), {free} free. The last request sent {used} tokens."
-                            )
+                        match tessari_chat_infrastructure::tools::execute_todo_write_or_summary(arguments) {
+                            Ok(summary) => {
+                                send(Ok(StreamEvent::TodoList(parse_todo_tasks(arguments))));
+                                summary
+                            }
+                            Err(error) => format!("error: {error}"),
                         }
                     } else {
                         let read_only = tessari_chat_infrastructure::tools::is_read_only(name);
@@ -2593,7 +2649,7 @@ impl ChatStore for StorageStore {
                     };
                     let failed = crate::loop_guard::is_tool_error_result(name, &output);
                     let pruned =
-                        tessari_chat_infrastructure::tools::prune_tool_output(&output);
+                        tessari_chat_infrastructure::tools::prune_tool_output_for(name, &output);
                     let detail = if failed {
                         let cut = pruned
                             .char_indices()
@@ -2705,13 +2761,22 @@ impl ChatStore for StorageStore {
     }
 }
 
+fn request_model_name(active_label: &str, fallback: &str) -> String {
+    let label = active_label.trim();
+    if label.is_empty() {
+        fallback.to_string()
+    } else {
+        label.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::skills_context_note;
+    use super::{request_model_name, skills_context_note};
     use tessari_chat_storage::skills::{SkillRecord, SkillSource};
 
     #[test]
-    fn skills_note_lists_every_record_with_its_path() {
+    fn skills_note_renders_dsh_available_skills_catalog() {
         let records = vec![
             SkillRecord {
                 id: "system:skills/review".to_string(),
@@ -2729,8 +2794,53 @@ mod tests {
             },
         ];
         let note = skills_context_note(&records);
-        assert!(note.contains("review — Reviews code [system] skills/review"));
-        assert!(note.contains("notes — Note taking [custom] /opt/notes"));
+        assert!(note.contains("<system-reminder>"), "{note}");
+        assert!(note.contains("<available_skills>"), "{note}");
+        assert!(note.contains("- `review`: Reviews code"), "{note}");
+        assert!(note.contains("- `notes`: Note taking"), "{note}");
+        assert!(
+            note.contains("call the `skill` tool with the exact skill name"),
+            "{note}"
+        );
+        assert!(
+            note.contains("read_skill_ref"),
+            "mentions reference reading: {note}"
+        );
+        assert!(
+            !note.contains("read the SKILL.md in a skill's folder"),
+            "no filesystem-probing hint: {note}"
+        );
+    }
+
+    #[test]
+    fn every_offered_tool_schema_has_a_specific_monochrome_svg_icon() {
+        let specs = tessari_chat_infrastructure::tools::tool_specs();
+        assert_eq!(specs.len(), 9);
+        for spec in specs {
+            let stem = tessari_chat_ui::tool_icons::icon_asset_for_tool(&spec.name);
+            assert_ne!(stem, "tool", "{} must map to a specific icon", spec.name);
+            let svg = std::str::from_utf8(tessari_chat_ui::tool_icons::tool_icon_bytes(&spec.name))
+                .expect("utf8 svg");
+            assert!(svg.contains(r#"viewBox="0 0 24 24""#));
+            assert!(svg.contains(r#"stroke="currentColor""#));
+            assert!(!svg.contains('#'));
+        }
+    }
+
+    #[test]
+    fn request_model_uses_loaded_model_label_not_chat_title() {
+        assert_eq!(
+            request_model_name("qwen4-35b-a3b-compact", "fallback-model"),
+            "qwen4-35b-a3b-compact"
+        );
+        assert_eq!(
+            request_model_name("   ", "fallback-model"),
+            "fallback-model"
+        );
+        assert_ne!(
+            request_model_name("loaded-label", "Привет! Загрузи пож"),
+            "Привет! Загрузи пож"
+        );
     }
 }
 
@@ -2749,6 +2859,19 @@ mod todo_tests {
         assert_eq!(tasks[1].content, "write summary");
         assert!(parse_todo_tasks("not json").is_empty());
         assert!(parse_todo_tasks(r#"{"tasks":"nope"}"#).is_empty());
+        assert!(parse_todo_tasks(r#"{"tasks":"nope"}"#).is_empty());
+    }
+
+    #[test]
+    fn parses_dsh_todos_completed_in_progress_pending_statuses() {
+        let tasks = parse_todo_tasks(
+            r#"{"todos":[{"content":"scan","status":"completed"},{"content":"build","status":"in_progress"},{"content":"test","status":"pending"}]}"#,
+        );
+        assert_eq!(tasks.len(), 3);
+        assert!(tasks[0].done, "completed maps to done=true");
+        assert!(!tasks[1].done, "in_progress maps to done=false");
+        assert!(!tasks[2].done, "pending maps to done=false");
+        assert_eq!(tasks[1].content, "build");
     }
 }
 

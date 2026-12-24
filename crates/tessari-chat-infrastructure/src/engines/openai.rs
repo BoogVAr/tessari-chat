@@ -116,7 +116,7 @@ struct ApiTool<'a> {
 struct ApiToolFunction<'a> {
     name: &'a str,
     description: &'a str,
-    parameters: serde_json::Value,
+    parameters: crate::tools::schema_json::ToolSchemaParams,
 }
 
 /// Builds OpenAI wire messages from persisted history via the shared Strata
@@ -210,8 +210,7 @@ impl Engine for OpenAiCompatibleEngine {
                 function: ApiToolFunction {
                     name: &tool.name,
                     description: &tool.description,
-                    parameters: serde_json::from_str(&tool.parameters_json)
-                        .unwrap_or_else(|_| serde_json::json!({"type": "object"})),
+                    parameters: serde_json::from_str(&tool.parameters_json).unwrap_or_default(),
                 },
             })
             .collect();
@@ -249,7 +248,7 @@ impl Engine for OpenAiCompatibleEngine {
                 >,
                 parser: SseParser,
                 pending: std::collections::VecDeque<CoreResult<EngineEvent>>,
-                decoder: StreamDecoder,
+                decoder: Box<StreamDecoder>,
                 done_reading: bool,
                 /// Whether any content/usage/tool fragment arrived — an HTTP 200
                 /// with an empty body must not pass for a finished reply.
@@ -286,7 +285,7 @@ impl Engine for OpenAiCompatibleEngine {
                                                 bytes: Box::pin(response.bytes_stream()),
                                                 parser: SseParser::new(),
                                                 pending: std::collections::VecDeque::new(),
-                                                decoder: StreamDecoder::default(),
+                                                decoder: Box::new(StreamDecoder::default()),
                                                 done_reading: false,
                                                 saw_output: false,
                                                 raw_head: String::new(),
@@ -416,6 +415,8 @@ type BufferedToolCall = (Option<String>, Option<String>, String);
 #[derive(Default)]
 struct StreamDecoder {
     tool_calls: std::collections::BTreeMap<u64, BufferedToolCall>,
+    drafts: std::collections::BTreeMap<u64, tessari_chat_core::engines::ToolDraft>,
+    last_draft_emit: std::collections::BTreeMap<u64, std::time::Instant>,
     finish_reason: Option<String>,
     unread_marker: bool,
     flushed: bool,
@@ -439,6 +440,15 @@ impl StreamDecoder {
         output: &mut std::collections::VecDeque<CoreResult<EngineEvent>>,
         data: &str,
     ) -> ChunkOutcome {
+        self.push_at(output, data, std::time::Instant::now())
+    }
+
+    fn push_at(
+        &mut self,
+        output: &mut std::collections::VecDeque<CoreResult<EngineEvent>>,
+        data: &str,
+        now: std::time::Instant,
+    ) -> ChunkOutcome {
         if self.failed {
             return ChunkOutcome { output: false };
         }
@@ -460,6 +470,7 @@ impl StreamDecoder {
                     return ChunkOutcome { output: true };
                 }
                 let mut saw_output = false;
+                let mut draft_deltas: Vec<(u64, String)> = Vec::new();
                 if chunk.strata_unread_tool_markup.is_some() {
                     self.unread_marker = true;
                     saw_output = true;
@@ -514,9 +525,51 @@ impl StreamDecoder {
                                     function.arguments.filter(|args| !args.is_empty())
                                 {
                                     entry.2.push_str(&arguments);
+                                    draft_deltas.push((index, arguments));
                                 }
                             }
                         }
+                    }
+                }
+                // Live ToolDraft snapshots: latest-value coalesced at most once per 300 ms
+                // per stream index using injected clock `now` (deterministic tests).
+                // Loss accounting: drafts are advisory UI progress only; every complete
+                // tool call is still delivered exactly once in `finalize` as `ToolCall`.
+                for (index, args_delta) in draft_deltas {
+                    let Some((id_so_far, name_so_far, _)) = self.tool_calls.get(&index) else {
+                        continue;
+                    };
+                    let id_for_event = id_so_far.clone().unwrap_or_default();
+                    let name_for_event = name_so_far.clone().unwrap_or_default();
+                    let draft = self
+                        .drafts
+                        .entry(index)
+                        .or_insert_with(|| tessari_chat_core::engines::ToolDraft::new(""));
+                    draft.add(&args_delta);
+                    draft.set_name(&name_for_event);
+                    let due = self
+                        .last_draft_emit
+                        .get(&index)
+                        .map(|prev| {
+                            now.saturating_duration_since(*prev)
+                                >= std::time::Duration::from_millis(300)
+                        })
+                        .unwrap_or(true);
+                    if due {
+                        let bytes = draft.bytes();
+                        let lines = draft.lines();
+                        let target = draft.target().to_string();
+                        let tail = draft.tail_lines(3).join("\n");
+                        output.push_back(Ok(EngineEvent::ToolDraft {
+                            index,
+                            id: id_for_event,
+                            name: name_for_event,
+                            target,
+                            bytes,
+                            lines,
+                            tail,
+                        }));
+                        self.last_draft_emit.insert(index, now);
                     }
                 }
                 ChunkOutcome { output: saw_output }
@@ -567,6 +620,8 @@ impl StreamDecoder {
             }));
             self.emitted_tool_calls += 1;
         }
+        self.drafts.clear();
+        self.last_draft_emit.clear();
         if unread > 0 || self.unread_marker {
             self.unread_seen = true;
             output.push_back(Ok(EngineEvent::UnreadToolCall));
@@ -583,6 +638,34 @@ impl StreamDecoder {
 mod tests {
     use tessari_chat_core::chats::{ChatMessage, Role};
     use tessari_chat_types::ChatId;
+
+    #[test]
+    fn api_tool_serialization_keeps_dsh_property_order() {
+        let spec = crate::tools::tool_specs()
+            .into_iter()
+            .find(|s| s.name == "write")
+            .expect("write spec exists");
+        let parameters = serde_json::from_str(&spec.parameters_json).expect("valid params");
+        let tool = super::ApiToolFunction {
+            name: &spec.name,
+            description: &spec.description,
+            parameters,
+        };
+        let serialized = serde_json::to_string(&tool).expect("serialize tool function");
+        let start = serialized
+            .find("\"properties\":{")
+            .expect("properties start")
+            + "\"properties\":{".len();
+        let end = serialized.find("},\"required\"").expect("properties end");
+        assert!(end > start, "well-formed properties slice: {serialized}");
+        let slice = &serialized[start..end];
+        let fp = slice.find("\"file_path\":").expect("file_path key");
+        let ct = slice.find("\"content\":").expect("content key");
+        assert!(
+            fp < ct,
+            "HTTP tool schema must keep file_path before content, got: {slice}"
+        );
+    }
 
     fn make(role: Role, content: &str) -> ChatMessage {
         ChatMessage::new(
@@ -696,22 +779,41 @@ mod tests {
         let saw1 = decoder.push(&mut output, first).output;
         let saw2 = decoder.push(&mut output, second).output;
         assert!(saw1 && saw2, "tool fragments count as output");
-        assert!(output.is_empty(), "no tool event before stream finalizes");
+        assert!(
+            output
+                .iter()
+                .all(|e| !matches!(e, Ok(EngineEvent::ToolCall { .. }))),
+            "no ToolCall before stream finalizes (live ToolDraft previews are allowed)"
+        );
+        assert!(
+            output
+                .iter()
+                .any(|e| matches!(e, Ok(EngineEvent::ToolDraft { .. }))),
+            "live ToolDraft preview emitted while call streams"
+        );
         decoder.finalize(&mut output);
-        match output.pop_front() {
-            Some(Ok(EngineEvent::ToolCall {
+        let remaining: Vec<_> = output
+            .into_iter()
+            .filter(|e| !matches!(e, Ok(EngineEvent::ToolDraft { .. })))
+            .collect();
+        assert_eq!(
+            remaining.len(),
+            2,
+            "one ToolCall then Done after filtering drafts: {remaining:?}"
+        );
+        match &remaining[0] {
+            Ok(EngineEvent::ToolCall {
                 id,
                 name,
                 arguments,
-            })) => {
+            }) => {
                 assert_eq!(id, "call_1");
                 assert_eq!(name, "run_command");
                 assert_eq!(arguments, r#"{"command": "ls -la"}"#);
             }
             other => panic!("expected ToolCall, got {other:?}"),
         }
-        assert!(matches!(output.pop_front(), Some(Ok(EngineEvent::Done))));
-        assert!(output.is_empty());
+        assert!(matches!(remaining[1], Ok(EngineEvent::Done)));
     }
 
     #[test]
@@ -725,12 +827,25 @@ mod tests {
         decoder.push(&mut output, "[DONE]");
         assert!(decoder.done_emitted);
         assert!(decoder.tool_calls.is_empty(), "buffer drained at [DONE]");
-        match output.pop_front() {
-            Some(Ok(EngineEvent::ToolCall { name, .. })) => assert_eq!(name, "run_command"),
-            other => panic!("ToolCall must come first: {other:?}"),
+        let completion_events: Vec<_> = output
+            .iter()
+            .filter(|e| !matches!(e, Ok(EngineEvent::ToolDraft { .. })))
+            .collect();
+        assert_eq!(completion_events.len(), 2);
+        match &completion_events[0] {
+            Ok(EngineEvent::ToolCall { name, .. }) => assert_eq!(name, "run_command"),
+            other => panic!("ToolCall must be first completion event: {other:?}"),
         }
-        assert!(matches!(output.pop_front(), Some(Ok(EngineEvent::Done))));
-        assert!(output.is_empty());
+        assert!(matches!(completion_events[1], Ok(EngineEvent::Done)));
+        // All ToolDraft previews precede ToolCall (never interleaved after flush begins).
+        let mut seen_call = false;
+        for ev in output.iter().flatten() {
+            if matches!(ev, EngineEvent::ToolCall { .. }) {
+                seen_call = true;
+            } else if matches!(ev, EngineEvent::ToolDraft { .. }) {
+                assert!(!seen_call, "no ToolDraft emitted after ToolCall");
+            }
+        }
     }
 
     #[test]
@@ -743,7 +858,7 @@ mod tests {
             function: ApiToolFunction {
                 name: "list_files",
                 description: "Lists files",
-                parameters: serde_json::json!({"type": "object"}),
+                parameters: Default::default(),
             },
         };
         let json = serde_json::to_value(&tool).expect("tool serializes");
@@ -759,6 +874,7 @@ mod tests {
             content: Some("hi".to_string()),
             tool_calls: None,
             tool_call_id: None,
+            reasoning_content: None,
         };
         let none = ApiRequest {
             model: "m",
@@ -799,5 +915,98 @@ mod tests {
                 other => panic!("unexpected event for {field}: {other:?}"),
             }
         }
+    }
+
+    fn args_chunk(arguments: &str, first: bool) -> String {
+        let call = if first {
+            serde_json::json!({"index": 0, "id": "call_0", "type": "function", "function": {"name": "write", "arguments": arguments}})
+        } else {
+            serde_json::json!({"index": 0, "function": {"arguments": arguments}})
+        };
+        serde_json::json!({"choices": [{"delta": {"tool_calls": [call]}}]}).to_string()
+    }
+
+    #[test]
+    fn tool_draft_emission_throttles_at_300ms_with_injected_clock_and_delivers_final_call() {
+        let base = std::time::Instant::now();
+        let mut dec = StreamDecoder::default();
+        let mut out = std::collections::VecDeque::new();
+
+        dec.push_at(
+            &mut out,
+            &args_chunk(r#"{"file_path":"a.txt","content":"hello"#, true),
+            base,
+        );
+        let drafts1: Vec<_> = out
+            .iter()
+            .filter_map(|e| match e {
+                Ok(EngineEvent::ToolDraft { bytes, target, .. }) => Some((*bytes, target.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            drafts1,
+            vec![(5, "a.txt".to_string())],
+            "first draft emitted immediately: {drafts1:?}"
+        );
+
+        // +100ms: throttled (<300ms) — no ToolDraft emitted.
+        dec.push_at(
+            &mut out,
+            &args_chunk(" world", false),
+            base + std::time::Duration::from_millis(100),
+        );
+        let count_after_100 = out
+            .iter()
+            .filter(|e| matches!(e, Ok(EngineEvent::ToolDraft { .. })))
+            .count();
+        assert_eq!(count_after_100, 1, "throttled below 300ms");
+
+        // +350ms: emitted with updated bytes/lines.
+        dec.push_at(
+            &mut out,
+            &args_chunk(r#"\nmore"#, false),
+            base + std::time::Duration::from_millis(350),
+        );
+        let drafts2: Vec<(u64, u64, String)> = out
+            .iter()
+            .filter_map(|e| match e {
+                Ok(EngineEvent::ToolDraft {
+                    bytes, lines, tail, ..
+                }) => Some((*bytes, *lines, tail.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(drafts2.len(), 2, "second draft after 300ms: {drafts2:?}");
+        assert_eq!(drafts2[1].0, 16, "bytes of 'hello world\\nmore'");
+        assert_eq!(drafts2[1].1, 2, "two lines");
+
+        // Close arguments and stream end: final ToolCall must arrive once with full JSON.
+        dec.push_at(
+            &mut out,
+            &args_chunk(r#""}"#, false),
+            base + std::time::Duration::from_millis(360),
+        );
+        dec.push(&mut out, "[DONE]");
+        let tool_calls: Vec<_> = out
+            .iter()
+            .filter_map(|e| match e {
+                Ok(EngineEvent::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                }) => Some((id.clone(), name.clone(), arguments.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tool_calls.len(), 1, "exactly one final ToolCall");
+        assert_eq!(tool_calls[0].0, "call_0");
+        assert_eq!(tool_calls[0].1, "write");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&tool_calls[0].2).expect("valid json object");
+        assert_eq!(parsed["content"], "hello world\nmore");
+        assert_eq!(parsed["file_path"], "a.txt");
+        assert!(dec.drafts.is_empty(), "drafts map freed on finalize");
+        assert!(out.iter().any(|e| matches!(e, Ok(EngineEvent::Done))));
     }
 }

@@ -96,24 +96,24 @@ fn test_string_parameters_preserve_indentation_and_spaces() {
 
 #[test]
 fn test_non_string_parameters_coerce_from_tool_schema_types() {
-    let list = "<tool_call><function=list_files><parameter=path>.</parameter><parameter=recursive>True</parameter></function></tool_call>";
-    let (_, calls, _) = extract_tool_calls(list);
+    let ed = "<tool_call><function=edit><parameter=file_path>.</parameter><parameter=replace_all>True</parameter></function></tool_call>";
+    let (_, calls, _) = extract_tool_calls(ed);
     let args: serde_json::Value = serde_json::from_str(&calls[0].1).expect("args");
     assert_eq!(
-        args["recursive"], true,
+        args["replace_all"], true,
         "boolean must be JSON bool, not string"
     );
 
-    let lines = "<tool_call><function=read_lines><parameter=path>a.rs</parameter><parameter=start_line>10</parameter><parameter=end_line>25</parameter></function></tool_call>";
+    let lines = "<tool_call><function=read><parameter=file_path>a.rs</parameter><parameter=offset>10</parameter><parameter=limit>25</parameter></function></tool_call>";
     let (_, calls2, _) = extract_tool_calls(lines);
     let args2: serde_json::Value = serde_json::from_str(&calls2[0].1).expect("args2");
-    assert_eq!(args2["start_line"], 10);
-    assert_eq!(args2["end_line"], 25);
+    assert_eq!(args2["offset"], 10);
+    assert_eq!(args2["limit"], 25);
 
-    let todo = "<tool_call><function=todo_write><parameter=tasks>[{\"content\":\"step\",\"status\":\"done\"}]</parameter></function></tool_call>";
+    let todo = "<tool_call><function=todo_write><parameter=todos>[{\"content\":\"step\",\"status\":\"completed\"}]</parameter></function></tool_call>";
     let (_, calls3, _) = extract_tool_calls(todo);
     let args3: serde_json::Value = serde_json::from_str(&calls3[0].1).expect("args3");
-    assert!(args3["tasks"].is_array(), "tasks must be an array: {args3}");
+    assert!(args3["todos"].is_array(), "todos must be an array: {args3}");
 }
 
 #[test]

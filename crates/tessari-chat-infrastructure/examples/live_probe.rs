@@ -63,6 +63,9 @@ async fn main() {
             Ok(tessari_chat_core::engines::EngineEvent::UnreadToolCall) => {
                 println!("UNREAD TOOL CALL")
             }
+            Ok(tessari_chat_core::engines::EngineEvent::ToolDraft { name, bytes, .. }) => {
+                println!("TOOL DRAFT {name} {bytes}B");
+            }
             Err(error) => {
                 errors += 1;
                 println!("ERROR: {error}");

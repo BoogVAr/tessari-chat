@@ -1,0 +1,169 @@
+//! OpenAI tool schemas and prompt sections matching Harness `@deepseek-ai/dsh-*` contracts.
+
+use serde_json::{json, Value};
+use tessari_chat_core::engines::ToolSpec;
+
+fn json_key(key: &str) -> String {
+    serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+fn prop(value: Value) -> String {
+    serde_json::to_string(&value).unwrap_or_else(|_| "null".to_string())
+}
+
+fn map_json(entries: &[(&str, String)]) -> String {
+    let mut out = String::from("{");
+    for (i, (key, value)) in entries.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&json_key(key));
+        out.push(':');
+        out.push_str(value);
+    }
+    out.push('}');
+    out
+}
+
+fn schema(props: &[(&str, String)], required: &[&str]) -> String {
+    let required_json = serde_json::to_string(required).unwrap_or_else(|_| "[]".to_string());
+    format!(
+        "{{\"type\":\"object\",\"properties\":{},\"required\":{}}}",
+        map_json(props),
+        required_json
+    )
+}
+
+fn spec(name: &str, description: &str, props: &[(&str, String)], required: &[&str]) -> ToolSpec {
+    ToolSpec {
+        name: name.to_string(),
+        description: description.to_string(),
+        parameters_json: schema(props, required),
+    }
+}
+
+/// Exact dsh `systemPrompt.section` texts (read/write/edit from dsh-tool-fs,
+/// glob/grep from dsh-tool-fs-search, bash from dsh-tool-bash).
+pub const DSH_TOOL_SECTIONS: &[&str] = &[
+    "Use the read tool — not shell commands like cat, sed, head, or tail — to inspect text files. Use offset and limit to read a line range or continue a large file.",
+    "Read an existing file before overwriting it with write (the default fs-observation-policy requires it) and prefer edit for targeted changes.",
+    "Read a file before editing it (the default fs-observation-policy requires it), unless you just created or edited it in this session.",
+    "Use the glob tool — not shell find — to discover files by path pattern.",
+    "Use the grep tool — not shell grep or rg — to search file contents. Use read on a matched file when you need surrounding context.",
+    "Check the [exit code: N] marker on every bash result; investigate failures before moving on.",
+];
+
+/// Core dsh tool contracts (W001: 8 dsh tools including todo_write + read_skill_ref).
+pub fn core_tool_specs() -> Vec<ToolSpec> {
+    let skill_file_props = [
+        (
+            "skill",
+            prop(
+                json!({"type": "string", "description": "Exact skill name from the available skills list"}),
+            ),
+        ),
+        (
+            "file",
+            prop(
+                json!({"type": "string", "description": "File relative to the skill folder, e.g. references/foo.md or SKILL.md (default SKILL.md when omitted)"}),
+            ),
+        ),
+        (
+            "start_line",
+            prop(json!({"type": "integer", "description": "1-indexed first line (optional)"})),
+        ),
+        (
+            "end_line",
+            prop(
+                json!({"type": "integer", "description": "1-indexed last line, inclusive (optional)"}),
+            ),
+        ),
+    ];
+    let todo_items = format!(
+        "{{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{},\"required\":[\"content\",\"status\"]}}",
+        map_json(&[
+            ("content", prop(json!({"type": "string", "description": "What the task is — a short imperative line."}))),
+            ("status", prop(json!({"type": "string", "enum": ["pending", "in_progress", "completed"], "description": "pending (not started) | in_progress (now) | completed (done)."}))),
+        ])
+    );
+    vec![
+        spec(
+            "read",
+            "Read a UTF-8 text file and return line-numbered content.",
+            &[
+                ("file_path", prop(json!({"type": "string", "description": "Path to read, resolved by the filesystem backend."}))),
+                ("offset", prop(json!({"type": "number", "description": "1-based first line to return. Defaults to 1."}))),
+                ("limit", prop(json!({"type": "number", "description": "Maximum number of lines to return. Defaults to 2000."}))),
+            ],
+            &["file_path"],
+        ),
+        spec(
+            "write",
+            "Create or fully replace a UTF-8 text file.",
+            &[
+                ("file_path", prop(json!({"type": "string", "description": "Path to write, resolved by the filesystem backend. Provide `file_path` before `content` in the arguments."}))),
+                ("content", prop(json!({"type": "string", "description": "Full UTF-8 text content to write."}))),
+            ],
+            &["file_path", "content"],
+        ),
+        spec(
+            "edit",
+            "Edit an existing UTF-8 text file by replacing literal text.",
+            &[
+                ("file_path", prop(json!({"type": "string", "description": "Path to edit, resolved by the filesystem backend. Provide `file_path` before `old_string` and `new_string` in the arguments."}))),
+                ("old_string", prop(json!({"type": "string", "description": "Literal text to replace."}))),
+                ("new_string", prop(json!({"type": "string", "description": "Literal replacement text. Use an empty string to delete the match."}))),
+                ("replace_all", prop(json!({"type": "boolean", "description": "Replace all matches. Defaults to false; when false, old_string must appear exactly once."}))),
+            ],
+            &["file_path", "old_string", "new_string"],
+        ),
+        spec(
+            "glob",
+            "Find files, not directories, whose paths match a glob pattern, including hidden and ignored files. Returns up to 100 paths in modification-time order; a larger result keeps the first paths and reports where the complete list was saved.",
+            &[
+                ("pattern", prop(json!({"type": "string", "description": "Glob pattern to match file paths against (e.g. \"**/*.ts\", \"src/**/*.test.js\"). A pattern with no \"/\" matches the basename at any depth, so \"*\" and \"*.ts\" both search the whole tree; include a separator to anchor the depth."}))),
+                ("path", prop(json!({"type": "string", "description": "Directory to search in. Defaults to the session workspace; a relative path resolves against it."}))),
+            ],
+            &["pattern"],
+        ),
+        spec(
+            "grep",
+            "Search file contents with a ripgrep regular expression. Returns matching lines with line numbers, grouped by file. Returns up to 250 matches; a larger result reports where the complete match list was saved.",
+            &[
+                ("pattern", prop(json!({"type": "string", "description": "Regular expression to search for (ripgrep syntax)."}))),
+                ("path", prop(json!({"type": "string", "description": "File or directory to search. Defaults to the session workspace; a relative path resolves against it."}))),
+                ("include", prop(json!({"type": "string", "description": "One glob filter for which files to search (e.g. \"*.ts\", \"*.{js,jsx}\"). Not a list; negation is not supported."}))),
+            ],
+            &["pattern"],
+        ),
+        spec(
+            "bash",
+            "Execute a bash command (`bash -c`) and return its stdout/stderr. Each call runs in a fresh shell; pass `workdir` instead of using `cd`. Managed `$DSH_*` variables expose current harness environment facts. Long output is truncated to its tail; the full output is saved to a file whose path is reported when available. Provide `description` before `command` in the arguments. Before any delete or move, verify that the resolved absolute target path is the intended one; never run it against a computed path you have not checked. An unset variable expands to an empty string, so guard variables in such paths with `${VAR:?}`. Commands may run under a file sandbox; a blocked file operation is reported as `[sandbox: file access denied under <mode> mode]`, a policy denial: do not retry another way.",
+            &[
+                ("description", prop(json!({"type": "string", "description": "Clear, concise description of what this command does in active voice, 5-10 words (shown in the UI). Examples: \"ls\" → \"List files in current directory\"; \"git status\" → \"Show working tree status\"; \"npm install\" → \"Install package dependencies\"."}))),
+                ("command", prop(json!({"type": "string", "description": "The bash command to execute."}))),
+                ("timeoutMs", prop(json!({"type": "number", "description": "Timeout in milliseconds. The executor applies its configured default and cap, and kills the command on expiry."}))),
+                ("workdir", prop(json!({"type": "string", "description": "Working directory for this command. Defaults to the session workspace; a relative path resolves against it."}))),
+            ],
+            &["description", "command"],
+        ),
+        spec(
+            "skill",
+            "Load the full instructions for a skill. Call it before acting on a task that names or clearly matches a skill in the session skill catalog.",
+            &[("name", prop(json!({"type": "string", "description": "The exact skill name from the available skills list."})))],
+            &["name"],
+        ),
+        spec(
+            "todo_write",
+            "Record and update a task list to plan multi-step work and show progress; skip it for trivial single-step tasks. Add one todo per concrete step before you start. While work remains, keep the todos being worked on `in_progress`, several only when work runs in parallel. Mark each todo `completed` as soon as it is done.",
+            &[("todos", format!("{{\"type\":\"array\",\"description\":\"The COMPLETE task list, replacing any previous list.\",\"items\":{}}}", todo_items))],
+            &["todos"],
+        ),
+        spec(
+            "read_skill_ref",
+            "Reads a reference or markdown file of a skill (`references/...`, `SKILL.md`), whole or a line range, when full reference details are needed beyond `skill`.",
+            &skill_file_props,
+            &["skill"],
+        ),
+    ]
+}
