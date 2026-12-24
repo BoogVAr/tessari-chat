@@ -622,6 +622,18 @@ fn tool_result_message(name: &str, arguments: &str, output: &str) -> String {
     }
 }
 
+/// The built-in agent discipline note (system level, ephemeral like the
+/// skills note): how to use tools, what to do with empty/error results, and
+/// when to ask the user instead of probing. Small models follow SYSTEM
+/// instructions; the same words inside a tool result get ignored — which is
+/// why the empty-folder lecture in list_files output did not stop the loop.
+const AGENT_DISCIPLINE_NOTE: &str = "[system] Ты агент с инструментами. Правила:
+1. После вызова инструмента ОБЯЗАТЕЛЬНО прочитай его результат и действуй на его основе. Никогда не повторяй вызов с теми же аргументами — повтор даст тот же ответ.
+2. Если результат пустой ((empty)), файл не найден или имя неизвестно (unknown skill) — НЕ пробуй снова. Спроси пользователя, что делать.
+3. Список скилов и файлов ты уже видишь в системной заметке выше — не перечитывай его инструментами.
+4. Делай шаги маленькими: одна попытка — прочитал результат — следующий шаг.
+5. Когда задача выполнена или ты застрял — ответь пользователю текстом.";
+
 /// Formats the skills registry as one ephemeral system note so the model
 /// knows which skills exist and where each SKILL.md lives.
 fn skills_context_note(records: &[tessari_chat_storage::skills::SkillRecord]) -> String {
@@ -2164,6 +2176,21 @@ impl ChatStore for StorageStore {
                     ) {
                         history.push(message);
                     }
+                }
+                // Agent tool discipline — the built-in note other agents
+                // (Claude Code, pi) ship as a system prompt. Without it the
+                // model treats tool results as decoration: the event log
+                // showed it re-calling list_files on an empty folder while
+                // the result literally said to ask the user. Small models
+                // obey instructions at SYSTEM level, not inside tool output.
+                if let Ok(message) = tessari_chat_core::chats::ChatMessage::new(
+                    tessari_chat_types::MessageId::new(),
+                    chat_id,
+                    tessari_chat_core::chats::Role::System,
+                    AGENT_DISCIPLINE_NOTE.to_string(),
+                    std::time::SystemTime::now(),
+                ) {
+                    history.push(message);
                 }
                 // A `/{skill}` command loads the skill's full instructions for
                 // this stream only (same ephemeral policy as the skills note).
