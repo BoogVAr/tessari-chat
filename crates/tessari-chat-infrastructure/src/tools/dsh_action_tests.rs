@@ -205,9 +205,16 @@ fn bash_runs_in_workdir_with_markers_timeout_and_shell_alias() {
     )
     .expect("timeout returns rendered result, not hang");
     assert!(
-        timed.contains("[timed out after 200ms]"),
-        "timeout marker: {timed}"
+        timed.contains("[still running after 200ms; moved to background job bash-"),
+        "promoteOnTimeout moves command to background job instead of killing: {timed}"
     );
+    if let Some(pos) = timed.find("bash-") {
+        let id: String = timed[pos..]
+            .chars()
+            .take_while(|c| c.is_ascii_hexdigit() || *c == '-')
+            .collect();
+        let _ = execute_tool("job_kill", &format!("{{\"job_id\":\"{id}\"}}"), Some(wd));
+    }
     let _ = std::fs::remove_dir_all(&r);
 }
 

@@ -3,8 +3,12 @@
 //! Write/edit/bash stay confined to the primary working directory.
 
 mod bash_op;
+mod bash_proc;
 mod contracts;
 mod fs_ops;
+mod job_ops;
+mod job_render;
+mod jobs;
 mod rg_runner;
 mod sandbox;
 pub(crate) mod schema_json;
@@ -18,6 +22,8 @@ mod dsh_action_tests;
 mod dsh_fs_tests;
 #[cfg(test)]
 mod dsh_schema_tests;
+#[cfg(test)]
+mod jobs_b1_tests;
 #[cfg(test)]
 mod skill_search_tests;
 #[cfg(test)]
@@ -33,7 +39,7 @@ pub use xml_call::extract_tool_calls;
 
 pub use contracts::DSH_TOOL_SECTIONS;
 
-/// Every dsh-compatible tool offered to the model (8 dsh tools + `read_skill_ref`).
+/// Every dsh-compatible tool offered to the model (11 dsh tools + `read_skill_ref`).
 pub fn tool_specs() -> Vec<ToolSpec> {
     contracts::core_tool_specs()
 }
@@ -44,7 +50,7 @@ pub fn execute_tool(
     arguments_json: &str,
     working_dir: Option<&str>,
 ) -> Result<String, String> {
-    execute_tool_with_roots(name, arguments_json, working_dir, &[])
+    execute_tool_with_owner(name, arguments_json, working_dir, &[], working_dir)
 }
 
 /// Like `execute_tool`, with `extra_roots` readable for read-only file/search tools;
@@ -54,6 +60,17 @@ pub fn execute_tool_with_roots(
     arguments_json: &str,
     working_dir: Option<&str>,
     extra_roots: &[PathBuf],
+) -> Result<String, String> {
+    execute_tool_with_owner(name, arguments_json, working_dir, extra_roots, working_dir)
+}
+
+/// Like `execute_tool_with_roots`, scoping background jobs to `owner` (chat session id).
+pub fn execute_tool_with_owner(
+    name: &str,
+    arguments_json: &str,
+    working_dir: Option<&str>,
+    extra_roots: &[PathBuf],
+    owner: Option<&str>,
 ) -> Result<String, String> {
     let raw_args = if arguments_json.trim().is_empty() {
         "{}"
@@ -103,31 +120,10 @@ pub fn execute_tool_with_roots(
         "glob" => search_ops::glob(&args, &roots),
         "grep" => search_ops::grep(&args, &roots),
         "bash" | "shell" => {
-            let description = args
-                .get("description")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "description must be a string".to_string())?;
-            let _ = description;
-            let command = args
-                .get("command")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "command must be a non-empty string".to_string())?;
-            let base = roots
-                .first()
-                .ok_or_else(|| "no working directory".to_string())?;
-            let workdir = match args.get("workdir").and_then(Value::as_str) {
-                None => base.clone(),
-                Some(w) if w.trim().is_empty() => base.clone(),
-                Some(w) => resolve_write_inside(&roots, w)?,
-            };
-            let timeout_ms = match args.get("timeoutMs") {
-                None | Some(Value::Null) => None,
-                Some(v) => match v.as_u64() {
-                    Some(n) if n >= 1 => Some(n),
-                    _ => return Err("timeoutMs must be a positive integer".to_string()),
-                },
-            };
-            bash_op::run(command, &workdir, timeout_ms)
+            job_ops::execute_bash_tool(&args, &roots, owner, &job_ops::default_job_registry())
+        }
+        "job_output" | "job_list" | "job_kill" => {
+            job_ops::execute_job_tool(name, &args, owner, &job_ops::default_job_registry())
         }
         "todo_write" => skill_ops::execute_todo_write(arguments_json),
         "skill" | "read_skill_ref" => Err(format!(
@@ -154,7 +150,14 @@ pub(crate) use sandbox::{resolve_inside, resolve_roots, resolve_write_inside};
 pub fn is_read_only(name: &str) -> bool {
     matches!(
         name,
-        "glob" | "grep" | "read" | "skill" | "todo_write" | "read_skill_ref"
+        "glob"
+            | "grep"
+            | "read"
+            | "skill"
+            | "todo_write"
+            | "read_skill_ref"
+            | "job_output"
+            | "job_list"
     )
 }
 
@@ -200,6 +203,7 @@ pub fn describe_call(name: &str, arguments_json: &str) -> String {
         "glob" | "grep" => get_str("pattern").or_else(|| get_str("path")),
         "skill" => get_str("name"),
         "read_skill_ref" => get_str("skill"),
+        "job_output" | "job_kill" => get_str("job_id"),
         _ => None,
     };
     target

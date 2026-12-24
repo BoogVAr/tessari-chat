@@ -25,7 +25,10 @@ fn map_json(entries: &[(&str, String)]) -> String {
     out
 }
 
-fn schema(props: &[(&str, String)], required: &[&str]) -> String {
+pub(crate) fn schema(props: &[(&str, String)], required: &[&str]) -> String {
+    if required.is_empty() {
+        return format!("{{\"type\":\"object\",\"properties\":{}}}", map_json(props));
+    }
     let required_json = serde_json::to_string(required).unwrap_or_else(|_| "[]".to_string());
     format!(
         "{{\"type\":\"object\",\"properties\":{},\"required\":{}}}",
@@ -51,6 +54,7 @@ pub const DSH_TOOL_SECTIONS: &[&str] = &[
     "Use the glob tool — not shell find — to discover files by path pattern.",
     "Use the grep tool — not shell grep or rg — to search file contents. Use read on a matched file when you need surrounding context.",
     "Check the [exit code: N] marker on every bash result; investigate failures before moving on.",
+    "Track every background job id you start. You are notified in-session when a job finishes \u{2014} do not busy-poll or sleep on one; keep working on independent steps and do not duplicate a running job's work. Before giving a final answer, collect every still-relevant job with job_output (set wait: true only when you are genuinely blocked on it), and job_kill jobs that stopped mattering.",
 ];
 
 /// Core dsh tool contracts (W001: 8 dsh tools including todo_write + read_skill_ref).
@@ -86,7 +90,7 @@ pub fn core_tool_specs() -> Vec<ToolSpec> {
             ("status", prop(json!({"type": "string", "enum": ["pending", "in_progress", "completed"], "description": "pending (not started) | in_progress (now) | completed (done)."}))),
         ])
     );
-    vec![
+    let mut specs = vec![
         spec(
             "read",
             "Read a UTF-8 text file and return line-numbered content.",
@@ -142,8 +146,9 @@ pub fn core_tool_specs() -> Vec<ToolSpec> {
             &[
                 ("description", prop(json!({"type": "string", "description": "Clear, concise description of what this command does in active voice, 5-10 words (shown in the UI). Examples: \"ls\" → \"List files in current directory\"; \"git status\" → \"Show working tree status\"; \"npm install\" → \"Install package dependencies\"."}))),
                 ("command", prop(json!({"type": "string", "description": "The bash command to execute."}))),
-                ("timeoutMs", prop(json!({"type": "number", "description": "Timeout in milliseconds. The executor applies its configured default and cap, and kills the command on expiry."}))),
-                ("workdir", prop(json!({"type": "string", "description": "Working directory for this command. Defaults to the session workspace; a relative path resolves against it."}))),
+                ("timeoutMs", prop(json!({"type": "number", "description": "Timeout in milliseconds. The executor applies its configured default and cap; on expiry the command moves to the background as a job instead of being killed."}))),
+                ("workdir", prop(json!({"type": "string", "description": "Working directory for this command. Defaults to the session workspace; a relative path is resolved against it."}))),
+                ("run_in_background", prop(json!({"type": "boolean", "description": "Run in the background and return a job id immediately (collect with job_output, stop with job_kill). No timeout applies."}))),
             ],
             &["description", "command"],
         ),
@@ -165,5 +170,7 @@ pub fn core_tool_specs() -> Vec<ToolSpec> {
             &skill_file_props,
             &["skill"],
         ),
-    ]
+    ];
+    specs.extend(super::job_ops::job_tool_specs());
+    specs
 }

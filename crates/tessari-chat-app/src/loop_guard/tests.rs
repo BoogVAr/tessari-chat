@@ -173,15 +173,18 @@ fn test_offered_tools_match_composer_mode() {
     let read_only = offered_tools_for_mode(ComposerMode::ReadOnly);
     assert!(!read_only.is_empty());
     assert!(read_only.iter().all(|t| is_read_only(&t.name)));
-    assert!(!read_only
-        .iter()
-        .any(|t| t.name == "write" || t.name == "edit" || t.name == "bash"));
+    assert!(!read_only.iter().any(|t| t.name == "write"
+        || t.name == "edit"
+        || t.name == "bash"
+        || t.name == "job_kill"));
+    assert!(read_only.iter().any(|t| t.name == "job_output"));
+    assert!(read_only.iter().any(|t| t.name == "job_list"));
 
     for mode in [ComposerMode::Auto, ComposerMode::AskFirst] {
         let tools = offered_tools_for_mode(mode);
         assert_eq!(
             tools.len(),
-            9,
+            12,
             "core W001 offered tools = 9 (expanded to full dsh set in W001B)"
         );
     }
@@ -291,8 +294,8 @@ fn builtin_prompt_is_compact_and_explicit_about_task_and_folder() {
     assert!(p.contains("never a system prompt"), "{p}");
     assert!(p.contains("description") && p.contains("command"), "{p}");
     assert!(
-        p.len() < 3400,
-        "built-in prompt should stay concise, got {} chars",
+        p.len() < 4100,
+        "built-in prompt should stay bounded with exact dsh sections, got {} chars",
         p.len()
     );
 }

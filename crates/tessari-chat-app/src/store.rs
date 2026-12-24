@@ -2751,6 +2751,7 @@ impl ChatStore for StorageStore {
                                 let skill_entries = skill_entries.clone();
                                 let search_dirs_for_skill = search_dirs.clone();
                                 let custom_folders_for_skill = custom_skill_folders.clone();
+                                let owner_for_call = chat_id.to_string();
                                 tokio::task::spawn_blocking(move || {
                                     if tessari_chat_infrastructure::tools::is_skill_tool(
                                         &name_for_call,
@@ -2763,11 +2764,12 @@ impl ChatStore for StorageStore {
                                             &custom_folders_for_skill,
                                         );
                                     }
-                                    tessari_chat_infrastructure::tools::execute_tool_with_roots(
+                                    tessari_chat_infrastructure::tools::execute_tool_with_owner(
                                         &name_for_call,
                                         &arguments_for_call,
                                         working_dir.as_deref(),
                                         &skill_roots,
+                                        Some(owner_for_call.as_str()),
                                     )
                                 })
                                 .await
@@ -2955,7 +2957,7 @@ mod tests {
     #[test]
     fn every_offered_tool_schema_has_a_specific_monochrome_svg_icon() {
         let specs = tessari_chat_infrastructure::tools::tool_specs();
-        assert_eq!(specs.len(), 9);
+        assert_eq!(specs.len(), 12);
         for spec in specs {
             let stem = tessari_chat_ui::tool_icons::icon_asset_for_tool(&spec.name);
             assert_ne!(stem, "tool", "{} must map to a specific icon", spec.name);

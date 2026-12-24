@@ -28,7 +28,13 @@ fn schema_properties_preserve_dsh_parameter_order_in_raw_json() {
         ),
         (
             "bash",
-            &["description", "command", "timeoutMs", "workdir"][..],
+            &[
+                "description",
+                "command",
+                "timeoutMs",
+                "workdir",
+                "run_in_background",
+            ][..],
         ),
     ] {
         let s = spec(tool);
@@ -55,7 +61,7 @@ fn schema_properties_preserve_dsh_parameter_order_in_raw_json() {
 }
 
 #[test]
-fn tool_specs_offer_exactly_nine_dsh_tools_and_read_skill_ref() {
+fn tool_specs_offer_twelve_tools_with_job_controls() {
     let specs = tool_specs();
     let mut names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
     names.sort_unstable();
@@ -64,6 +70,9 @@ fn tool_specs_offer_exactly_nine_dsh_tools_and_read_skill_ref() {
         "edit",
         "glob",
         "grep",
+        "job_kill",
+        "job_list",
+        "job_output",
         "read",
         "read_skill_ref",
         "skill",
@@ -85,11 +94,23 @@ fn tool_specs_offer_exactly_nine_dsh_tools_and_read_skill_ref() {
             "properties for {}",
             s.name
         );
-        assert!(
-            schema["required"].is_array(),
-            "required array for {}",
-            s.name
-        );
+        if s.name == "job_list" {
+            assert!(
+                schema.get("required").is_none(),
+                "dsh job_list schema omits required key: {schema}"
+            );
+            assert_eq!(
+                schema["properties"],
+                serde_json::json!({}),
+                "job_list empty props"
+            );
+        } else {
+            assert!(
+                schema["required"].is_array(),
+                "required array for {}",
+                s.name
+            );
+        }
         assert!(
             !s.description.trim().is_empty(),
             "non-empty description for {}",
@@ -241,8 +262,10 @@ fn is_read_only_and_describe_call_match_dsh_surface() {
         "skill",
         "todo_write",
         "read_skill_ref",
+        "job_output",
+        "job_list",
     ];
-    let write_names = ["write", "edit", "bash"];
+    let write_names = ["write", "edit", "bash", "job_kill"];
     for spec in tool_specs() {
         let expected = read_only_names.contains(&spec.name.as_str());
         assert_eq!(
@@ -272,4 +295,55 @@ fn is_read_only_and_describe_call_match_dsh_surface() {
         describe_call("read_skill_ref", r#"{"skill":"demo","file":"a.md"}"#),
         "demo"
     );
+}
+#[test]
+fn b1_job_and_bash_schemas_and_jobs_prompt_section_match_dsh() {
+    let bash = spec("bash");
+    let bash_sc: serde_json::Value =
+        serde_json::from_str(&bash.parameters_json).expect("bash schema");
+    assert_eq!(
+        bash_sc["properties"]["workdir"]["description"],
+        "Working directory for this command. Defaults to the session workspace; a relative path is resolved against it."
+    );
+    assert_eq!(
+        bash_sc["properties"]["timeoutMs"]["description"],
+        "Timeout in milliseconds. The executor applies its configured default and cap; on expiry the command moves to the background as a job instead of being killed."
+    );
+    assert_eq!(
+        bash_sc["properties"]["run_in_background"]["type"],
+        "boolean"
+    );
+
+    let jo: serde_json::Value =
+        serde_json::from_str(&spec("job_output").parameters_json).expect("jo schema");
+    assert_eq!(spec("job_output").description, "Read a background job: output since the previous read for stream jobs, or the result of a finished final-output job.");
+    assert_eq!(
+        jo["properties"]["job_id"]["description"],
+        "Job id returned by the tool that started the background work."
+    );
+    assert_eq!(jo["properties"]["wait"]["description"], "Block until the job finishes or the timeout expires; a timed-out wait leaves the job running. Defaults to false.");
+    assert_eq!(
+        jo["properties"]["timeout_ms"]["description"],
+        "Max wait in milliseconds with wait: true. Defaults to and is capped by configuration."
+    );
+    assert_eq!(jo["required"], serde_json::json!(["job_id"]));
+
+    assert_eq!(
+        spec("job_list").description,
+        "List your background jobs (running and finished) with their ids, kinds, and statuses."
+    );
+
+    let jk: serde_json::Value =
+        serde_json::from_str(&spec("job_kill").parameters_json).expect("jk schema");
+    assert_eq!(
+        spec("job_kill").description,
+        "Request cancellation of a running background job."
+    );
+    assert_eq!(
+        jk["properties"]["reason"]["description"],
+        "Optional short reason, recorded in the log and forwarded to the job."
+    );
+    assert_eq!(jk["required"], serde_json::json!(["job_id"]));
+
+    assert!(DSH_TOOL_SECTIONS.contains(&"Track every background job id you start. You are notified in-session when a job finishes \u{2014} do not busy-poll or sleep on one; keep working on independent steps and do not duplicate a running job's work. Before giving a final answer, collect every still-relevant job with job_output (set wait: true only when you are genuinely blocked on it), and job_kill jobs that stopped mattering."));
 }
