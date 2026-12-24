@@ -1784,6 +1784,9 @@ impl RootView {
                 return;
             }
         }
+        // Normal message: clear the input (the command arms clear their own).
+        self.composer
+            .update(cx, |input, cx| input.set_value("", window, cx));
         self.begin_reply(cx);
     }
 
