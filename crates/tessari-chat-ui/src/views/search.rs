@@ -90,6 +90,7 @@ pub(super) fn search_panel(
         .child({
             let mut list = v_flex()
                 .id("catalog-results")
+                .track_scroll(&this.catalog_results_scroll)
                 .flex_1()
                 .min_h_0()
                 .gap(px(theme.space_2))

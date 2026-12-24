@@ -319,6 +319,12 @@ fn variant_select_menu(
     let selected = this.state.strata_variant_choice.clone();
     v_flex()
         .id("strata-variant-menu")
+        .track_scroll(&this.strata_variant_scroll)
+        .on_scroll(
+            |_: &gpui::ScrollEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+                cx.stop_propagation();
+            },
+        )
         .max_h(px(240.0))
         .overflow_y_scroll()
         .gap(px(2.0))

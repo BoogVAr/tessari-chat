@@ -411,6 +411,9 @@ pub struct RootView {
     pub(crate) catalog_search_input: Entity<InputState>,
     /// Scroll handle of the conversation column (auto-stick to the bottom).
     pub(crate) messages_scroll: gpui::ScrollHandle,
+    pub(crate) catalog_results_scroll: gpui::ScrollHandle,
+    pub(crate) strata_variant_scroll: gpui::ScrollHandle,
+    pub(crate) file_select_scroll: gpui::ScrollHandle,
     /// Whether the conversation view auto-sticks to the bottom. Scrolling
     /// up unpins it (the streaming tokens no longer yank the view), scrolling
     /// down or sending a message pins it back.
@@ -527,6 +530,9 @@ impl RootView {
             selected_model_path: None,
             catalog_search_input,
             messages_scroll: gpui::ScrollHandle::default(),
+            catalog_results_scroll: gpui::ScrollHandle::default(),
+            strata_variant_scroll: gpui::ScrollHandle::default(),
+            file_select_scroll: gpui::ScrollHandle::default(),
             stick_to_bottom: true,
             seen_message_count: 0,
             palette_index: 0,
@@ -2992,6 +2998,10 @@ fn mode_menu(
 #[cfg(test)]
 #[path = "root_chatfix_tests.rs"]
 mod root_chatfix_tests;
+
+#[cfg(test)]
+#[path = "nested_scroll_tests.rs"]
+mod nested_scroll_tests;
 
 #[cfg(test)]
 #[path = "user_question_view_tests.rs"]
