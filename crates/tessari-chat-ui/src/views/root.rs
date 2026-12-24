@@ -203,6 +203,8 @@ pub trait ChatStore: Send + Sync {
 
     /// Streams an assistant reply: persists user + assistant messages,
     /// yielding engine events (token deltas and usage) as they arrive.
+    /// `skill` (name + SKILL.md content) injects the loaded skill's
+    /// instructions as an ephemeral system note for this stream.
     fn stream_reply(
         &self,
         chat_id: ChatId,
@@ -210,7 +212,19 @@ pub trait ChatStore: Send + Sync {
         attachments: Vec<String>,
         mode: crate::app::ComposerMode,
         effort: crate::app::ComposerEffort,
+        skill: Option<(String, String)>,
     ) -> futures::stream::BoxStream<'static, std::result::Result<StreamEvent, String>>;
+    /// Reads a registered skill's SKILL.md by name: (canonical name, text).
+    /// Powers the `/{skill}` composer command.
+    async fn skill_markdown(&self, name: String) -> std::result::Result<(String, String), String>;
+    /// Persists a loaded skill as a system message (the `/{skill}` command
+    /// without args) and returns the updated chat.
+    async fn inject_skill(
+        &self,
+        chat_id: ChatId,
+        name: String,
+        content: String,
+    ) -> std::result::Result<Chat, String>;
 }
 
 /// Events of a streaming reply.
@@ -335,6 +349,13 @@ pub struct RootView {
     stick_to_bottom: bool,
     /// Last rendered message count (detects new messages for auto-scroll).
     pub(crate) seen_message_count: usize,
+    /// Highlighted row of the `/` command palette (arrow-key selection).
+    palette_index: usize,
+    /// Escape dismissed the palette for the current draft word.
+    palette_dismissed: bool,
+    /// Skill instructions to inject into the NEXT stream only (the
+    /// `/{skill} args` composer command sets it before re-sending).
+    pending_skill: Option<(String, String)>,
     /// In-flight download forwarding tasks, keyed by `repo/file`; dropping a
     /// task cancels the download (the store stream aborts on drop).
     download_tasks: std::collections::HashMap<String, gpui::Task<()>>,
@@ -404,6 +425,9 @@ impl RootView {
             messages_scroll: gpui::ScrollHandle::default(),
             stick_to_bottom: true,
             seen_message_count: 0,
+            palette_index: 0,
+            palette_dismissed: false,
+            pending_skill: None,
             download_tasks: std::collections::HashMap::new(),
         };
         view.reload_chats(cx);
@@ -432,6 +456,11 @@ impl RootView {
 
     pub(crate) fn dispatch(&mut self, message: Message, cx: &mut Context<Self>) {
         match &message {
+            // A new draft word re-opens the command palette.
+            Message::DraftChanged(_) => {
+                self.palette_index = 0;
+                self.palette_dismissed = false;
+            }
             // Opening the Engines or Monitor page refreshes the probe that
             // backs its Ollama row / log view.
             Message::Nav(crate::app::NavSection::Engines) => {
@@ -1656,9 +1685,15 @@ impl RootView {
             .state
             .current
             .or_else(|| self.state.chats.first().map(|chat| chat.id()));
-        // Slash-commands (the registry lives in commands.rs; designed
-        // further later — today /compact runs the W-X5 compaction on demand).
-        match crate::commands::parse(&draft) {
+        // Slash-commands: built-ins plus every registered skill
+        // (`/{skill_name} {args}` — the palette advertises the same set).
+        let skill_names: Vec<String> = self
+            .state
+            .skills
+            .iter()
+            .map(|skill| skill.name.clone())
+            .collect();
+        match crate::commands::parse(&draft, &skill_names) {
             Ok(Some(crate::commands::ComposerCommand::Compact)) => {
                 self.composer
                     .update(cx, |input, cx| input.set_value("", window, cx));
@@ -1683,17 +1718,67 @@ impl RootView {
                 .detach();
                 return;
             }
+            Ok(Some(crate::commands::ComposerCommand::Skill { name, args })) => {
+                self.composer
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.dispatch(Message::DraftChanged(String::new()), cx);
+                let store = self.store.clone();
+                cx.spawn(async move |this, cx| {
+                    let message = match store.skill_markdown(name).await {
+                        Ok((canonical, text)) => {
+                            if args.trim().is_empty() {
+                                // Load only: persist the skill into the chat
+                                // so it applies to the whole conversation.
+                                let outcome = async {
+                                    let id = match chat_id {
+                                        Some(id) => id,
+                                        None => store.create_chat(None).await?.id(),
+                                    };
+                                    store.inject_skill(id, canonical, text).await
+                                };
+                                match outcome.await {
+                                    Ok(chat) => Message::ChatUpserted(chat),
+                                    Err(error) => Message::Error(error),
+                                }
+                            } else {
+                                // Load for this request: instructions ride the
+                                // stream, args go as the user message.
+                                let _ = this.update(&mut *cx, |this, cx| {
+                                    this.pending_skill = Some((canonical, text));
+                                    this.dispatch(Message::DraftChanged(args.clone()), cx);
+                                    this.begin_reply(cx);
+                                });
+                                return;
+                            }
+                        }
+                        Err(error) => Message::Error(error),
+                    };
+                    let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+                })
+                .detach();
+                return;
+            }
             Ok(None) => {}
             Err(error) => {
                 self.dispatch(Message::Error(error), cx);
                 return;
             }
         }
+        self.begin_reply(cx);
+    }
+
+    /// Everything `send_draft` does after the input is cleared: shows the
+    /// pending bubble and drives the reply stream. Kept window-free so the
+    /// `/{skill}` command can re-enter it from an async context.
+    fn begin_reply(&mut self, cx: &mut Context<Self>) {
+        let draft = self.state.draft.trim().to_string();
+        let chat_id = self
+            .state
+            .current
+            .or_else(|| self.state.chats.first().map(|chat| chat.id()));
         let store = self.store.clone();
         let mode = self.state.mode;
         let effort = self.state.effort;
-        self.composer
-            .update(cx, |input, cx| input.set_value("", window, cx));
         self.dispatch(Message::DraftChanged(String::new()), cx);
         self.stick_to_bottom = true;
         // Show the user's message immediately; storage confirms it later.
@@ -1719,7 +1804,12 @@ impl RootView {
                 let _ = this.update(&mut *cx, |this, cx| {
                     this.dispatch(Message::ReplyStarted, cx)
                 });
-                let mut stream = store.stream_reply(chat_id, draft, attachments, mode, effort);
+                let skill = this
+                    .update(&mut *cx, |this, _cx| this.pending_skill.take())
+                    .ok()
+                    .flatten();
+                let mut stream =
+                    store.stream_reply(chat_id, draft, attachments, mode, effort, skill);
                 use futures::StreamExt;
                 while let Some(event) = stream.next().await {
                     let message = match event {
@@ -1852,12 +1942,41 @@ fn composer_bar(
                     this.state.mode.label(),
                 )),
         )
+        .children(command_palette(this, theme, cx))
         .child(
             h_flex()
                 .w_full()
                 .items_center()
                 .gap(px(theme.space_2))
                 .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                    // Command palette navigation. Textarea sees the key
+                    // first; accepting overwrites the whole value, which
+                    // also discards the newline Enter would have inserted.
+                    if !palette_rows(this).is_empty() {
+                        match event.keystroke.key.as_str() {
+                            "up" => {
+                                this.palette_index = this.palette_index.saturating_sub(1);
+                                return;
+                            }
+                            "down" => {
+                                this.palette_index = (this.palette_index + 1)
+                                    .min(palette_rows(this).len().saturating_sub(1));
+                                return;
+                            }
+                            "escape" => {
+                                this.palette_dismissed = true;
+                                return;
+                            }
+                            "enter"
+                                if !event.keystroke.modifiers.platform
+                                    && !event.keystroke.modifiers.control
+                                    && accept_palette(this, window, cx) =>
+                            {
+                                return;
+                            }
+                            _ => {}
+                        }
+                    }
                     // Cmd+Enter (or Ctrl+Enter) sends from the keyboard; plain Enter stays a newline.
                     let send = event.keystroke.key.as_str() == "enter"
                         && (event.keystroke.modifiers.platform
@@ -2095,6 +2214,130 @@ fn folder_bar(
 }
 
 /// Attachment line for a message bubble: image preview or file chip.
+/// `/` command palette rows: built-ins plus every registered skill,
+/// filtered by the word typed so far (name prefix or description match).
+/// Empty unless the draft is exactly one slash-word — the palette closes
+/// once a command is chosen and a space is typed.
+fn palette_rows(this: &RootView) -> Vec<(String, String, &'static str)> {
+    let draft = this.state.draft.trim_start();
+    if this.palette_dismissed || !draft.starts_with('/') || draft.chars().any(char::is_whitespace) {
+        return Vec::new();
+    }
+    let filter = draft.trim_start_matches('/').to_lowercase();
+    let mut rows: Vec<(String, String, &'static str)> = crate::commands::BUILTIN_COMMANDS
+        .iter()
+        .map(|(command, description)| {
+            (
+                (*command).to_string(),
+                (*description).to_string(),
+                "\u{29c9}",
+            )
+        })
+        .collect();
+    rows.extend(this.state.skills.iter().map(|skill| {
+        (
+            format!("/{}", skill.name),
+            skill.description.clone(),
+            "\u{2b21}",
+        )
+    }));
+    rows.retain(|(command, description, _)| {
+        filter.is_empty()
+            || command
+                .trim_start_matches('/')
+                .to_lowercase()
+                .starts_with(&filter)
+            || description.to_lowercase().contains(&filter)
+    });
+    rows
+}
+
+/// The palette card above the composer (nothing unless the draft is a
+/// slash-word). Rows are click- or Enter-accepting: they replace the draft
+/// with the chosen command plus a trailing space.
+fn command_palette(
+    this: &RootView,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> Option<gpui::AnyElement> {
+    let rows = palette_rows(this);
+    if rows.is_empty() {
+        return None;
+    }
+    let t = theme.colors;
+    let highlight = this.palette_index.min(rows.len().saturating_sub(1));
+    let mut list = v_flex()
+        .id("command-palette")
+        .w_full()
+        .max_h(px(240.0))
+        .overflow_y_scroll()
+        .rounded(px(theme.radius_interactive))
+        .border_1()
+        .border_color(t.border)
+        .bg(t.surface_base)
+        .py(px(2.0));
+    for (at, (command, description, icon)) in rows.iter().enumerate() {
+        let command = command.clone();
+        list = list.child(
+            h_flex()
+                .id(gpui::SharedString::from(format!("palette-{at}")))
+                .w_full()
+                .items_center()
+                .gap(px(theme.space_2))
+                .px(px(theme.space_2))
+                .py(px(theme.space_1))
+                .rounded(px(theme.radius_interactive))
+                .bg(if at == highlight {
+                    t.surface_raised
+                } else {
+                    t.surface_base
+                })
+                .cursor_pointer()
+                .child(div().text_xs().text_color(t.accent).child(*icon))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.text_primary)
+                        .child(command.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_xs()
+                        .text_color(t.text_secondary)
+                        .child(description.clone()),
+                )
+                .on_click(cx.listener(move |this, _event, window, cx| {
+                    this.composer.update(cx, |input, cx| {
+                        input.set_value(format!("{command} "), window, cx)
+                    });
+                    this.dispatch(Message::DraftChanged(format!("{command} ")), cx);
+                    this.palette_index = 0;
+                })),
+        );
+    }
+    Some(list.into_any_element())
+}
+
+/// Accepts the highlighted palette row from the keyboard: replaces the
+/// draft with the chosen command. Returns false when the palette is closed
+/// (the caller falls through to the normal Enter/newline handling).
+fn accept_palette(this: &mut RootView, window: &mut Window, cx: &mut Context<RootView>) -> bool {
+    let rows = palette_rows(this);
+    if rows.is_empty() {
+        return false;
+    }
+    let at = this.palette_index.min(rows.len().saturating_sub(1));
+    let command = rows[at].0.clone();
+    this.composer.update(cx, |input, cx| {
+        input.set_value(format!("{command} "), window, cx)
+    });
+    this.dispatch(Message::DraftChanged(format!("{command} ")), cx);
+    this.palette_index = 0;
+    true
+}
+
 /// Parses a persisted tool result into (tool name, target, output). The
 /// target ("src/main.rs") sits in the header line between the name and the
 /// closing bracket when the call had one (`[tool read_file src/main.rs]`);

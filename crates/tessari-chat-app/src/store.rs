@@ -940,6 +940,51 @@ impl ChatStore for StorageStore {
         bridge(async move { refresh_skills_inner(skills, dirs).await }).await
     }
 
+    /// Reads a registered skill's SKILL.md by (case-insensitive) name for
+    /// the `/{skill}` composer command.
+    async fn skill_markdown(&self, name: String) -> std::result::Result<(String, String), String> {
+        let skills = self.services.skills.clone();
+        bridge(async move {
+            let rows = skills.list().await.map_err(|error| error.to_string())?;
+            let row = rows
+                .into_iter()
+                .find(|row| row.name.eq_ignore_ascii_case(name.trim()))
+                .ok_or_else(|| format!("unknown skill: {name}"))?;
+            let file = std::path::Path::new(&row.path).join("SKILL.md");
+            let text = std::fs::read_to_string(&file)
+                .map_err(|error| format!("{}: {error}", file.display()))?;
+            Ok((row.name, text))
+        })
+        .await
+    }
+
+    /// Persists a loaded skill as a system message so it applies to the
+    /// whole conversation (the `/{skill}` command without arguments).
+    async fn inject_skill(
+        &self,
+        chat_id: ChatId,
+        name: String,
+        content: String,
+    ) -> std::result::Result<tessari_chat_core::chats::Chat, String> {
+        let chats = self.services.chats.clone();
+        bridge(async move {
+            chats
+                .append_message(
+                    chat_id,
+                    Role::System,
+                    format!("\u{2b21} [skill {name}]\n{content}"),
+                    Vec::new(),
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            chats
+                .get_chat(chat_id)
+                .await
+                .map_err(|error| error.to_string())
+        })
+        .await
+    }
+
     async fn import_skill(
         &self,
         file: String,
@@ -1945,6 +1990,7 @@ impl ChatStore for StorageStore {
         attachments: Vec<String>,
         mode: tessari_chat_ui::ComposerMode,
         effort: tessari_chat_ui::ComposerEffort,
+        skill: Option<(String, String)>,
     ) -> futures::stream::BoxStream<'static, std::result::Result<StreamEvent, String>> {
         let chats = self.services.chats.clone();
         let skills_service = self.services.skills.clone();
@@ -2095,6 +2141,19 @@ impl ChatStore for StorageStore {
                         chat_id,
                         tessari_chat_core::chats::Role::System,
                         note.clone(),
+                        std::time::SystemTime::now(),
+                    ) {
+                        history.push(message);
+                    }
+                }
+                // A `/{skill}` command loads the skill's full instructions for
+                // this stream only (same ephemeral policy as the skills note).
+                if let Some((skill_name, skill_text)) = &skill {
+                    if let Ok(message) = tessari_chat_core::chats::ChatMessage::new(
+                        tessari_chat_types::MessageId::new(),
+                        chat_id,
+                        tessari_chat_core::chats::Role::System,
+                        format!("[skill {skill_name}]\n{skill_text}"),
                         std::time::SystemTime::now(),
                     ) {
                         history.push(message);
