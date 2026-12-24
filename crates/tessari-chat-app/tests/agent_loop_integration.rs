@@ -58,16 +58,27 @@ fn handle_one_connection(
     mut stream: std::net::TcpStream,
     sse_body: &str,
     tx: &SyncSender<serde_json::Value>,
-) {
+) -> bool {
+    // macOS/BSD inherits O_NONBLOCK from the listener; restore blocking mode so
+    // SO_RCVTIMEO/SO_SNDTIMEO apply and a client scheduled between connect() and
+    // write() does not look like an immediate EOF.
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let mut buf = Vec::new();
     let mut tmp = [0u8; 16384];
     loop {
-        let Ok(n) = stream.read(&mut tmp) else { return };
-        if n == 0 {
-            return;
-        }
+        let n = match stream.read(&mut tmp) {
+            Ok(0) => return false,
+            Ok(n) => n,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    || error.kind() == std::io::ErrorKind::Interrupted =>
+            {
+                continue;
+            }
+            Err(_) => return false,
+        };
         buf.extend_from_slice(&tmp[..n]);
         if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
             let head = String::from_utf8_lossy(&buf[..pos]).into_owned();
@@ -83,23 +94,32 @@ fn handle_one_connection(
             let body_start = pos + 4;
             while buf.len() < body_start + content_len {
                 match stream.read(&mut tmp) {
-                    Ok(0) | Err(_) => return,
+                    Ok(0) => return false,
                     Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            || error.kind() == std::io::ErrorKind::Interrupted =>
+                    {
+                        continue;
+                    }
+                    Err(_) => return false,
                 }
             }
-            if let Ok(body) = serde_json::from_slice::<serde_json::Value>(
+            let Ok(body) = serde_json::from_slice::<serde_json::Value>(
                 &buf[body_start..body_start + content_len],
-            ) {
-                let _ = tx.send(body);
-            }
+            ) else {
+                return false;
+            };
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 sse_body.len(),
                 sse_body
             );
-            let _ = stream.write_all(response.as_bytes());
-            let _ = stream.flush();
-            return;
+            if stream.write_all(response.as_bytes()).is_err() || stream.flush().is_err() {
+                return false;
+            }
+            let _ = tx.send(body);
+            return true;
         }
     }
 }
@@ -123,13 +143,13 @@ fn spawn_scripted_server(sse_bodies: Vec<String>) -> ScriptedHttp {
             };
             match listener.accept() {
                 Ok((stream, _)) => {
-                    handle_one_connection(stream, body, &tx);
-                    current = iter.next();
+                    if handle_one_connection(stream, body, &tx) {
+                        current = iter.next();
+                    }
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(_) => {
                     std::thread::park_timeout(Duration::from_millis(5));
                 }
-                Err(_) => break,
             }
         }
     });
@@ -304,10 +324,14 @@ async fn test_two_round_tool_loop_keeps_preamble_on_call_turn_and_tool_result_bo
     assert_eq!(args["path"], "a.txt");
     assert_eq!(msgs[call_idx + 1]["role"], "tool");
     assert_eq!(msgs[call_idx + 1]["tool_call_id"], call["id"]);
-    assert!(msgs[call_idx + 1]["content"]
-        .as_str()
-        .expect("tool content")
-        .contains("hello alpha"));
+    assert!(
+        msgs[call_idx + 1]["content"]
+            .as_str()
+            .expect("tool content")
+            .contains("hello alpha"),
+        "tool result content mismatch: {}",
+        msgs[call_idx + 1]["content"]
+    );
 
     let first_non_sys = msgs
         .iter()
@@ -416,7 +440,10 @@ async fn test_chat_only_mode_offers_zero_tools_and_answers_in_one_round() {
     let bodies: Vec<serde_json::Value> = server.bodies.try_iter().collect();
     server.finish();
 
-    assert!(events.iter().all(Result::is_ok));
+    assert!(
+        events.iter().all(Result::is_ok),
+        "unexpected stream errors: {events:?}"
+    );
     assert_eq!(bodies.len(), 1);
     assert!(
         bodies[0].get("tools").is_none(),
@@ -461,7 +488,10 @@ async fn test_inline_xml_tool_call_runs_and_unclosed_markup_triggers_recovery_nu
     let bodies: Vec<serde_json::Value> = server.bodies.try_iter().collect();
     server.finish();
 
-    assert!(events.iter().all(Result::is_ok));
+    assert!(
+        events.iter().all(Result::is_ok),
+        "unexpected stream errors: {events:?}"
+    );
     assert_eq!(bodies.len(), 2);
     let serialized_msgs =
         serde_json::to_string(&bodies[1]["messages"]).expect("serialize messages");
@@ -553,7 +583,10 @@ async fn test_plain_length_cutoff_continues_once_and_stop_cancels_queued_ask_fir
     let bodies: Vec<serde_json::Value> = server.bodies.try_iter().collect();
     server.finish();
 
-    assert!(events.iter().all(Result::is_ok));
+    assert!(
+        events.iter().all(Result::is_ok),
+        "unexpected stream errors: {events:?}"
+    );
     assert_eq!(
         bodies.len(),
         2,

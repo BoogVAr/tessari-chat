@@ -17,12 +17,16 @@ pub const UNTITLED_PROJECT: &str = "New project";
 #[derive(Clone)]
 pub struct ChatService {
     repository: Arc<dyn ChatRepository>,
+    last_message_millis: Arc<std::sync::atomic::AtomicI64>,
 }
 
 impl ChatService {
     /// Crate-internal constructor (aggregate assembles repositories).
     pub(crate) fn new(repository: Arc<dyn ChatRepository>) -> Self {
-        Self { repository }
+        Self {
+            repository,
+            last_message_millis: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+        }
     }
 
     /// Creates a new conversation, optionally inside a project.
@@ -53,6 +57,19 @@ impl ChatService {
         attachments: Vec<String>,
     ) -> Result<ChatMessage> {
         let content = content.into();
+        let now = now_millis()?;
+        // Message keys sort by (created_at_millis, uuid v4); equal wall-clock
+        // milliseconds would order adjacent appends by random uuid bytes.
+        // The counter's RMW is the linearization point (Relaxed: publishes no
+        // other memory, per-location modification order gives unique tickets).
+        let created_at = self
+            .last_message_millis
+            .try_update(
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+                |prev| Some(now.max(prev.saturating_add(1))),
+            )
+            .unwrap_or(now);
         let entity = MessageEntity {
             id: MessageId::new().to_string(),
             chat_id: chat_id.to_string(),
@@ -62,13 +79,13 @@ impl ChatService {
             attachments,
             prompt_tokens: None,
             completion_tokens: None,
-            created_at_millis: now_millis()?,
+            created_at_millis: created_at,
         };
         let message = Self::entity_to_message(&entity)?;
         self.repository.append_message(&entity).await?;
 
         let mut chat = self.load_chat(chat_id).await?;
-        let now = millis_to_system(entity.created_at_millis)?;
+        let now = millis_to_system(created_at)?;
         chat.append(message.clone(), now);
         let updated = ChatEntity {
             id: chat.id().to_string(),
@@ -337,6 +354,38 @@ mod tests {
         ChatService::new(std::sync::Arc::new(
             crate::chats::MemoryChatRepository::default(),
         ))
+    }
+
+    #[tokio::test]
+    async fn appended_messages_keep_insertion_order_on_tessarikv() {
+        let storage = crate::Storage::in_memory()
+            .await
+            .expect("in-memory storage");
+        let service = storage.chats();
+        let chat = service
+            .create_chat(Some("order".to_string()), None)
+            .await
+            .expect("create chat");
+        for idx in 0..64 {
+            service
+                .append_message(chat.id(), Role::Assistant, format!("msg-{idx}"), Vec::new())
+                .await
+                .expect("append message");
+        }
+        let loaded = service.get_chat(chat.id()).await.expect("load chat");
+        let contents: Vec<&str> = loaded.messages().iter().map(|m| m.content()).collect();
+        let expected: Vec<String> = (0..64).map(|idx| format!("msg-{idx}")).collect();
+        let expected_refs: Vec<&str> = expected.iter().map(String::as_str).collect();
+        assert_eq!(
+            contents, expected_refs,
+            "insertion order must survive key-ordered TessariKV scan even when appends share a millisecond"
+        );
+        for pair in loaded.messages().windows(2) {
+            assert!(
+                pair[0].created_at() < pair[1].created_at(),
+                "message timestamps must be strictly increasing in append order"
+            );
+        }
     }
 
     #[tokio::test]

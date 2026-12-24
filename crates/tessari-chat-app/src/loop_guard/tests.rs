@@ -17,6 +17,18 @@ fn test_repeat_chain_resets_on_different_call_and_canonicalizes_key_order() {
         .observe_call("list_files", r#"{"a":1,"b":2}"#)
         .is_none());
     assert!(guard.observe_call("list_files", "{}").is_none());
+
+    // Three permutations of the same object keys are ONE chain: 3rd triggers gentle.
+    let mut canonical_guard = LoopGuard::new();
+    assert!(canonical_guard
+        .observe_call("list_files", r#"{"b":2,"a":1}"#)
+        .is_none());
+    assert!(canonical_guard
+        .observe_call("list_files", r#"{ "a": 1, "b": 2 }"#)
+        .is_none());
+    assert!(canonical_guard
+        .observe_call("list_files", r#"{"a":1,"b":2}"#)
+        .is_some());
 }
 
 #[test]
