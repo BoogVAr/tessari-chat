@@ -5,7 +5,7 @@ use gpui::{
     div, px, AppContext, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
     SharedString, StatefulInteractiveElement, Styled,
 };
-use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::button::Button;
 use gpui_component::input::Input;
 use gpui_component::{h_flex, v_flex};
 
@@ -547,7 +547,7 @@ pub(super) fn active_model_panel(
                     cx,
                     |this| this.gpu_layers = GpuLayers::Count(50),
                 ))
-                .child(caption(
+                .child(caption_inline(
                     "Threads",
                     "CPU threads used for generation. Auto lets the engine pick.",
                     theme,
@@ -779,10 +779,23 @@ pub(super) fn active_model_panel(
         );
     }
     panel = panel.child(
-        h_flex().justify_start().child(
-            Button::new("load-selected")
-                .primary()
-                .child(super::icon_lead("\u{25b6}", "Load selected model"))
+        h_flex().justify_start().py(px(theme.space_1)).child(
+            div()
+                .id("load-selected")
+                .role(gpui::Role::Button)
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(theme.space_2))
+                .rounded(px(theme.radius_interactive))
+                .bg(t.accent)
+                .text_color(t.text_on_accent)
+                .px_5()
+                .py_3()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("\u{25b6}")
+                .child("Load selected model")
                 .on_click(cx.listener(|this, _event, _window, cx| {
                     if this.state.loading_model.is_some() {
                         return;
@@ -1234,14 +1247,63 @@ fn preset_button(
 /// Row caption with a "?" glyph whose tooltip explains the parameter.
 fn caption(text: &'static str, tip: &'static str, theme: &crate::theme::Theme) -> impl IntoElement {
     let t = theme.colors;
+    // Fixed-width right-aligned label column: every control row lines up,
+    // and the hint is a bordered circle icon — visible, not a bare "?" that
+    // blends into the background.
     h_flex()
-        .gap(px(2.0))
+        .gap(px(theme.space_2))
         .items_center()
         .flex_none()
+        .w(px(96.0))
+        .justify_end()
         .child(div().text_xs().text_color(t.text_secondary).child(text))
         .child(
             div()
                 .id(SharedString::from(format!("tip-{text}")))
+                .w(px(14.0))
+                .h(px(14.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(7.0))
+                .border_1()
+                .border_color(t.border)
+                .text_xs()
+                .text_color(t.text_secondary)
+                .cursor_pointer()
+                .child("?")
+                .tooltip(move |_, cx| {
+                    cx.new(|_| gpui_component::tooltip::Tooltip::new(tip))
+                        .into()
+                }),
+        )
+}
+
+/// Mid-row variant of [`caption`] (e.g. Threads inside the GPU row): the
+/// same hint-circle icon, but no fixed label column.
+fn caption_inline(
+    text: &'static str,
+    tip: &'static str,
+    theme: &crate::theme::Theme,
+) -> impl IntoElement {
+    let t = theme.colors;
+    h_flex()
+        .gap(px(theme.space_2))
+        .items_center()
+        .flex_none()
+        .ml(px(theme.space_3))
+        .child(div().text_xs().text_color(t.text_secondary).child(text))
+        .child(
+            div()
+                .id(SharedString::from(format!("tip-{text}")))
+                .w(px(14.0))
+                .h(px(14.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(7.0))
+                .border_1()
+                .border_color(t.border)
                 .text_xs()
                 .text_color(t.text_secondary)
                 .cursor_pointer()
