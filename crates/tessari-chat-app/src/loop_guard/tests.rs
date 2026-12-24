@@ -184,8 +184,8 @@ fn test_offered_tools_match_composer_mode() {
         let tools = offered_tools_for_mode(mode);
         assert_eq!(
             tools.len(),
-            18,
-            "core W001 offered tools = 9 (expanded to full dsh set in W001B)"
+            20,
+            "offered tools after W001B B3 = 19 dsh + read_skill_ref"
         );
     }
 }

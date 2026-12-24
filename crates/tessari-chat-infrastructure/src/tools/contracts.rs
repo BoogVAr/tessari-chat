@@ -56,9 +56,11 @@ pub const DSH_TOOL_SECTIONS: &[&str] = &[
     "Check the [exit code: N] marker on every bash result; investigate failures before moving on.",
     "Track every background job id you start. You are notified in-session when a job finishes \u{2014} do not busy-poll or sleep on one; keep working on independent steps and do not duplicate a running job's work. Before giving a final answer, collect every still-relevant job with job_output (set wait: true only when you are genuinely blocked on it), and job_kill jobs that stopped mattering.",
     super::goal_tools::GOAL_TOOL_PROMPT_SECTION,
+    super::web_types::WEB_SEARCH_PROMPT_SECTION,
+    super::web_types::WEB_FETCH_PROMPT_SECTION,
 ];
 
-/// Core dsh tool contracts (W001: 8 dsh tools including todo_write + read_skill_ref).
+/// Core dsh tool contracts offered to chat (W001B Slice B3 set).
 pub fn core_tool_specs() -> Vec<ToolSpec> {
     let skill_file_props = [
         (
@@ -177,5 +179,7 @@ pub fn core_tool_specs() -> Vec<ToolSpec> {
     specs.extend(super::present_wd_ops::present_tool_specs());
     specs.push(super::present_wd_ops::working_directory_tool_spec());
     specs.push(super::read_image_op::read_image_tool_spec());
+    specs.push(super::web_fetch_op::web_fetch_tool_spec());
+    specs.push(super::web_search_op::web_search_tool_spec());
     specs
 }

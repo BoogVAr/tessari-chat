@@ -28,6 +28,12 @@ mod b2_tests;
 #[cfg(test)]
 mod b2_wiring_tests;
 #[cfg(test)]
+mod b3_web_http_tests;
+#[cfg(test)]
+mod b3_web_parse_tests;
+#[cfg(test)]
+mod b3_web_tests;
+#[cfg(test)]
 mod dsh_action_tests;
 #[cfg(test)]
 mod dsh_fs_tests;
@@ -43,6 +49,15 @@ mod read_image_op;
 mod skill_search_tests;
 #[cfg(test)]
 mod tests;
+mod web_bing_parse;
+mod web_bridge;
+mod web_fetch_op;
+mod web_format;
+mod web_html_scan;
+mod web_markdown;
+mod web_parse;
+mod web_search_op;
+mod web_types;
 
 use std::path::PathBuf;
 
@@ -183,6 +198,8 @@ pub fn execute_tool_session(
             }
         }
         "present" => ToolSessionOutcome::plain(present_wd_ops::execute_present_tool(&args, &roots)),
+        "web_fetch" => ToolSessionOutcome::plain(web_fetch_op::execute_web_fetch_tool(&args)),
+        "web_search" => ToolSessionOutcome::plain(web_search_op::execute_web_search_tool(&args)),
         "read_image" => ToolSessionOutcome::plain(read_image_op::execute_read_image_tool(
             &args,
             &roots,
@@ -315,6 +332,12 @@ pub fn describe_call(name: &str, arguments_json: &str) -> String {
         "glob" | "grep" => get_str("pattern").or_else(|| get_str("path")),
         "working_directory" => get_str("cd"),
         "create_goal" => get_str("objective"),
+        "web_fetch" => get_str("url"),
+        "web_search" => args
+            .get("queries")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(Value::as_str),
         "skill" => get_str("name"),
         "read_skill_ref" => get_str("skill"),
         "job_output" | "job_kill" => get_str("job_id"),

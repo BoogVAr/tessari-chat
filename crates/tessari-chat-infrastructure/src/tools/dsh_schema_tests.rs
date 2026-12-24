@@ -61,7 +61,7 @@ fn schema_properties_preserve_dsh_parameter_order_in_raw_json() {
 }
 
 #[test]
-fn tool_specs_offer_eighteen_tools_after_b2() {
+fn tool_specs_offer_twenty_tools_after_b3() {
     let specs = tool_specs();
     let mut names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
     names.sort_unstable();
@@ -84,6 +84,8 @@ fn tool_specs_offer_eighteen_tools_after_b2() {
         "update_goal",
         "working_directory",
         "write",
+        "web_fetch",
+        "web_search",
     ];
     expected.sort_unstable();
     assert_eq!(
