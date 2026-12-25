@@ -4,7 +4,7 @@ use std::time::SystemTime;
 
 use tessari_chat_types::{ChatId, ProjectId};
 
-use super::ChatMessage;
+use super::{ChatMessage, ExecutionStrategy};
 
 /// Default title used when a conversation has no explicit title yet.
 pub const UNTITLED_CHAT: &str = "New chat";
@@ -19,6 +19,8 @@ pub struct Chat {
     messages: Vec<ChatMessage>,
     project_id: Option<ProjectId>,
     working_dir: Option<String>,
+    execution_strategy: ExecutionStrategy,
+    worktree_dir: Option<String>,
 }
 
 impl Chat {
@@ -32,6 +34,8 @@ impl Chat {
             messages: Vec::new(),
             project_id: None,
             working_dir: None,
+            execution_strategy: ExecutionStrategy::default(),
+            worktree_dir: None,
         }
     }
 
@@ -53,6 +57,8 @@ impl Chat {
             messages,
             project_id,
             working_dir,
+            execution_strategy: ExecutionStrategy::default(),
+            worktree_dir: None,
         }
     }
 
@@ -139,6 +145,26 @@ impl Chat {
     /// Sets the chat's working directory.
     pub fn set_working_dir(&mut self, working_dir: impl Into<String>) {
         self.working_dir = Some(working_dir.into());
+    }
+
+    /// Returns the execution strategy (`Local` by default).
+    pub fn execution_strategy(&self) -> ExecutionStrategy {
+        self.execution_strategy
+    }
+
+    /// Recorded Git worktree path for `Worktree` strategy, when created.
+    pub fn worktree_dir(&self) -> Option<&str> {
+        self.worktree_dir.as_deref()
+    }
+
+    /// Sets execution strategy and recorded worktree path on the aggregate.
+    pub fn set_worktree_binding(
+        &mut self,
+        strategy: ExecutionStrategy,
+        worktree_dir: Option<String>,
+    ) {
+        self.execution_strategy = strategy;
+        self.worktree_dir = worktree_dir;
     }
 }
 

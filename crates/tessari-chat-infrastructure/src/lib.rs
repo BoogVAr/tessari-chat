@@ -4,6 +4,7 @@ mod error;
 
 pub mod engines;
 pub mod gguf_meta;
+pub mod git_worktree;
 pub mod hf;
 pub mod mcp;
 pub mod models_discovery;

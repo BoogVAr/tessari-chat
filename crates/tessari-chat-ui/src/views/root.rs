@@ -270,6 +270,29 @@ pub trait ChatStore: Send + Sync {
         chat_id: ChatId,
         working_dir: String,
     ) -> std::result::Result<Chat, String>;
+    /// Sets the chat's execution strategy and recorded worktree directory (default: unavailable).
+    async fn set_chat_worktree_binding(
+        &self,
+        chat_id: ChatId,
+        strategy: tessari_chat_core::chats::ExecutionStrategy,
+        worktree_dir: Option<String>,
+    ) -> std::result::Result<Chat, String> {
+        let _ = (chat_id, strategy, worktree_dir);
+        Err("chat worktree strategy is unavailable in this store".to_string())
+    }
+    /// Whether the chat working directory is inside a Git work tree (default: false).
+    async fn inspect_chat_git_worktree(
+        &self,
+        chat_id: ChatId,
+    ) -> std::result::Result<bool, String> {
+        let _ = chat_id;
+        Ok(false)
+    }
+    /// Ensures an isolated worktree for the chat and persists `Worktree` (default: unavailable).
+    async fn ensure_chat_worktree(&self, chat_id: ChatId) -> std::result::Result<Chat, String> {
+        let _ = chat_id;
+        Err("chat worktree creation is unavailable in this store".to_string())
+    }
     /// Display label of the active engine's model.
     async fn engine_label(&self) -> String;
 
@@ -656,6 +679,8 @@ pub struct RootView {
     pending_skill: Option<(String, String)>,
     /// In-memory per-`ChatId` send queue (session lifetime).
     pub(crate) send_queue: SendQueue,
+    pub(crate) worktree_strategy: crate::worktree_strategy::StrategyUiState,
+    pub(crate) worktree_git: std::collections::HashMap<ChatId, bool>,
     /// Chat of the currently streaming turn when known (`None` while idle).
     pub(crate) active_turn_chat: Option<ChatId>,
     /// Why the active turn is being cancelled (explicit Stop vs `Send now`).
@@ -867,6 +892,8 @@ impl RootView {
             user_question_inputs_for: None,
             pending_skill: None,
             send_queue: SendQueue::new(),
+            worktree_strategy: crate::worktree_strategy::StrategyUiState::default(),
+            worktree_git: std::collections::HashMap::new(),
             active_turn_chat: None,
             turn_cancel_kind: TurnCancelKind::Normal,
             reply_gen: 0,
@@ -973,7 +1000,21 @@ impl RootView {
             _ => None,
         };
         let entered_server = matches!(&message, Message::Nav(crate::app::NavSection::Server));
+        let strategy_sync = matches!(
+            &message,
+            Message::ChatsLoaded(_)
+                | Message::SelectChat(_)
+                | Message::ChatUpserted(_)
+                | Message::NewChat
+        );
+        let strategy_check = matches!(&message, Message::ChatsLoaded(_) | Message::SelectChat(_));
         self.state.update(message);
+        if strategy_sync {
+            self.sync_worktree_strategy_from_chat();
+        }
+        if strategy_check {
+            self.strategy_check_git_eligibility(cx);
+        }
         if let Some(selected_id) = selected_chat {
             let slot_busy = self.state.streaming.is_some() || self.active_turn_chat.is_some();
             if !slot_busy {
@@ -2789,7 +2830,7 @@ fn composer_chip(
 /// Working-folder bar above the tools row (strata style): icon, label,
 /// bold folder name; clicking picks a folder, "Open" reveals it in Finder.
 fn folder_bar(
-    _this: &RootView,
+    this: &RootView,
     chat: Option<&tessari_chat_core::chats::Chat>,
     theme: &crate::theme::Theme,
     cx: &mut Context<RootView>,
@@ -2846,6 +2887,9 @@ fn folder_bar(
                     this.pick_working_folder(cx);
                 })),
         )
+        .child(super::worktree_strategy_view::render_strategy_chip(
+            this, theme, cx,
+        ))
         .children(dir.map(|dir| {
             div()
                 .id("working-folder-open")
@@ -3141,6 +3185,9 @@ fn composer_menu(
         ComposerMenu::Attach => attach_menu(theme, cx),
         ComposerMenu::Effort => effort_menu(this, theme, cx),
         ComposerMenu::Mode => mode_menu(this, theme, cx),
+        ComposerMenu::Strategy => {
+            super::worktree_strategy_view::render_strategy_menu(this, theme, cx)
+        }
     }
 }
 
@@ -3554,6 +3601,10 @@ mod send_queue_popover_window_tests;
 #[cfg(test)]
 #[path = "menu_density_window_tests.rs"]
 mod menu_density_window_tests;
+
+#[cfg(test)]
+#[path = "worktree_strategy_window_tests.rs"]
+mod worktree_strategy_window_tests;
 
 #[cfg(test)]
 #[path = "mcp_market_window_tests.rs"]

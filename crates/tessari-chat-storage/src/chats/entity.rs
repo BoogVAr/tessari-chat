@@ -1,6 +1,15 @@
 //! DB row representations (exact copies of what is stored).
 
 use serde::{Deserialize, Serialize};
+use tessari_chat_core::chats::ExecutionStrategy;
+
+fn default_execution_strategy_str() -> String {
+    ExecutionStrategy::Local.as_str().to_string()
+}
+
+fn is_local_strategy_str(s: &str) -> bool {
+    s == ExecutionStrategy::Local.as_str()
+}
 
 /// Stored chat row.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -19,6 +28,15 @@ pub(crate) struct ChatEntity {
     /// Working directory for file/tools work in this chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_dir: Option<String>,
+    /// Per-chat execution strategy (`local` default, omitted for `local`).
+    #[serde(
+        default = "default_execution_strategy_str",
+        skip_serializing_if = "is_local_strategy_str"
+    )]
+    pub execution_strategy: String,
+    /// Persisted git worktree directory for `Worktree` strategy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_dir: Option<String>,
 }
 
 /// Stored project row (a named group of chats).

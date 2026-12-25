@@ -2239,6 +2239,74 @@ impl ChatStore for StorageStore {
             .await
             .map_err(|error| error.to_string())
     }
+    async fn set_chat_worktree_binding(
+        &self,
+        chat_id: ChatId,
+        strategy: tessari_chat_core::chats::ExecutionStrategy,
+        worktree_dir: Option<String>,
+    ) -> std::result::Result<Chat, String> {
+        self.services
+            .chats
+            .set_chat_worktree_binding(chat_id, strategy, worktree_dir)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn inspect_chat_git_worktree(
+        &self,
+        chat_id: ChatId,
+    ) -> std::result::Result<bool, String> {
+        let chats = self.services.chats.clone();
+        bridge(async move {
+            let chat = chats
+                .get_chat(chat_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            let Some(dir) = chat.working_dir() else {
+                return Ok(false);
+            };
+            let svc = tessari_chat_infrastructure::git_worktree::GitWorktreeService::new(
+                std::path::PathBuf::from("worktrees"),
+            );
+            Ok(svc.is_git_work_tree(std::path::Path::new(dir)).await)
+        })
+        .await
+    }
+
+    async fn ensure_chat_worktree(&self, chat_id: ChatId) -> std::result::Result<Chat, String> {
+        let chats = self.services.chats.clone();
+        let engines_root = self.engines_root.clone();
+        bridge(async move {
+            let chat = chats
+                .get_chat(chat_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            let Some(project_dir) = chat.working_dir().map(std::path::PathBuf::from) else {
+                return Err("Select a project folder before choosing Worktree. Use Working folder to pick a Git repository.".to_string());
+            };
+            let data_root = engines_root
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(|| engines_root.clone());
+            let svc = tessari_chat_infrastructure::git_worktree::GitWorktreeService::new(
+                data_root.join("worktrees"),
+            );
+            match svc.ensure_worktree(chat_id, &project_dir).await {
+                Ok(outcome) => chats
+                    .set_chat_worktree_binding(
+                        chat_id,
+                        tessari_chat_core::chats::ExecutionStrategy::Worktree,
+                        Some(outcome.dir.to_string_lossy().into_owned()),
+                    )
+                    .await
+                    .map_err(|error| error.to_string()),
+                Err(err) => Err(format!(
+                    "Could not create Git worktree: {err}. Check the project Git state and try again."
+                )),
+            }
+        })
+        .await
+    }
 
     async fn engine_label(&self) -> String {
         self.active.read().await.label.clone()
@@ -3004,14 +3072,25 @@ impl ChatStore for StorageStore {
             // Agent loop: the model may call tools; each call is executed
             // inside the chat's working directory and fed back as a system
             // message, until a round produces no tool calls (bounded).
-            let mut working_dir = chat
-                .working_dir()
-                .map(str::to_string)
-                .or_else(|| {
-                    let dir = default_work_dir.clone();
-                    std::fs::create_dir_all(&dir).ok().map(|_| dir.display().to_string())
-                });
-            if chat.working_dir().is_none() {
+            let turn_strategy = chat.execution_strategy();
+            let turn_plan = match crate::worktree_turn::plan_turn_working_dir(
+                chat.working_dir(),
+                turn_strategy,
+                chat.worktree_dir(),
+                &default_work_dir,
+                chat.worktree_dir().is_some_and(|d| std::path::Path::new(d).is_dir()),
+            ) {
+                Ok(plan) => plan,
+                Err(notice) => {
+                    send(Err(notice));
+                    return;
+                }
+            };
+            if turn_plan.persist_project_default {
+                std::fs::create_dir_all(&turn_plan.effective_dir).ok();
+            }
+            let mut working_dir = Some(turn_plan.effective_dir);
+            if turn_plan.persist_project_default {
                 if let Some(dir) = &working_dir {
                     if let Ok(updated) = chats
                         .set_chat_working_dir(chat_id, dir.clone())
@@ -3683,11 +3762,13 @@ impl ChatStore for StorageStore {
                             Ok(outcome) => {
                                 if let Some(dir) = outcome.new_working_dir {
                                     working_dir = Some(dir.clone());
-                                    if let Ok(updated) =
-                                        chats.set_chat_working_dir(chat_id, dir).await
-                                    {
-                                        chat = updated;
-                                        send(Ok(StreamEvent::Chat(chat.clone())));
+                                    if crate::worktree_turn::persists_tool_cd_to_project(turn_strategy) {
+                                        if let Ok(updated) =
+                                            chats.set_chat_working_dir(chat_id, dir).await
+                                        {
+                                            chat = updated;
+                                            send(Ok(StreamEvent::Chat(chat.clone())));
+                                        }
                                     }
                                 }
                                 if let Some(notice) = outcome.deferred_notice {

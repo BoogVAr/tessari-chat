@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tessari_chat_core::chats::{Chat, ChatMessage, ChatProject, Role};
+use tessari_chat_core::chats::{Chat, ChatMessage, ChatProject, ExecutionStrategy, Role};
 use tessari_chat_types::{ChatId, MessageId, ProjectId};
 
 use super::{ChatEntity, ChatRepository, MessageEntity, ProjectEntity};
@@ -43,6 +43,8 @@ impl ChatService {
             updated_at_millis: now,
             project_id: project_id.map(|id| id.to_string()),
             working_dir: None,
+            execution_strategy: ExecutionStrategy::default().as_str().to_string(),
+            worktree_dir: None,
         };
         self.repository.save_chat(&entity).await?;
         Self::entity_to_chat(entity, Vec::new())
@@ -108,6 +110,8 @@ impl ChatService {
             updated_at_millis: entity.created_at_millis,
             project_id: chat.project_id().map(|id| id.to_string()),
             working_dir: chat.working_dir().map(str::to_string),
+            execution_strategy: chat.execution_strategy().as_str().to_string(),
+            worktree_dir: chat.worktree_dir().map(str::to_string),
         };
         self.repository.save_chat(&updated).await?;
         Ok(message)
@@ -153,6 +157,8 @@ impl ChatService {
             updated_at_millis: now_millis()?,
             project_id: chat.project_id().map(|id| id.to_string()),
             working_dir: chat.working_dir().map(str::to_string),
+            execution_strategy: chat.execution_strategy().as_str().to_string(),
+            worktree_dir: chat.worktree_dir().map(str::to_string),
         };
         self.repository.save_chat(&updated).await?;
         Self::entity_to_chat(updated, chat.messages().to_vec())
@@ -196,6 +202,31 @@ impl ChatService {
             updated_at_millis: now_millis()?,
             project_id: chat.project_id().map(|id| id.to_string()),
             working_dir: chat.working_dir().map(str::to_string),
+            execution_strategy: chat.execution_strategy().as_str().to_string(),
+            worktree_dir: chat.worktree_dir().map(str::to_string),
+        };
+        self.repository.save_chat(&updated).await?;
+        Self::entity_to_chat(updated, chat.messages().to_vec())
+    }
+
+    /// Persists execution strategy and recorded worktree directory for a chat.
+    pub async fn set_chat_worktree_binding(
+        &self,
+        chat_id: ChatId,
+        strategy: ExecutionStrategy,
+        worktree_dir: Option<String>,
+    ) -> Result<Chat> {
+        let mut chat = self.load_chat(chat_id).await?;
+        chat.set_worktree_binding(strategy, worktree_dir);
+        let updated = ChatEntity {
+            id: chat.id().to_string(),
+            title: chat.title().to_string(),
+            created_at_millis: system_to_millis(chat.created_at())?,
+            updated_at_millis: now_millis()?,
+            project_id: chat.project_id().map(|id| id.to_string()),
+            working_dir: chat.working_dir().map(str::to_string),
+            execution_strategy: chat.execution_strategy().as_str().to_string(),
+            worktree_dir: chat.worktree_dir().map(str::to_string),
         };
         self.repository.save_chat(&updated).await?;
         Self::entity_to_chat(updated, chat.messages().to_vec())
@@ -275,7 +306,7 @@ impl ChatService {
 
     fn entity_to_chat(entity: ChatEntity, messages: Vec<ChatMessage>) -> Result<Chat> {
         let chat_id = parse_chat_id(&entity.id)?;
-        Ok(Chat::from_parts(
+        let mut chat = Chat::from_parts(
             chat_id,
             entity.title,
             millis_to_system(entity.created_at_millis)?,
@@ -287,7 +318,12 @@ impl ChatService {
                 .map(parse_project_id)
                 .transpose()?,
             entity.working_dir,
-        ))
+        );
+        chat.set_worktree_binding(
+            ExecutionStrategy::from_token(&entity.execution_strategy),
+            entity.worktree_dir,
+        );
+        Ok(chat)
     }
 
     fn entity_to_project(entity: ProjectEntity) -> Result<ChatProject> {

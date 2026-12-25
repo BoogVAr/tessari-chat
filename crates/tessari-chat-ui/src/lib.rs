@@ -53,6 +53,9 @@ pub mod tool_diff;
 pub mod tool_icons;
 pub mod tool_presenters;
 pub mod user_questions;
+pub mod worktree_strategy;
+#[cfg(test)]
+mod worktree_strategy_tests;
 
 pub use app::{
     ActiveDownload, AppState, CatalogFileInfo, ComposerEffort, ComposerMode, DeleteSubject,

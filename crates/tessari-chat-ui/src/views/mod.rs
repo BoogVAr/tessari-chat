@@ -78,3 +78,6 @@ pub use widgets::{icon_lead, icon_trail};
 
 #[cfg(test)]
 pub(crate) mod queue_window_store;
+#[cfg(test)]
+pub(crate) mod strategy_window_store;
+pub(crate) mod worktree_strategy_view;

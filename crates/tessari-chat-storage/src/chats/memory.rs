@@ -128,6 +128,7 @@ impl ChatRepository for MemoryChatRepository {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tessari_chat_core::chats::ExecutionStrategy;
 
     fn entity(id: &str) -> ChatEntity {
         ChatEntity {
@@ -137,6 +138,8 @@ mod tests {
             updated_at_millis: 1,
             project_id: None,
             working_dir: None,
+            execution_strategy: ExecutionStrategy::default().as_str().to_string(),
+            worktree_dir: None,
         }
     }
 

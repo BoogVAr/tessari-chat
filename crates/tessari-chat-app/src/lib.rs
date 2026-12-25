@@ -66,6 +66,11 @@ mod subagents;
 pub(crate) mod tool_gate;
 mod workflow_bridge_util;
 mod workflow_runner;
+#[cfg(test)]
+mod worktree_bridge_tests;
+#[cfg(test)]
+mod worktree_stream_tests;
+mod worktree_turn;
 
 pub use error::{Error, Result};
 pub use mcp_manager::{McpHealthState, McpManager, McpServerHealth};

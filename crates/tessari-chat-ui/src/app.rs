@@ -425,6 +425,8 @@ pub enum ComposerMenu {
     Mode,
     /// The attachments "+" menu (files / photos).
     Attach,
+    /// The execution strategy (`Local` vs `Worktree`) menu.
+    Strategy,
 }
 
 /// Sidebar sections.
