@@ -235,6 +235,10 @@ pub struct AppState {
     pub strata_variant_choice: Option<String>,
     pub strata_variant_menu_open: bool,
     pub sidebar_more_open: bool,
+    /// MCP management page pure state.
+    pub mcp: crate::mcp_state::McpPageState,
+    /// Ephemeral local notice for `/mcp status` and `/mcp test` (never persisted to chat).
+    pub mcp_status_notice: Option<String>,
     pub copy_toast_visible: bool,
     pub copy_toast_seq: u64,
 }
@@ -451,6 +455,8 @@ pub enum SettingsScreen {
     SystemPrompt,
     /// Default composer effort/mode and load preset.
     Defaults,
+    /// MCP servers management (CRUD, JSON import, healthcheck, OAuth sign-in).
+    Mcp,
 }
 
 /// A write-tool call waiting for the user's decision (approvals dock).
@@ -575,6 +581,10 @@ pub enum Message {
     SupportedEfforts(Vec<String>),
     /// Switch the settings screen.
     SetSettingsScreen(SettingsScreen),
+    /// Pure MCP page transition.
+    McpPage(crate::mcp_state::McpPageMsg),
+    /// Sets or clears the local MCP status notice bar text.
+    McpStatusNotice(Option<String>),
     /// The app settings row arrived from storage.
     AppSettingsLoaded(crate::app_settings::AppSettings),
     /// The app settings row changed (already persisted by the view).
@@ -903,6 +913,8 @@ impl AppState {
                 self.composer_menu = None;
             }
             Message::SetSettingsScreen(screen) => self.settings_screen = screen,
+            Message::McpPage(msg) => self.mcp.update(msg),
+            Message::McpStatusNotice(notice) => self.mcp_status_notice = notice,
             Message::AppSettingsLoaded(settings) => {
                 self.app_settings = settings;
             }

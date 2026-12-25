@@ -8,6 +8,8 @@
 /// A parsed composer command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComposerCommand {
+    /// `/mcp` management actions.
+    Mcp(McpSlashAction),
     /// `/compact` — compact the current chat's history now (the W-X5
     /// CompactHistory policy applied on demand, ignoring the threshold).
     Compact,
@@ -21,8 +23,27 @@ pub enum ComposerCommand {
     },
 }
 
+/// Parsed `/mcp` subcommand action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpSlashAction {
+    /// Open Settings -> MCP and list servers (`/mcp` or `/mcp list`).
+    List,
+    /// Show local MCP status summary notice (`/mcp status`).
+    Status,
+    /// Healthcheck all enabled servers (`/mcp test`).
+    TestAll,
+    /// Healthcheck one named server even if disabled (`/mcp test <name>`).
+    TestOne(String),
+}
+
 /// Built-in command rows for the palette (skills are added by the caller).
-pub const BUILTIN_COMMANDS: &[(&str, &str)] = &[("/compact", "Compact the chat history now")];
+pub const BUILTIN_COMMANDS: &[(&str, &str)] = &[
+    ("/compact", "Compact the chat history now"),
+    (
+        "/mcp",
+        "Manage MCP servers: /mcp [list|status|test [<server-name>]]",
+    ),
+];
 
 /// Parses a trimmed draft against the registered `skill_names`. Returns
 /// `Ok(None)` for normal message text, `Ok(Some(command))` for a known
@@ -36,6 +57,9 @@ pub fn parse(draft: &str, skill_names: &[String]) -> Result<Option<ComposerComma
     }
     if word == "/compact" {
         return Ok(Some(ComposerCommand::Compact));
+    }
+    if word == "/mcp" {
+        return parse_mcp_command(draft);
     }
     // Skill names may contain spaces ("SQL Pro"), so match against the
     // draft's leading slash-path as a whole, longest name first, and only
@@ -68,6 +92,27 @@ pub fn parse(draft: &str, skill_names: &[String]) -> Result<Option<ComposerComma
         "unknown command {word} — known: {}",
         known.join(", ")
     ))
+}
+
+fn parse_mcp_command(draft: &str) -> Result<Option<ComposerCommand>, String> {
+    let tokens: Vec<&str> = draft.split_whitespace().collect();
+    let action = match tokens.as_slice() {
+        [_] | [_, "list"] => McpSlashAction::List,
+        [_, "status"] => McpSlashAction::Status,
+        [_, "test"] => McpSlashAction::TestAll,
+        [_, "test", name]
+            if !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') =>
+        {
+            McpSlashAction::TestOne((*name).to_string())
+        }
+        _ => {
+            return Err(crate::mcp_state::MCP_USAGE_TEXT.to_string());
+        }
+    };
+    Ok(Some(ComposerCommand::Mcp(action)))
 }
 
 /// Key handled by the open command palette before the textarea sees it.
@@ -369,5 +414,84 @@ mod tests {
         assert!(error.contains("/frobnicate"));
         assert!(error.contains("/compact"));
         assert!(error.contains("rust-dev"));
+    }
+    #[test]
+    fn mcp_slash_forms_parse_exact_actions() {
+        let sk = vec!["mcp".to_string()];
+        assert_eq!(
+            parse("/mcp", &sk),
+            Ok(Some(ComposerCommand::Mcp(McpSlashAction::List)))
+        );
+        assert_eq!(
+            parse("  /mcp list  ", &sk),
+            Ok(Some(ComposerCommand::Mcp(McpSlashAction::List)))
+        );
+        assert_eq!(
+            parse("/mcp status", &sk),
+            Ok(Some(ComposerCommand::Mcp(McpSlashAction::Status)))
+        );
+        assert_eq!(
+            parse("/mcp test", &sk),
+            Ok(Some(ComposerCommand::Mcp(McpSlashAction::TestAll)))
+        );
+        assert_eq!(
+            parse("/mcp test my-server", &sk),
+            Ok(Some(ComposerCommand::Mcp(McpSlashAction::TestOne(
+                "my-server".to_string()
+            ))))
+        );
+        assert_eq!(
+            parse("/mcp test my_server_2  ", &sk),
+            Ok(Some(ComposerCommand::Mcp(McpSlashAction::TestOne(
+                "my_server_2".to_string()
+            ))))
+        );
+    }
+
+    #[test]
+    fn mcp_slash_unknown_args_never_fall_through_to_skill_lookup() {
+        let sk = vec!["mcp".to_string(), "mcpx".to_string()];
+        for bad in [
+            "/mcp foo",
+            "/mcp test a b",
+            "/mcp list extra",
+            "/mcp status extra",
+            "/mcp test bad!name",
+        ] {
+            let err = parse(bad, &sk).expect_err("bad /mcp must be usage Err");
+            assert!(
+                err.contains("usage: /mcp [list|status|test [<server-name>]]"),
+                "{bad}: expected usage string, got {err}"
+            );
+        }
+        assert_eq!(
+            parse("/mcpx", &sk),
+            Ok(Some(ComposerCommand::Skill {
+                name: "mcpx".to_string(),
+                args: String::new()
+            }))
+        );
+    }
+
+    #[test]
+    fn mcp_slash_listed_in_builtin_commands_for_palette() {
+        assert!(
+            BUILTIN_COMMANDS.contains(&(
+                "/mcp",
+                "Manage MCP servers: /mcp [list|status|test [<server-name>]]"
+            )),
+            "BUILTIN_COMMANDS missing /mcp row: {BUILTIN_COMMANDS:?}"
+        );
+        let entries: Vec<(String, String)> = BUILTIN_COMMANDS
+            .iter()
+            .map(|(c, d)| (c.to_string(), d.to_string()))
+            .collect();
+        let filtered = filter_palette_entries("mcp", &entries);
+        assert!(!filtered.is_empty(), "palette filter 'mcp' must find /mcp");
+        assert_eq!(entries[filtered[0]].0, "/mcp");
+        assert_eq!(
+            parse(&entries[filtered[0]].0, &[]),
+            Ok(Some(ComposerCommand::Mcp(McpSlashAction::List)))
+        );
     }
 }

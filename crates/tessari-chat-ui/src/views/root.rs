@@ -316,6 +316,55 @@ pub trait ChatStore: Send + Sync {
     /// Reads a registered skill's SKILL.md by name: (canonical name, text).
     /// Powers the `/{skill}` composer command.
     async fn skill_markdown(&self, name: String) -> std::result::Result<(String, String), String>;
+    /// Lists masked MCP server configs and current health text.
+    async fn mcp_list(
+        &self,
+    ) -> std::result::Result<Vec<crate::mcp_state::McpServerRowData>, String> {
+        Ok(Vec::new())
+    }
+    /// Creates or updates an MCP server from a form draft without spawning a process.
+    async fn mcp_save(
+        &self,
+        _form: crate::mcp_state::McpFormDraft,
+    ) -> std::result::Result<Vec<crate::mcp_state::McpServerRowData>, String> {
+        Err("MCP management is unavailable in this store".to_string())
+    }
+    /// Deletes one MCP server and closes its live session (caller enforces confirmation).
+    async fn mcp_delete(
+        &self,
+        _server_id: String,
+    ) -> std::result::Result<Vec<crate::mcp_state::McpServerRowData>, String> {
+        Err("MCP management is unavailable in this store".to_string())
+    }
+    /// Atomically imports pasted MCP JSON (mcpServers or supported dialects).
+    async fn mcp_import_json(
+        &self,
+        _text: String,
+    ) -> std::result::Result<Vec<crate::mcp_state::McpServerRowData>, String> {
+        Err("MCP import is unavailable in this store".to_string())
+    }
+    /// Persists enabled flag and connects/disables the live session.
+    async fn mcp_set_enabled(
+        &self,
+        _server_id: String,
+        _enabled: bool,
+    ) -> std::result::Result<Vec<crate::mcp_state::McpServerRowData>, String> {
+        Err("MCP management is unavailable in this store".to_string())
+    }
+    /// Runs MCP healthchecks (`All`, one `Id`, or one `Name` even when disabled).
+    async fn mcp_test(
+        &self,
+        _target: crate::mcp_state::McpTestTarget,
+    ) -> std::result::Result<crate::mcp_state::McpTestReport, String> {
+        Err("MCP healthcheck is unavailable in this store".to_string())
+    }
+    /// Runs OAuth 2.1 sign-in for one server (browser opened only by user click path).
+    async fn mcp_sign_in_oauth(
+        &self,
+        _server_id: String,
+    ) -> std::result::Result<Vec<crate::mcp_state::McpServerRowData>, String> {
+        Err("MCP OAuth sign-in is unavailable in this store".to_string())
+    }
     /// Persists a loaded skill as a system message (the `/{skill}` command
     /// without args) and returns the updated chat.
     async fn inject_skill(
@@ -417,6 +466,7 @@ pub struct RootView {
     composer: Entity<TextareaState>,
     /// System-prompt editor on the Settings screen.
     pub(crate) settings_prompt_input: Entity<TextareaState>,
+    pub(crate) mcp_inputs: super::settings_mcp_form::McpFormInputs,
     /// The loaded system prompt has not reached the Textarea yet (applied at
     /// render time, where the window is available).
     settings_prompt_dirty: bool,
@@ -635,6 +685,7 @@ impl RootView {
             store: store.clone(),
             composer,
             settings_prompt_input,
+            mcp_inputs: super::settings_mcp_form::McpFormInputs::new(window, cx),
             settings_prompt_dirty: false,
             rename_input,
             preset: LoadPreset::Balanced,
@@ -1996,9 +2047,30 @@ impl RootView {
                 .detach();
                 return;
             }
+            Ok(Some(crate::commands::ComposerCommand::Mcp(action))) => {
+                self.composer
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.dispatch(Message::DraftChanged(String::new()), cx);
+                self.close_palette_popup();
+                match action {
+                    crate::commands::McpSlashAction::List => self.open_mcp_page(cx),
+                    crate::commands::McpSlashAction::Status => self.run_mcp_status_notice(cx),
+                    crate::commands::McpSlashAction::TestAll => {
+                        self.test_mcp(crate::mcp_state::McpTestTarget::All, cx);
+                    }
+                    crate::commands::McpSlashAction::TestOne(name) => {
+                        self.test_mcp(crate::mcp_state::McpTestTarget::Name(name), cx);
+                    }
+                }
+                return;
+            }
             Ok(None) => {}
             Err(error) => {
-                self.dispatch(Message::Error(error), cx);
+                if draft.split_whitespace().next() == Some("/mcp") {
+                    self.dispatch(Message::McpStatusNotice(Some(error)), cx);
+                } else {
+                    self.dispatch(Message::Error(error), cx);
+                }
                 return;
             }
         }
@@ -3150,6 +3222,10 @@ fn mode_menu(
 mod root_chatfix_tests;
 
 #[cfg(test)]
+#[path = "mcp_window_tests.rs"]
+mod mcp_window_tests;
+
+#[cfg(test)]
 #[path = "nested_scroll_tests.rs"]
 mod nested_scroll_tests;
 
@@ -3169,6 +3245,7 @@ impl Render for RootView {
             self.settings_prompt_input
                 .update(cx, |input, cx| input.set_value(prompt, window, cx));
         }
+        super::settings_mcp_form::sync_mcp_inputs(self, window, cx);
         self.render_root(window, cx)
     }
 }
@@ -3988,6 +4065,7 @@ impl RootView {
                                     ),
                             )
                             .children(error_banner)
+                            .child(self.mcp_status_notice_bar(&theme, cx))
                             .child(conversation),
                     )
                     .children(confirm_dialog)

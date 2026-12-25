@@ -551,6 +551,8 @@ pub struct StorageStore {
     engine_id: EngineId,
     active: Arc<tokio::sync::RwLock<ActiveEngine>>,
     server_manager: Arc<tessari_chat_infrastructure::server::ServerManager>,
+    mcp_manager: Arc<crate::mcp_manager::McpManager>,
+    mcp_oauth_opener: Arc<dyn Fn(&str) + Send + Sync>,
     discovery: tessari_chat_infrastructure::models_discovery::ModelDiscovery,
     /// Set by `cancel_reply`: the in-flight stream worker sees it between
     /// engine events, drops the engine stream (cancelling the request) and
@@ -710,6 +712,23 @@ struct Compaction {
     keep_from: std::time::SystemTime,
 }
 
+fn open_mcp_oauth_browser(url: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = url;
+        tracing::warn!("MCP OAuth browser opening is supported on macOS only in this build");
+    }
+}
+
 impl StorageStore {
     /// Composes the store from opened storage and the configured engine.
     pub fn new(
@@ -736,7 +755,12 @@ impl StorageStore {
         let server_manager = Arc::new(tessari_chat_infrastructure::server::ServerManager::new(
             crate::server_bridge::provider_from_active(Arc::clone(&active)),
         ));
+        let mcp_manager = Arc::new(crate::mcp_manager::McpManager::new(
+            services.mcp_servers.clone(),
+        ));
         Self {
+            mcp_manager,
+            mcp_oauth_opener: Arc::new(open_mcp_oauth_browser),
             services,
             engines_root,
             skill_dirs,
@@ -837,8 +861,29 @@ impl StorageStore {
 
     /// Graceful shutdown: unloads the active engine so its server process
     /// (llama.cpp / MLX sidecar child) is terminated before the app exits.
+    pub fn with_mcp_manager(mut self, manager: crate::mcp_manager::McpManager) -> Self {
+        self.mcp_manager = Arc::new(manager);
+        self
+    }
+
+    pub fn with_mcp_oauth_opener<F>(mut self, opener: F) -> Self
+    where
+        F: Fn(&str) + Send + Sync + 'static,
+    {
+        self.mcp_oauth_opener = Arc::new(opener);
+        self
+    }
+
     pub async fn shutdown(&self) -> std::result::Result<(), String> {
         let _ = self.server_manager.stop().await;
+        let mcp_manager = self.mcp_manager.clone();
+        let _ = bridge(async move {
+            mcp_manager
+                .shutdown()
+                .await
+                .map_err(|error| error.to_string())
+        })
+        .await;
         crate::subagents::shared_subagents().cancel_all();
         tessari_chat_infrastructure::tools::shutdown_all_terminals_and_jobs();
         <Self as ChatStore>::unload_model(self).await
@@ -1235,6 +1280,110 @@ impl ChatStore for StorageStore {
         })
         .await
     }
+    async fn mcp_list(
+        &self,
+    ) -> std::result::Result<Vec<tessari_chat_ui::McpServerRowData>, String> {
+        let svc = self.services.mcp_servers.clone();
+        let mgr = self.mcp_manager.clone();
+        bridge(async move { crate::mcp_bridge::load_ui_rows(&svc, &mgr).await }).await
+    }
+
+    async fn mcp_save(
+        &self,
+        form: tessari_chat_ui::McpFormDraft,
+    ) -> std::result::Result<Vec<tessari_chat_ui::McpServerRowData>, String> {
+        let svc = self.services.mcp_servers.clone();
+        let mgr = self.mcp_manager.clone();
+        bridge(async move {
+            let existing = match &form.editing_id {
+                Some(id) => Some(
+                    svc.get_record(id)
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .ok_or_else(|| "mcp_servers.id: MCP server no longer exists".to_string())?,
+                ),
+                None => None,
+            };
+            let draft = crate::mcp_bridge::form_to_server_draft(&form, existing.as_ref())?;
+            match &form.editing_id {
+                Some(id) => {
+                    svc.update(id, draft).await.map_err(|e| e.to_string())?;
+                    let _ = mgr.close_server_session(id).await;
+                }
+                None => {
+                    svc.create(draft).await.map_err(|e| e.to_string())?;
+                }
+            }
+            crate::mcp_bridge::load_ui_rows(&svc, &mgr).await
+        })
+        .await
+    }
+
+    async fn mcp_delete(
+        &self,
+        server_id: String,
+    ) -> std::result::Result<Vec<tessari_chat_ui::McpServerRowData>, String> {
+        let svc = self.services.mcp_servers.clone();
+        let mgr = self.mcp_manager.clone();
+        bridge(async move {
+            mgr.remove_server(&server_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            crate::mcp_bridge::load_ui_rows(&svc, &mgr).await
+        })
+        .await
+    }
+
+    async fn mcp_import_json(
+        &self,
+        text: String,
+    ) -> std::result::Result<Vec<tessari_chat_ui::McpServerRowData>, String> {
+        let svc = self.services.mcp_servers.clone();
+        let mgr = self.mcp_manager.clone();
+        bridge(async move { crate::mcp_bridge::import_mcp_batch(&svc, &mgr, &text).await }).await
+    }
+
+    async fn mcp_set_enabled(
+        &self,
+        server_id: String,
+        enabled: bool,
+    ) -> std::result::Result<Vec<tessari_chat_ui::McpServerRowData>, String> {
+        let svc = self.services.mcp_servers.clone();
+        let mgr = self.mcp_manager.clone();
+        bridge(async move {
+            mgr.set_enabled(&server_id, enabled)
+                .await
+                .map_err(|e| e.to_string())?;
+            crate::mcp_bridge::load_ui_rows(&svc, &mgr).await
+        })
+        .await
+    }
+
+    async fn mcp_test(
+        &self,
+        target: tessari_chat_ui::McpTestTarget,
+    ) -> std::result::Result<tessari_chat_ui::McpTestReport, String> {
+        let svc = self.services.mcp_servers.clone();
+        let mgr = self.mcp_manager.clone();
+        bridge(async move { crate::mcp_bridge::run_mcp_test(&mgr, &svc, &target).await }).await
+    }
+
+    async fn mcp_sign_in_oauth(
+        &self,
+        server_id: String,
+    ) -> std::result::Result<Vec<tessari_chat_ui::McpServerRowData>, String> {
+        let svc = self.services.mcp_servers.clone();
+        let mgr = self.mcp_manager.clone();
+        let opener = self.mcp_oauth_opener.clone();
+        bridge(async move {
+            mgr.sign_in_oauth(&server_id, |url| opener(url))
+                .await
+                .map_err(|e| e.to_string())?;
+            crate::mcp_bridge::load_ui_rows(&svc, &mgr).await
+        })
+        .await
+    }
+
     async fn load_chats(&self) -> std::result::Result<Vec<Chat>, String> {
         self.services
             .chats

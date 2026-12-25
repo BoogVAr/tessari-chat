@@ -10,6 +10,9 @@ mod child_agent;
 mod delegation_loop;
 mod error;
 mod loop_guard;
+pub(crate) mod mcp_bridge;
+#[cfg(test)]
+mod mcp_bridge_tests;
 pub mod mcp_manager;
 #[cfg(test)]
 mod mcp_manager_fixtures;
@@ -23,6 +26,8 @@ mod mcp_manager_tests;
 pub mod runtime;
 mod server_bridge;
 pub mod store;
+#[cfg(test)]
+mod store_mcp_tests;
 mod subagents;
 pub(crate) mod tool_gate;
 mod workflow_bridge_util;

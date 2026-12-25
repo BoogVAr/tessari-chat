@@ -3,6 +3,7 @@
 mod chat_tree;
 mod command_palette_view;
 mod engines;
+mod mcp_actions;
 mod model_tab_views;
 mod models;
 mod monitor;
@@ -20,6 +21,8 @@ mod server_view;
 #[cfg(test)]
 mod server_window_tests;
 mod settings;
+mod settings_mcp;
+mod settings_mcp_form;
 mod sidebar;
 mod skills_view;
 mod stats;

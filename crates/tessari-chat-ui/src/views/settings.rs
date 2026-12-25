@@ -28,6 +28,7 @@ pub(super) fn settings_panel(
         SettingsScreen::Context => context_screen(this, theme, cx).into_any_element(),
         SettingsScreen::SystemPrompt => system_prompt_screen(this, theme).into_any_element(),
         SettingsScreen::Defaults => defaults_screen(this, theme, cx).into_any_element(),
+        SettingsScreen::Mcp => super::settings_mcp::mcp_screen(this, theme, cx),
     };
     h_flex()
         .id("settings-panel")
@@ -70,12 +71,14 @@ pub(super) fn settings_panel(
                             "Defaults",
                             "Effort, mode and load preset",
                         ),
+                        (SettingsScreen::Mcp, "MCP", "Servers and JSON import"),
                     ]
                     .into_iter()
                     .map(|(target, label, sub)| {
                         let selected = screen == target;
                         div()
                             .id(SharedString::from(format!("settings-nav-{label}")))
+                            .debug_selector(|| format!("settings-nav-{label}"))
                             .role(Role::Button)
                             .cursor_pointer()
                             .rounded(px(theme.radius_interactive))

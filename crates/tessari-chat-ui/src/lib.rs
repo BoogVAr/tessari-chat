@@ -7,6 +7,9 @@ pub mod views;
 mod app;
 pub mod app_settings;
 pub mod commands;
+pub mod mcp_state;
+#[cfg(test)]
+mod mcp_state_tests;
 pub mod model_tabs;
 pub mod server_integrations_state;
 #[cfg(test)]
@@ -27,6 +30,10 @@ pub use app::{
 };
 pub use app_settings::{AppSettings, ComposerDefaults, ContextFillAction, ContextSettings};
 pub use error::{Error, Result};
+pub use mcp_state::{
+    McpFormDraft, McpFormField, McpPageMsg, McpPageState, McpServerRowData, McpTestReport,
+    McpTestTarget,
+};
 pub use server_integrations_state::{IntegrationToolDto, ToolConnectOutcome};
 pub use server_state::{
     ActivityFilter, ActivityRowStatus, ActivityStatsData, ConnectTab, RequestRowData,

@@ -193,6 +193,16 @@ impl McpManager {
         }
     }
 
+    /// Closes live session without changing DB `enabled` flag and resets health text.
+    pub async fn close_server_session(&self, server_id: &str) -> McpResult<()> {
+        self.close_live_session(server_id).await;
+        if let Ok(rec) = self.find_record(server_id).await {
+            let h = self.base_health(&rec, McpHealthState::Disabled, String::new());
+            self.set_health(h);
+        }
+        Ok(())
+    }
+
     pub async fn disable(&self, server_id: &str) -> McpResult<McpServerHealth> {
         self.set_enabled(server_id, false).await
     }

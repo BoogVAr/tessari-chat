@@ -22,6 +22,12 @@ pub(crate) struct FakeStore {
     pub(crate) compact_calls: Arc<Mutex<Vec<ChatId>>>,
     pub(crate) injected_skills: Arc<Mutex<Vec<String>>>,
     pub(crate) resolved_questions: Arc<Mutex<Vec<Vec<crate::UserQuestionAnswer>>>>,
+    pub(crate) mcp_rows: Mutex<Vec<crate::mcp_state::McpServerRowData>>,
+    pub(crate) mcp_deleted_ids: Mutex<Vec<String>>,
+    pub(crate) mcp_test_calls: Mutex<Vec<crate::mcp_state::McpTestTarget>>,
+    pub(crate) append_user_calls: Arc<Mutex<Vec<String>>>,
+    pub(crate) stream_reply_count: Arc<Mutex<usize>>,
+    pub(crate) mcp_saved_forms: Mutex<Vec<crate::mcp_state::McpFormDraft>>,
 }
 
 impl FakeStore {
@@ -32,6 +38,12 @@ impl FakeStore {
             compact_calls: Arc::new(Mutex::new(Vec::new())),
             injected_skills: Arc::new(Mutex::new(Vec::new())),
             resolved_questions: Arc::new(Mutex::new(Vec::new())),
+            mcp_rows: Mutex::new(Vec::new()),
+            mcp_deleted_ids: Mutex::new(Vec::new()),
+            mcp_test_calls: Mutex::new(Vec::new()),
+            append_user_calls: Arc::new(Mutex::new(Vec::new())),
+            stream_reply_count: Arc::new(Mutex::new(0)),
+            mcp_saved_forms: Mutex::new(Vec::new()),
         }
     }
 }
@@ -243,7 +255,10 @@ impl ChatStore for FakeStore {
         content: String,
         attachments: Vec<String>,
     ) -> Result<Chat, String> {
-        let _ = (content, attachments);
+        let _ = attachments;
+        if let Ok(mut list) = self.append_user_calls.lock() {
+            list.push(content);
+        }
         Ok(Chat::new(chat_id, SystemTime::now()))
     }
     async fn set_chat_working_dir(
@@ -300,10 +315,120 @@ impl ChatStore for FakeStore {
         skill: Option<(String, String)>,
     ) -> BoxStream<'static, Result<StreamEvent, String>> {
         let _ = (chat_id, content, attachments, mode, effort, skill);
+        if let Ok(mut n) = self.stream_reply_count.lock() {
+            *n += 1;
+        }
         futures::stream::empty().boxed()
     }
     async fn skill_markdown(&self, name: String) -> Result<(String, String), String> {
         Ok((name, "# Skill instructions\n".to_string()))
+    }
+    async fn mcp_list(&self) -> Result<Vec<crate::mcp_state::McpServerRowData>, String> {
+        Ok(self.mcp_rows.lock().map(|r| r.clone()).unwrap_or_default())
+    }
+    async fn mcp_save(
+        &self,
+        form: crate::mcp_state::McpFormDraft,
+    ) -> Result<Vec<crate::mcp_state::McpServerRowData>, String> {
+        if let Ok(mut s) = self.mcp_saved_forms.lock() {
+            s.push(form.clone());
+        }
+        if form.name.trim().is_empty() {
+            return Err("mcp_servers.name: name must be non-empty".to_string());
+        }
+        if let Ok(mut rows) = self.mcp_rows.lock() {
+            let mut row = crate::mcp_state::McpServerRowData {
+                id: form
+                    .editing_id
+                    .clone()
+                    .unwrap_or_else(|| format!("fake-{}", rows.len() + 1)),
+                name: form.name.clone(),
+                transport: form.transport,
+                command: if form.command.is_empty() {
+                    None
+                } else {
+                    Some(form.command.clone())
+                },
+                enabled: form.enabled,
+                auth_mode: form.auth_mode,
+                ..Default::default()
+            };
+            if let Some(existing) = rows.iter_mut().find(|r| r.id == row.id) {
+                row.id = existing.id.clone();
+                *existing = row;
+            } else {
+                rows.push(row);
+            }
+            return Ok(rows.clone());
+        }
+        Err("lock poisoned".to_string())
+    }
+    async fn mcp_delete(
+        &self,
+        server_id: String,
+    ) -> Result<Vec<crate::mcp_state::McpServerRowData>, String> {
+        if let Ok(mut del) = self.mcp_deleted_ids.lock() {
+            del.push(server_id.clone());
+        }
+        if let Ok(mut rows) = self.mcp_rows.lock() {
+            rows.retain(|r| r.id != server_id);
+            return Ok(rows.clone());
+        }
+        Err("lock poisoned".to_string())
+    }
+    async fn mcp_import_json(
+        &self,
+        text: String,
+    ) -> Result<Vec<crate::mcp_state::McpServerRowData>, String> {
+        if !text.contains("mcpServers") {
+            return Err("mcpServers: expected object map of MCP server entries".to_string());
+        }
+        self.mcp_list().await
+    }
+    async fn mcp_set_enabled(
+        &self,
+        server_id: String,
+        enabled: bool,
+    ) -> Result<Vec<crate::mcp_state::McpServerRowData>, String> {
+        if let Ok(mut rows) = self.mcp_rows.lock() {
+            for r in rows.iter_mut() {
+                if r.id == server_id {
+                    r.enabled = enabled;
+                    r.status_label = if enabled { "Connected" } else { "Disabled" }.to_string();
+                    r.status_line = if enabled {
+                        "Connected (2 tools, 5 ms)".to_string()
+                    } else {
+                        "Disabled".to_string()
+                    };
+                }
+            }
+            return Ok(rows.clone());
+        }
+        Err("lock poisoned".to_string())
+    }
+    async fn mcp_test(
+        &self,
+        target: crate::mcp_state::McpTestTarget,
+    ) -> Result<crate::mcp_state::McpTestReport, String> {
+        if let Ok(mut calls) = self.mcp_test_calls.lock() {
+            calls.push(target.clone());
+        }
+        let rows = self.mcp_list().await?;
+        let notice = match &target {
+            crate::mcp_state::McpTestTarget::All => crate::mcp_state::summarize_mcp_rows(&rows)
+                .replacen("MCP status", "MCP test finished", 1),
+            crate::mcp_state::McpTestTarget::Id(id) => rows
+                .iter()
+                .find(|r| &r.id == id)
+                .map(|r| format!("MCP test {}: {}", r.name, r.status_line))
+                .unwrap_or_else(|| "MCP test: server not found".to_string()),
+            crate::mcp_state::McpTestTarget::Name(name) => rows
+                .iter()
+                .find(|r| &r.name == name)
+                .map(|r| format!("MCP test {name}: {}", r.status_line))
+                .unwrap_or_else(|| format!("MCP test {name}: server not found")),
+        };
+        Ok(crate::mcp_state::McpTestReport { rows, notice })
     }
     async fn inject_skill(
         &self,
