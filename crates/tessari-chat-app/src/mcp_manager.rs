@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex as StdMutex};
 
+use tessari_chat_infrastructure::mcp::client::McpToolInfo;
 use tessari_chat_infrastructure::mcp::error::McpResult;
 use tessari_chat_infrastructure::mcp::oauth::OAuthClient;
 use tessari_chat_infrastructure::mcp::session::McpConnection;
@@ -72,6 +73,8 @@ pub struct McpManager {
     pub(super) health: StdMutex<HashMap<String, McpServerHealth>>,
     // bgv-allow(shared-map-lock): short sync live-session map clone/take, guard dropped before close .await
     pub(super) sessions: StdMutex<SessionMap>,
+    // bgv-allow(shared-map-lock): short sync tools cache insert/remove on session lifecycle, never held across .await
+    pub(super) tool_cache: StdMutex<HashMap<String, Vec<McpToolInfo>>>,
 }
 
 impl std::fmt::Debug for McpManager {
@@ -88,6 +91,7 @@ impl McpManager {
             timeouts: StdioTimeouts::default(),
             health: StdMutex::new(HashMap::new()),
             sessions: StdMutex::new(HashMap::new()),
+            tool_cache: StdMutex::new(HashMap::new()),
         }
     }
 
@@ -166,6 +170,9 @@ impl McpManager {
 
     /// Closes live session for server (reaps stdio child process group), never blocks holding map lock.
     pub(super) async fn close_live_session(&self, id: &str) {
+        if let Ok(mut g) = self.tool_cache.lock() {
+            g.remove(id);
+        }
         if let Some(conn) = self.take_session(id) {
             let _ = conn.close().await;
         }
@@ -257,6 +264,44 @@ impl McpManager {
         Ok(self.run_healthcheck(&rec).await)
     }
 
+    /// Discovered tools of servers that are both DB `enabled` and currently `Connected` (deterministic order).
+    pub async fn connected_tools_snapshot(&self) -> Vec<crate::mcp_tools::McpToolSource> {
+        let records = self.servers.list_records().await.unwrap_or_default();
+        let health = self.list_health();
+        let cached: HashMap<String, Vec<McpToolInfo>> = match self.tool_cache.lock() {
+            Ok(g) => g.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            Err(e) => e
+                .into_inner()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        };
+        let mut out: Vec<crate::mcp_tools::McpToolSource> = Vec::new();
+        for rec in records {
+            if !rec.enabled {
+                continue;
+            }
+            let connected = health
+                .get(&rec.id)
+                .map(|h| h.state == McpHealthState::Connected)
+                .unwrap_or(false);
+            if !connected {
+                continue;
+            }
+            out.push(crate::mcp_tools::McpToolSource {
+                server_id: rec.id.clone(),
+                server_name: rec.name.clone(),
+                tools: cached.get(&rec.id).cloned().unwrap_or_default(),
+            });
+        }
+        out.sort_by(|a, b| {
+            a.server_name
+                .cmp(&b.server_name)
+                .then(a.server_id.cmp(&b.server_id))
+        });
+        out
+    }
+
     /// Closes all live sessions and marks tracked health entries Disabled (DB `enabled` flags unchanged).
     pub async fn shutdown(&self) -> McpResult<()> {
         let conns: Vec<Arc<McpConnection>> = match self.sessions.lock() {
@@ -265,6 +310,9 @@ impl McpManager {
         };
         for c in conns {
             let _ = c.close().await;
+        }
+        if let Ok(mut g) = self.tool_cache.lock() {
+            g.clear();
         }
         if let Ok(mut g) = self.health.lock() {
             for h in g.values_mut() {

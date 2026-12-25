@@ -23,6 +23,9 @@ mod mcp_manager_oauth_tests;
 #[cfg(test)]
 #[cfg(test)]
 mod mcp_manager_tests;
+pub mod mcp_tools;
+#[cfg(test)]
+mod mcp_tools_tests;
 pub mod runtime;
 mod server_bridge;
 pub mod store;

@@ -861,6 +861,10 @@ impl StorageStore {
 
     /// Graceful shutdown: unloads the active engine so its server process
     /// (llama.cpp / MLX sidecar child) is terminated before the app exits.
+    pub fn mcp_manager(&self) -> Arc<crate::mcp_manager::McpManager> {
+        self.mcp_manager.clone()
+    }
+
     pub fn with_mcp_manager(mut self, manager: crate::mcp_manager::McpManager) -> Self {
         self.mcp_manager = Arc::new(manager);
         self
@@ -2753,6 +2757,7 @@ impl ChatStore for StorageStore {
         let compactions = self.compactions.clone();
         let event_log = self.event_log.clone();
         let log_file = self.log_file.clone();
+        let mcp_manager = self.mcp_manager.clone();
         // Default sandbox for chats that never got a working directory: the
         // process cwd of a GUI app is "/" (LaunchServices), and a model let
         // loose on the filesystem root just loops directory probes until the
@@ -2869,12 +2874,20 @@ impl ChatStore for StorageStore {
             use crate::loop_guard::{LoopGuard, LoopStop, RecoveryDecision};
             use std::sync::atomic::Ordering;
 
-            let offered_tools = crate::loop_guard::focus_tools_for_turn(mode, &turn_prompt_for_tools);
+            let mut offered_tools = crate::loop_guard::focus_tools_for_turn(mode, &turn_prompt_for_tools);
             let declared_names: Vec<String> =
                 tessari_chat_infrastructure::tools::tool_specs()
                     .iter()
                     .map(|spec| spec.name.clone())
                     .collect();
+            let mcp_sources = mcp_manager.connected_tools_snapshot().await;
+            let mcp_offer = crate::mcp_tools::build_mcp_tool_offer(
+                &mcp_sources,
+                &declared_names,
+                mode,
+                &turn_prompt_for_tools,
+            );
+            offered_tools.extend(mcp_offer.specs.iter().cloned());
             let mut guard = LoopGuard::new();
             let mut pending_notices: Vec<String> = Vec::new();
             let mut rounds_done: u32 = 0;
@@ -3212,17 +3225,23 @@ impl ChatStore for StorageStore {
                     }
                     let name = call.name.as_str();
                     let arguments = call.arguments.as_str();
+                    let is_mcp_call = crate::mcp_tools::is_mcp_tool_name(name);
                     let declared = declared_names.iter().any(|n| n == name);
+                    let tool_read_only = if is_mcp_call {
+                        false
+                    } else {
+                        tessari_chat_infrastructure::tools::is_read_only(name)
+                    };
                     let gate_decision = crate::tool_gate::decide_tool_gate(
                         mode,
-                        tessari_chat_infrastructure::tools::is_read_only(name),
+                        tool_read_only,
                         always_allowed
                             .lock()
                             .map(|m| m.allows(&chat_key_for_memory, name))
                             .unwrap_or(false),
                         cancel.load(Ordering::Relaxed),
                     );
-                    let gate_denial: Option<String> = if !declared {
+                    let gate_denial: Option<String> = if !declared && !is_mcp_call {
                         Some(format!(
                             "error: {}",
                             crate::loop_guard::no_such_tool_correction(name, &declared_names)
@@ -3297,6 +3316,15 @@ impl ChatStore for StorageStore {
                     };
                     let output: String = if let Some(denial) = gate_denial {
                         denial
+                    } else if is_mcp_call {
+                        crate::mcp_tools::execute_mcp_call(
+                            &mcp_manager,
+                            &mcp_offer.routes,
+                            name,
+                            arguments,
+                            cancel.clone(),
+                        )
+                        .await
                     } else if name == "todo_write" {
                         match tessari_chat_infrastructure::tools::execute_todo_write_or_summary(arguments) {
                             Ok(summary) => {
@@ -3463,8 +3491,11 @@ impl ChatStore for StorageStore {
                         }
                     };
                     let failed = crate::loop_guard::is_tool_error_result(name, &output);
-                    let pruned =
-                        tessari_chat_infrastructure::tools::prune_tool_output_for(name, &output);
+                    let pruned = if is_mcp_call {
+                        output.clone()
+                    } else {
+                        tessari_chat_infrastructure::tools::prune_tool_output_for(name, &output)
+                    };
                     let detail = if failed {
                         let cut = pruned
                             .char_indices()

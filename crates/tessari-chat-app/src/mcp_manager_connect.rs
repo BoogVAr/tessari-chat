@@ -22,6 +22,7 @@ use super::{McpHealthState, McpManager, McpServerHealth};
 struct AttemptSuccess {
     conn: McpConnection,
     tool_count: usize,
+    tools: Vec<tessari_chat_infrastructure::mcp::client::McpToolInfo>,
     latency_ms: u64,
 }
 
@@ -168,11 +169,15 @@ impl McpManager {
             }
         };
         match conn.list_tools().await {
-            Ok(tools) => Ok(AttemptSuccess {
-                conn,
-                tool_count: tools.len(),
-                latency_ms: ms_u64(start.elapsed()),
-            }),
+            Ok(tools) => {
+                let tool_count = tools.len();
+                Ok(AttemptSuccess {
+                    conn,
+                    tool_count,
+                    tools,
+                    latency_ms: ms_u64(start.elapsed()),
+                })
+            }
             Err(e) => {
                 let tail = match &conn {
                     McpConnection::Stdio(c) => Some(c.stderr_tail()),
@@ -243,8 +248,12 @@ impl McpManager {
                 Ok(AttemptSuccess {
                     conn,
                     tool_count,
+                    tools,
                     latency_ms,
                 }) => {
+                    if let Ok(mut g) = self.tool_cache.lock() {
+                        g.insert(rec.id.clone(), tools);
+                    }
                     let h = McpServerHealth {
                         server_id: rec.id.clone(),
                         server_name: rec.name.clone(),
