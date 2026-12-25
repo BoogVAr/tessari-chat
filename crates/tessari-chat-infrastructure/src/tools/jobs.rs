@@ -338,6 +338,18 @@ impl JobRegistry {
         timeout_ms: f64,
         timeout_json: &str,
     ) -> Result<(), String> {
+        self.wait_interruptible(id, caller, timeout_ms, timeout_json, None)
+            .map(|_| ())
+    }
+
+    pub fn wait_interruptible(
+        &self,
+        id: &str,
+        caller: Option<&str>,
+        timeout_ms: f64,
+        timeout_json: &str,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<bool, String> {
         let mut jobs = self.lock();
         let job = jobs
             .iter()
@@ -357,13 +369,20 @@ impl JobRegistry {
                 .find(|j| j.id == id)
                 .map(|j| j.status.is_terminal())
                 .unwrap_or(true);
+            if cancel.is_some_and(|f| f.load(Ordering::SeqCst)) {
+                return Ok(false);
+            }
             if terminal || Instant::now() >= deadline {
-                return Ok(());
+                return Ok(true);
             }
             let rem = deadline.saturating_duration_since(Instant::now());
+            let slice = match cancel {
+                Some(_) => rem.min(Duration::from_millis(50)),
+                None => rem,
+            };
             let (next_jobs, _) = self
                 .cv
-                .wait_timeout(jobs, rem)
+                .wait_timeout(jobs, slice)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             jobs = next_jobs;
         }

@@ -223,3 +223,125 @@ fn write_and_edit_cannot_write_into_read_only_extra_roots() {
     let _ = std::fs::remove_dir_all(&work);
     let _ = std::fs::remove_dir_all(&skill_dir);
 }
+
+#[test]
+fn cd_relative_read_and_skill_root_read_only_confinement() {
+    let base = std::env::temp_dir().join(format!("dsh-cd-skill-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let ws = base.join("ws");
+    let sub = ws.join("sub");
+    let skill = base.join("skilldir");
+    std::fs::create_dir_all(&sub).expect("mkdir sub");
+    std::fs::create_dir_all(&skill).expect("mkdir skill");
+    std::fs::write(sub.join("inner.txt"), "inside sub\n").expect("write inner");
+    std::fs::write(skill.join("ref.md"), "skill ref secret\n").expect("write ref");
+
+    let ws_s = ws
+        .canonicalize()
+        .expect("canon ws")
+        .to_string_lossy()
+        .to_string();
+    let extra = vec![skill.canonicalize().expect("canon skill")];
+    let outcome = super::execute_tool_session(
+        "working_directory",
+        "{\"cd\":\"sub\"}",
+        Some(&ws_s),
+        &extra,
+        &super::ToolSessionContext {
+            owner: Some("cd-test"),
+            image_route: None,
+            goal_authority: super::GoalAuthority::DirectHuman,
+            goal_store: super::shared_goal_store(),
+            cancel: None,
+        },
+    );
+    let new_wd = outcome
+        .new_working_dir
+        .expect("cd produced new_working_dir");
+    assert!(new_wd.ends_with("sub"), "cd target ends with sub: {new_wd}");
+
+    // Relative read resolves against session cwd, not app process cwd (crate root has no inner.txt).
+    assert!(
+        !std::path::Path::new("inner.txt").exists(),
+        "cwd isolation premise"
+    );
+    let rd = super::execute_tool_session(
+        "read",
+        r#"{"file_path":"inner.txt"}"#,
+        Some(&new_wd),
+        &extra,
+        &super::ToolSessionContext {
+            owner: Some("cd-test"),
+            image_route: None,
+            goal_authority: super::GoalAuthority::DirectHuman,
+            goal_store: super::shared_goal_store(),
+            cancel: None,
+        },
+    )
+    .result
+    .expect("relative read in new cwd");
+    assert!(
+        rd.contains("inside sub"),
+        "read content from session cwd: {rd}"
+    );
+
+    // Skill extra root is readable via read...
+    let skill_ref = extra[0].join("ref.md").to_string_lossy().to_string();
+    let rs = super::execute_tool_session(
+        "read",
+        &format!(r#"{{"file_path":"{skill_ref}"}}"#),
+        Some(&new_wd),
+        &extra,
+        &super::ToolSessionContext {
+            owner: Some("cd-test"),
+            image_route: None,
+            goal_authority: super::GoalAuthority::DirectHuman,
+            goal_store: super::shared_goal_store(),
+            cancel: None,
+        },
+    )
+    .result
+    .expect("skill root read allowed");
+    assert!(rs.contains("skill ref secret"));
+
+    // ...but neither write nor cd is allowed into skill extra root.
+    let evil_target = extra[0].join("evil.txt").to_string_lossy().to_string();
+    let wr = super::execute_tool_session(
+        "write",
+        &format!(r#"{{"file_path":"{evil_target}","content":"bad"}}"#),
+        Some(&new_wd),
+        &extra,
+        &super::ToolSessionContext {
+            owner: Some("cd-test"),
+            image_route: None,
+            goal_authority: super::GoalAuthority::DirectHuman,
+            goal_store: super::shared_goal_store(),
+            cancel: None,
+        },
+    );
+    assert!(wr.result.is_err(), "write into skill extra root refused");
+    assert!(
+        !extra[0].join("evil.txt").exists(),
+        "no file written into skill root"
+    );
+
+    let cd_out = super::execute_tool_session(
+        "working_directory",
+        &format!(r#"{{"cd":"{}"}}"#, extra[0].to_string_lossy()),
+        Some(&new_wd),
+        &extra,
+        &super::ToolSessionContext {
+            owner: Some("cd-test"),
+            image_route: None,
+            goal_authority: super::GoalAuthority::DirectHuman,
+            goal_store: super::shared_goal_store(),
+            cancel: None,
+        },
+    );
+    assert!(
+        cd_out.new_working_dir.is_none(),
+        "cd into skill extra root must not move session cwd"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}

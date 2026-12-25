@@ -33,7 +33,18 @@ fn call(
     owner: &str,
     reg: &Arc<TerminalRegistry>,
 ) -> Result<String, String> {
-    execute_terminal_tool(name, &args, Some(wd), &[], Some(owner), reg, &shared_jobs())
+    execute_terminal_tool(
+        name,
+        &args,
+        Some(wd),
+        &[],
+        super::terminal_ops::TerminalCallScope {
+            owner: Some(owner.to_string()),
+            cancel: None,
+        },
+        reg,
+        &shared_jobs(),
+    )
 }
 
 fn wait_brief(ms: u64) {

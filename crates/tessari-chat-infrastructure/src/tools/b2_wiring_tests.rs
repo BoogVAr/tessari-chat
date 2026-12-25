@@ -35,6 +35,7 @@ fn b2_execute_tool_session_dispatches_b2_tools_with_context_effects() {
         }),
         goal_authority: GoalAuthority::DirectHuman,
         goal_store: &store,
+        cancel: None,
     };
 
     let get = execute_tool_session("get_goal", "{}", Some(&root_str), &[], &ctx);
@@ -63,6 +64,7 @@ fn b2_execute_tool_session_dispatches_b2_tools_with_context_effects() {
             round: start.round,
         },
         goal_store: &store,
+        cancel: None,
     };
     let completed = execute_tool_session(
         "update_goal",
@@ -136,6 +138,7 @@ fn b2_execute_tool_session_dispatches_b2_tools_with_context_effects() {
         image_route: None,
         goal_authority: GoalAuthority::DirectHuman,
         goal_store: &store,
+        cancel: None,
     };
     assert_eq!(
         execute_tool_session(

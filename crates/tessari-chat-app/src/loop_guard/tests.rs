@@ -293,8 +293,9 @@ fn builtin_prompt_is_compact_and_explicit_about_task_and_folder() {
     assert!(p.contains("Working folder: /tmp/work-y"), "{p}");
     assert!(p.contains("never a system prompt"), "{p}");
     assert!(p.contains("description") && p.contains("command"), "{p}");
+    // Budget 4250: 13 verbatim dsh prompt sections added across B3-B6 plus smaller-module guidance.
     assert!(
-        p.len() < 4100,
+        p.len() < 4250,
         "built-in prompt should stay bounded with exact dsh sections, got {} chars",
         p.len()
     );
@@ -305,4 +306,19 @@ fn clean_assistant_text_preserves_preamble_spacing_verbatim() {
     assert_eq!(clean_assistant_text("Let me check. "), "Let me check. ");
     let c = clean_assistant_text("Before <tool_call><function=read></function></tool_call> after");
     assert_eq!(c, "Before  after");
+}
+
+#[test]
+fn builtin_prompt_encourages_smaller_modules_for_large_writes_within_budget() {
+    let p = agent_system_prompt_for(ComposerMode::Auto, Some("/tmp/work-y")).expect("prompt");
+    assert!(
+        p.contains("smaller modules"),
+        "prompt must guide local models to write large code as smaller modules (prompt len={}): {p}",
+        p.len()
+    );
+    assert!(
+        p.len() < 4250,
+        "prompt exceeds 4100 byte budget: {}",
+        p.len()
+    );
 }

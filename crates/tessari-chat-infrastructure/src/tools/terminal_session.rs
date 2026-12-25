@@ -111,7 +111,7 @@ pub fn spawn_terminal_session(
         }
     });
 
-    let outcome = match session.run_claimed_send("", false, true, None) {
+    let outcome = match session.run_claimed_send("", false, true, None, None) {
         Ok(o) => o,
         Err(e) => {
             let _ = session.close_and_reap();
@@ -215,6 +215,7 @@ impl TerminalSession {
         submit: bool,
         startup: bool,
         bg: Option<BgSendJob>,
+        cancel_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
     ) -> Result<SendOutcome, String> {
         {
             let mut st = self.lock_state();
@@ -234,11 +235,16 @@ impl TerminalSession {
         let mut cancel_at: Option<Instant> = None;
         loop {
             self.poll_exit();
-            let cancel_requested = bg
+            let job_cancel = bg
                 .as_ref()
                 .and_then(|b| b.jobs.cancel_flag(&b.job_id))
                 .map(|flag| flag.load(Ordering::SeqCst))
                 .unwrap_or(false);
+            let ext_cancel = cancel_flag
+                .as_ref()
+                .map(|flag| flag.load(Ordering::SeqCst))
+                .unwrap_or(false);
+            let cancel_requested = job_cancel || ext_cancel;
             if cancel_requested && cancel_at.is_none() {
                 cancel_at = Some(Instant::now());
                 let fg = foreground_pgid(self.master_fd).unwrap_or_else(|| pg_num(self.pid));

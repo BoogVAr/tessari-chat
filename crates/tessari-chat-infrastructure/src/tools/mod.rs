@@ -69,6 +69,8 @@ mod dsh_fs_tests;
 #[cfg(test)]
 mod dsh_schema_tests;
 #[cfg(test)]
+mod h2_cancel_gate_tests;
+#[cfg(test)]
 mod job_kill_sync_tests;
 #[cfg(test)]
 mod jobs_b1_tests;
@@ -116,6 +118,7 @@ pub struct ToolSessionContext<'a> {
     pub image_route: Option<ImageRouteInfo>,
     pub goal_authority: GoalAuthority,
     pub goal_store: &'a GoalStore,
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// Result of a session-scoped tool call plus optional side-channel effects.
@@ -137,6 +140,8 @@ impl ToolSessionOutcome {
 }
 
 /// Every dsh-compatible tool offered to the model (28 dsh tools + `read_skill_ref` after B5).
+pub use contracts::is_read_only;
+
 pub fn tool_specs() -> Vec<ToolSpec> {
     contracts::core_tool_specs()
 }
@@ -179,6 +184,7 @@ pub fn execute_tool_with_owner(
             image_route: None,
             goal_authority: GoalAuthority::DirectHuman,
             goal_store: shared_goal_store(),
+            cancel: None,
         },
     )
     .result
@@ -287,10 +293,17 @@ pub fn execute_tool_session(
             &roots,
             ctx.owner,
             &job_ops::default_job_registry(),
+            ctx.cancel.as_ref(),
         )),
-        "job_output" | "job_list" | "job_kill" => ToolSessionOutcome::plain(
-            job_ops::execute_job_tool(name, &args, ctx.owner, &job_ops::default_job_registry()),
-        ),
+        "job_output" | "job_list" | "job_kill" => {
+            ToolSessionOutcome::plain(job_ops::execute_job_tool(
+                name,
+                &args,
+                ctx.owner,
+                &job_ops::default_job_registry(),
+                ctx.cancel.as_ref(),
+            ))
+        }
         "todo_write" => ToolSessionOutcome::plain(skill_ops::execute_todo_write(arguments_json)),
         "subagent"
         | "subagent_fork"
@@ -310,6 +323,7 @@ pub fn execute_tool_session(
                 working_dir,
                 &roots,
                 ctx.owner,
+                ctx.cancel.clone(),
             ))
         }
         "load_workspace_dependencies" => {
@@ -339,34 +353,6 @@ fn file_path_arg(args: &Value) -> Result<&str, String> {
 pub(crate) use sandbox::{resolve_inside, resolve_roots, resolve_write_inside};
 
 /// Read-only tools never modify files or run commands (approval-free and ReadOnly-mode safe).
-pub fn is_read_only(name: &str) -> bool {
-    matches!(
-        name,
-        "glob"
-            | "grep"
-            | "read"
-            | "skill"
-            | "todo_write"
-            | "read_skill_ref"
-            | "job_output"
-            | "job_list"
-            | "get_goal"
-            | "present"
-            | "read_image"
-            | "ask_user_question"
-            | "terminal_read"
-            | "terminal_list"
-            | "load_workspace_dependencies"
-            | "list_agents"
-            | "list_subagent_models"
-            | "subagent"
-            | "subagent_fork"
-            | "send_message"
-            | "interrupt_agent"
-            | "workflow"
-    )
-}
-
 /// Prunes oversized tool results for model history (Strata 8192/4096/1024 budgets).
 pub fn prune_tool_output(output: &str) -> String {
     prune_chars(output, 8192, 4096, 1024)

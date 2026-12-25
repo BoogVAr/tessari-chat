@@ -191,3 +191,31 @@ pub fn core_tool_specs() -> Vec<ToolSpec> {
     specs.extend(super::delegation_schemas::delegation_tool_specs());
     specs
 }
+
+pub fn is_read_only(name: &str) -> bool {
+    matches!(
+        name,
+        "glob"
+            | "grep"
+            | "read"
+            | "skill"
+            | "todo_write"
+            | "read_skill_ref"
+            | "job_output"
+            | "job_list"
+            | "get_goal"
+            | "present"
+            | "read_image"
+            | "ask_user_question"
+            | "terminal_read"
+            | "terminal_list"
+            | "load_workspace_dependencies"
+            | "list_agents"
+            | "list_subagent_models"
+            | "subagent"
+            | "subagent_fork"
+            | "send_message"
+            | "interrupt_agent"
+            | "workflow"
+    )
+}

@@ -135,7 +135,7 @@ fn terminal_close_kills_session_job_control_groups() {
     let cleanup = SessionCleanup { sid: shell_pid };
 
     session
-        .run_claimed_send("( tail -f /dev/null ) &", true, false, None)
+        .run_claimed_send("( tail -f /dev/null ) &", true, false, None, None)
         .expect("start background subshell job");
 
     let mut members = Vec::new();

@@ -160,8 +160,12 @@ pub fn execute_bash_tool(
     roots: &[PathBuf],
     owner: Option<&str>,
     registry: &std::sync::Arc<JobRegistry>,
+    cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> Result<String, String> {
     validate_args(args, BASH_SCHEMA_PROPS, BASH_REQUIRED)?;
+    if cancel.is_some_and(|f| f.load(std::sync::atomic::Ordering::SeqCst)) {
+        return Err("tool call aborted before dispatch".to_string());
+    }
     run_bash_domain_checks(args)?;
 
     let base = roots
@@ -194,7 +198,17 @@ pub fn execute_bash_tool(
 
     match spawn_job(command, &workdir, owner.map(str::to_string), registry) {
         Ok(job_id) => {
-            registry.wait(&job_id, owner, ms, &label)?;
+            let finished = registry.wait_interruptible(
+                &job_id,
+                owner,
+                ms,
+                &label,
+                cancel.map(|c| c.as_ref()),
+            )?;
+            if !finished {
+                let _ = registry.kill(&job_id, owner, Some("cancelled by user".to_string()));
+                return Err("tool call aborted before dispatch".to_string());
+            }
             if !registry.is_terminal_now(&job_id) {
                 let (delta, _, _) = registry.read(&job_id, owner)?;
                 return Ok(super::job_render::render_promoted(&delta, &label, &job_id));
@@ -204,7 +218,9 @@ pub fn execute_bash_tool(
                 .unwrap_or_else(|| "(no output)".to_string());
             Ok(text)
         }
-        Err(e) if e == LIMIT_REFUSAL => run_direct(command, &workdir, ms, &label),
+        Err(e) if e == LIMIT_REFUSAL => {
+            run_direct(command, &workdir, ms, &label, cancel.map(|c| c.as_ref()))
+        }
         Err(e) => Err(e),
     }
 }
@@ -220,6 +236,7 @@ pub fn execute_job_tool(
     args: &Value,
     owner: Option<&str>,
     registry: &JobRegistry,
+    cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> Result<String, String> {
     match name {
         "job_output" => {
@@ -234,7 +251,16 @@ pub fn execute_job_tool(
                         v.to_string(),
                     ),
                 };
-                registry.wait(&id, owner, ms, &label)?;
+                let finished = registry.wait_interruptible(
+                    &id,
+                    owner,
+                    ms,
+                    &label,
+                    cancel.map(|c| c.as_ref()),
+                )?;
+                if !finished {
+                    return Err("tool call aborted before dispatch".to_string());
+                }
             }
             let (delta, status, detail) = registry.read(&id, owner)?;
             Ok(render_job_output(

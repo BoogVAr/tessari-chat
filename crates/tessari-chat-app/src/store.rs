@@ -2846,11 +2846,90 @@ impl ChatStore for StorageStore {
                     let name = call.name.as_str();
                     let arguments = call.arguments.as_str();
                     let declared = declared_names.iter().any(|n| n == name);
-                    let output: String = if !declared {
-                        format!(
+                    let gate_decision = crate::tool_gate::decide_tool_gate(
+                        mode,
+                        tessari_chat_infrastructure::tools::is_read_only(name),
+                        always_allowed
+                            .lock()
+                            .map(|m| m.allows(&chat_key_for_memory, name))
+                            .unwrap_or(false),
+                        cancel.load(Ordering::Relaxed),
+                    );
+                    let gate_denial: Option<String> = if !declared {
+                        Some(format!(
                             "error: {}",
                             crate::loop_guard::no_such_tool_correction(name, &declared_names)
-                        )
+                        ))
+                    } else {
+                        match gate_decision {
+                            crate::tool_gate::ToolGateDecision::Run => None,
+                            crate::tool_gate::ToolGateDecision::DenyChatOnly
+                            | crate::tool_gate::ToolGateDecision::DenyReadOnly
+                            | crate::tool_gate::ToolGateDecision::DenyCancelled => {
+                                Some(gate_decision.refusal_text().to_string())
+                            }
+                            crate::tool_gate::ToolGateDecision::NeedApproval => {
+                                let decided = {
+                            let id = format!("ap-{rounds_done}-{index}");
+                            let (tx, mut rx) = tokio::sync::oneshot::channel();
+                            *tool_approval_slot.lock().await = Some(PendingApproval {
+                                id: id.clone(),
+                                chat_key: chat_key_for_memory.clone(),
+                                name: name.to_string(),
+                                sender: tx,
+                            });
+                            send(Ok(StreamEvent::ToolApproval {
+                                id: id.clone(),
+                                name: name.to_string(),
+                                arguments: arguments.to_string(),
+                            }));
+                            let mut approved = false;
+                            loop {
+                                if cancel.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                match tokio::time::timeout(
+                                    std::time::Duration::from_millis(100),
+                                    &mut rx,
+                                )
+                                .await
+                                {
+                                    Ok(Ok(decision)) => {
+                                        approved = decision;
+                                        break;
+                                    }
+                                    Ok(Err(_)) => break,
+                                    Err(_) => continue,
+                                }
+                            }
+                            let mut slot = tool_approval_slot.lock().await;
+                            if slot.as_ref().map(|p| p.id == id).unwrap_or(false) {
+                                *slot = None;
+                            }
+                            drop(slot);
+                            approved
+                                };
+                                let final_decision = crate::tool_gate::post_wait_decision(
+                                    gate_decision,
+                                    cancel.load(Ordering::Relaxed),
+                                );
+                                if final_decision == crate::tool_gate::ToolGateDecision::DenyCancelled {
+                                    Some("error: tool call aborted before dispatch".to_string())
+                                } else if decided && !cancel.load(Ordering::Relaxed) {
+                                    None
+                                } else {
+                                    let refusal = final_decision.refusal_text();
+                                    if refusal.is_empty() {
+                                        Some("error: not approved by the user".to_string())
+                                    } else {
+                                        Some(refusal.to_string())
+                                    }
+                                }
+                            }
+                        }
+                    };
+                    let output: String = if let Some(denial) = gate_denial {
+                        denial
                     } else if name == "todo_write" {
                         match tessari_chat_infrastructure::tools::execute_todo_write_or_summary(arguments) {
                             Ok(summary) => {
@@ -2860,225 +2939,160 @@ impl ChatStore for StorageStore {
                             Err(error) => format!("error: {error}"),
                         }
                     } else if tessari_chat_infrastructure::tools::is_delegation_tool(name) {
-                        if mode == tessari_chat_ui::ComposerMode::ChatOnly {
-                            "error: tools are disabled in Chat only mode".to_string()
-                        } else {
-                            let wd_now = working_dir.clone().unwrap_or_else(|| {
-                                default_work_dir.to_string_lossy().into_owned()
-                            });
-                            let raw_hist = chats
-                                .get_chat(chat_id)
-                                .await
-                                .map(|c| c.messages().to_vec())
-                                .unwrap_or_default();
-                            let eng_id = engine_id.clone();
-                            let (providers, allowed_routes) = crate::delegation_loop::default_route_catalog(
-                                &model,
-                                &eng_id,
-                                &active_label,
-                            );
-                            let child_ctx = crate::child_agent::ChildContext {
-                                engine: engine.clone(),
-                                engine_id: eng_id,
-                                model: model.clone(),
-                                working_dir: wd_now,
-                                mode,
-                                owner: chat_id.to_string(),
-                                cancel: cancel.clone(),
-                                parent_history: raw_hist,
-                                skill_roots: skill_roots.clone(),
-                                providers,
-                                allowed_routes,
-                            };
-                            let parsed_args: serde_json::Value = serde_json::from_str(arguments)
-                                .unwrap_or_else(|_| serde_json::json!({}));
-                            match crate::delegation_loop::execute_delegation_loop_tool(
-                                name,
-                                &parsed_args,
-                                &child_ctx,
-                                &crate::subagents::shared_subagents(),
-                            )
+                        let wd_now = working_dir.clone().unwrap_or_else(|| {
+                            default_work_dir.to_string_lossy().into_owned()
+                        });
+                        let raw_hist = chats
+                            .get_chat(chat_id)
                             .await
-                            {
-                                Ok(out) => out,
-                                Err(e) => format!("error: {e}"),
-                            }
+                            .map(|c| c.messages().to_vec())
+                            .unwrap_or_default();
+                        let eng_id = engine_id.clone();
+                        let (providers, allowed_routes) = crate::delegation_loop::default_route_catalog(
+                            &model,
+                            &eng_id,
+                            &active_label,
+                        );
+                        let child_ctx = crate::child_agent::ChildContext {
+                            engine: engine.clone(),
+                            engine_id: eng_id,
+                            model: model.clone(),
+                            working_dir: wd_now,
+                            mode,
+                            owner: chat_id.to_string(),
+                            cancel: cancel.clone(),
+                            parent_history: raw_hist,
+                            skill_roots: skill_roots.clone(),
+                            providers,
+                            allowed_routes,
+                        };
+                        let parsed_args: serde_json::Value = serde_json::from_str(arguments)
+                            .unwrap_or_else(|_| serde_json::json!({}));
+                        match crate::delegation_loop::execute_delegation_loop_tool(
+                            name,
+                            &parsed_args,
+                            &child_ctx,
+                            &crate::subagents::shared_subagents(),
+                        )
+                        .await
+                        {
+                            Ok(out) => out,
+                            Err(e) => format!("error: {e}"),
                         }
                     } else if name == "ask_user_question" {
-                        if mode == tessari_chat_ui::ComposerMode::ChatOnly {
-                            "error: tools are disabled in Chat only mode".to_string()
-                        } else {
-                            match tessari_chat_infrastructure::tools::parse_ask_user_questions(arguments) {
-                                Err(error) => format!("error: {error}"),
-                                Ok(items) => {
-                                    let qid = format!("uq-{rounds_done}-{index}");
-                                    let questions: Vec<tessari_chat_ui::UserQuestionItem> = items
-                                        .iter()
-                                        .map(|q| tessari_chat_ui::UserQuestionItem {
-                                            id: q.id.clone(),
-                                            question: q.question.clone(),
-                                            header: q.header.clone(),
-                                            options: q
-                                                .options
-                                                .iter()
-                                                .map(|o| tessari_chat_ui::UserQuestionOption {
-                                                    label: o.label.clone(),
-                                                    description: o.description.clone(),
-                                                })
-                                                .collect(),
-                                            multi_select: q.multi_select,
-                                        })
-                                        .collect();
-                                    run_user_question_bridge(
-                                        &user_question_slot,
-                                        &qid,
-                                        questions,
-                                        &send,
-                                        &cancel,
-                                    )
-                                    .await
-                                }
+                        match tessari_chat_infrastructure::tools::parse_ask_user_questions(arguments) {
+                            Err(error) => format!("error: {error}"),
+                            Ok(items) => {
+                                let qid = format!("uq-{rounds_done}-{index}");
+                                let questions: Vec<tessari_chat_ui::UserQuestionItem> = items
+                                    .iter()
+                                    .map(|q| tessari_chat_ui::UserQuestionItem {
+                                        id: q.id.clone(),
+                                        question: q.question.clone(),
+                                        header: q.header.clone(),
+                                        options: q
+                                            .options
+                                            .iter()
+                                            .map(|o| tessari_chat_ui::UserQuestionOption {
+                                                label: o.label.clone(),
+                                                description: o.description.clone(),
+                                            })
+                                            .collect(),
+                                        multi_select: q.multi_select,
+                                    })
+                                    .collect();
+                                run_user_question_bridge(
+                                    &user_question_slot,
+                                    &qid,
+                                    questions,
+                                    &send,
+                                    &cancel,
+                                )
+                                .await
                             }
                         }
                     } else {
-                        let read_only = tessari_chat_infrastructure::tools::is_read_only(name);
-                        let remembered = always_allowed
-                            .lock()
-                            .map(|m| m.allows(&chat_key_for_memory, name))
-                            .unwrap_or(false);
-                        let gate_decision = crate::tool_gate::decide_tool_gate(
-                            mode,
-                            read_only,
-                            remembered,
-                            cancel.load(Ordering::Relaxed),
+                        let name_for_call = name.to_string();
+                        let arguments_for_call = arguments.to_string();
+                        let working_dir_for_call = working_dir.clone();
+                        let skill_roots = skill_roots.clone();
+                        let skill_entries = skill_entries.clone();
+                        let search_dirs_for_skill = search_dirs.clone();
+                        let custom_folders_for_skill = custom_skill_folders.clone();
+                        let owner_for_call = chat_id.to_string();
+                        let image_route_for_call = Some(
+                            tessari_chat_infrastructure::tools::ImageRouteInfo {
+                                model_label: model.clone(),
+                                supports_images,
+                            },
                         );
-                        let allowed = match gate_decision {
-                            crate::tool_gate::ToolGateDecision::Run => true,
-                            crate::tool_gate::ToolGateDecision::DenyChatOnly
-                            | crate::tool_gate::ToolGateDecision::DenyReadOnly
-                            | crate::tool_gate::ToolGateDecision::DenyCancelled => false,
-                            crate::tool_gate::ToolGateDecision::NeedApproval => {
-                                let id = format!("ap-{rounds_done}-{index}");
-                                let (tx, mut rx) = tokio::sync::oneshot::channel();
-                                *tool_approval_slot.lock().await = Some(PendingApproval {
-                                    id: id.clone(),
-                                    chat_key: chat_key_for_memory.clone(),
-                                    name: name.to_string(),
-                                    sender: tx,
-                                });
-                                send(Ok(StreamEvent::ToolApproval {
-                                    id: id.clone(),
-                                    name: name.to_string(),
-                                    arguments: arguments.to_string(),
-                                }));
-                                let mut approved = false;
-                                loop {
-                                    if cancel.load(Ordering::Relaxed) {
-                                        break;
-                                    }
-                                    match tokio::time::timeout(
-                                        std::time::Duration::from_millis(100),
-                                        &mut rx,
-                                    )
-                                    .await
-                                    {
-                                        Ok(Ok(decision)) => {
-                                            approved = decision;
-                                            break;
-                                        }
-                                        Ok(Err(_)) => break,
-                                        Err(_) => continue,
-                                    }
-                                }
-                                let mut slot = tool_approval_slot.lock().await;
-                                if slot.as_ref().map(|p| p.id == id).unwrap_or(false) {
-                                    *slot = None;
-                                }
-                                drop(slot);
-                                approved
-                            }
-                        };
-                        if allowed && !cancel.load(Ordering::Relaxed) {
-                            let result = {
-                                let name_for_call = name.to_string();
-                                let arguments_for_call = arguments.to_string();
-                                let working_dir_for_call = working_dir.clone();
-                                let skill_roots = skill_roots.clone();
-                                let skill_entries = skill_entries.clone();
-                                let search_dirs_for_skill = search_dirs.clone();
-                                let custom_folders_for_skill = custom_skill_folders.clone();
-                                let owner_for_call = chat_id.to_string();
-                                let image_route_for_call = Some(
-                                    tessari_chat_infrastructure::tools::ImageRouteInfo {
-                                        model_label: model.clone(),
-                                        supports_images,
-                                    },
-                                );
-                                let authority_for_call = goal_authority.clone();
-                                tokio::task::spawn_blocking(move || {
-                                    if tessari_chat_infrastructure::tools::is_skill_tool(
-                                        &name_for_call,
-                                    ) {
-                                        return tessari_chat_infrastructure::tools::ToolSessionOutcome {
-                                            result: tessari_chat_infrastructure::tools::execute_skill_tool_searching(
-                                                &name_for_call,
-                                                &arguments_for_call,
-                                                &skill_entries,
-                                                &search_dirs_for_skill,
-                                                &custom_folders_for_skill,
-                                            ),
-                                            new_working_dir: None,
-                                            deferred_notice: None,
-                                        };
-                                    }
-                                    let ctx = tessari_chat_infrastructure::tools::ToolSessionContext {
-                                        owner: Some(owner_for_call.as_str()),
-                                        image_route: image_route_for_call,
-                                        goal_authority: authority_for_call,
-                                        goal_store,
-                                    };
-                                    tessari_chat_infrastructure::tools::execute_tool_session(
+                        let authority_for_call = goal_authority.clone();
+                        let cancel_for_tool = cancel.clone();
+                        let join = tokio::task::spawn_blocking(move || {
+
+                            if tessari_chat_infrastructure::tools::is_skill_tool(
+                                &name_for_call,
+                            ) {
+                                return tessari_chat_infrastructure::tools::ToolSessionOutcome {
+                                    result: tessari_chat_infrastructure::tools::execute_skill_tool_searching(
                                         &name_for_call,
                                         &arguments_for_call,
-                                        working_dir_for_call.as_deref(),
-                                        &skill_roots,
-                                        &ctx,
-                                    )
-                                })
-                                .await
+                                        &skill_entries,
+                                        &search_dirs_for_skill,
+                                        &custom_folders_for_skill,
+                                    ),
+                                    new_working_dir: None,
+                                    deferred_notice: None,
+                                };
+                            }
+                            let ctx = tessari_chat_infrastructure::tools::ToolSessionContext {
+                                owner: Some(owner_for_call.as_str()),
+                                image_route: image_route_for_call,
+                                goal_authority: authority_for_call,
+                                goal_store,
+                                cancel: Some(cancel_for_tool),
                             };
-                            match result {
-                                Ok(outcome) => {
-                                    if let Some(dir) = outcome.new_working_dir {
-                                        working_dir = Some(dir.clone());
-                                        if let Ok(updated) =
-                                            chats.set_chat_working_dir(chat_id, dir).await
-                                        {
-                                            chat = updated;
-                                            send(Ok(StreamEvent::Chat(chat.clone())));
-                                        }
-                                    }
-                                    if let Some(notice) = outcome.deferred_notice {
-                                        pending_notices.push(notice);
-                                    }
-                                    match outcome.result {
-                                        Ok(value) => value,
-                                        Err(error) => format!("error: {error}"),
+                            tessari_chat_infrastructure::tools::execute_tool_session(
+                                &name_for_call,
+                                &arguments_for_call,
+                                working_dir_for_call.as_deref(),
+                                &skill_roots,
+                                &ctx,
+                            )
+                        });
+                        let joined_res = tokio::select! {
+                            biased;
+                            r = join => r.map_err(|e| format!("{e}")),
+                            _ = async {
+                                while !cancel.load(Ordering::Relaxed) {
+                                    let _ = tokio::time::timeout(
+                                        std::time::Duration::from_millis(25),
+                                        std::future::pending::<()>(),
+                                    )
+                                    .await;
+                                }
+                            } => Err("tool call aborted before dispatch".to_string()),
+                        };
+                        match joined_res {
+                            Ok(outcome) => {
+                                if let Some(dir) = outcome.new_working_dir {
+                                    working_dir = Some(dir.clone());
+                                    if let Ok(updated) =
+                                        chats.set_chat_working_dir(chat_id, dir).await
+                                    {
+                                        chat = updated;
+                                        send(Ok(StreamEvent::Chat(chat.clone())));
                                     }
                                 }
-                                Err(error) => format!("error: {error}"),
+                                if let Some(notice) = outcome.deferred_notice {
+                                    pending_notices.push(notice);
+                                }
+                                match outcome.result {
+                                    Ok(value) => value,
+                                    Err(error) => format!("error: {error}"),
+                                }
                             }
-                        } else {
-                            let final_decision = crate::tool_gate::post_wait_decision(
-                                gate_decision,
-                                cancel.load(Ordering::Relaxed),
-                            );
-                            let refusal = final_decision.refusal_text();
-                            if refusal.is_empty() {
-                                "error: not approved by the user".to_string()
-                            } else {
-                                refusal.to_string()
-                            }
+                            Err(error) => format!("error: {error}"),
                         }
                     };
                     let failed = crate::loop_guard::is_tool_error_result(name, &output);

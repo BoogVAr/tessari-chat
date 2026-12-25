@@ -186,15 +186,23 @@ fn session_id_arg(args: &Value) -> Result<String, String> {
     Ok(s.to_string())
 }
 
+#[derive(Clone)]
+pub struct TerminalCallScope {
+    pub owner: Option<String>,
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+
 pub fn execute_terminal_tool(
     name: &str,
     args: &Value,
     working_dir: Option<&str>,
     roots: &[PathBuf],
-    owner: Option<&str>,
+    scope: TerminalCallScope,
     registry: &Arc<TerminalRegistry>,
     jobs: &Arc<JobRegistry>,
 ) -> Result<String, String> {
+    let owner = scope.owner.as_deref();
+    let cancel = scope.cancel;
     if name == "terminal_open" {
         return registry.open_terminal(args, working_dir, roots, owner);
     }
@@ -312,7 +320,7 @@ pub fn execute_terminal_tool(
                                 jobs: Arc::clone(&jobs_bg),
                                 job_id: jid.clone(),
                             };
-                            match sess.run_claimed_send(&payload, submit, false, Some(sink)) {
+                            match sess.run_claimed_send(&payload, submit, false, Some(sink), None) {
                                 Ok(out) => {
                                     super::terminal_session::settle_bg_job(&jobs_bg, &jid, &out);
                                 }
@@ -323,7 +331,7 @@ pub fn execute_terminal_tool(
                         });
                         return Ok(format!("started background job {job_id}"));
                     }
-                    let outcome = session.run_claimed_send(text, submit, false, None)?;
+                    let outcome = session.run_claimed_send(text, submit, false, None, cancel)?;
                     let rendered = render_send(
                         &outcome.viewport,
                         &outcome.wait_reason,
@@ -351,13 +359,17 @@ pub fn execute_terminal_with_shared_jobs(
     working_dir: Option<&str>,
     roots: &[PathBuf],
     owner: Option<&str>,
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> Result<String, String> {
     execute_terminal_tool(
         name,
         args,
         working_dir,
         roots,
-        owner,
+        TerminalCallScope {
+            owner: owner.map(str::to_string),
+            cancel,
+        },
         &default_terminal_registry(),
         &super::jobs::shared_jobs(),
     )

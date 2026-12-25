@@ -202,6 +202,7 @@ pub(crate) fn run_direct(
     workdir: &Path,
     timeout_ms: f64,
     timeout_label: &str,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<String, String> {
     let mut shell = spawn_shell(command, workdir)?;
     let mut out = Vec::new();
@@ -220,6 +221,11 @@ pub(crate) fn run_direct(
                 break st;
             }
             Ok(None) => {
+                if cancel.is_some_and(|f| f.load(Ordering::SeqCst)) {
+                    kill_process_group(&mut shell.child);
+                    let _ = shell.child.wait();
+                    return Err("tool call aborted before dispatch".to_string());
+                }
                 if started.elapsed() >= limit {
                     timed_out = true;
                     signal_group(shell.child.id(), "TERM");

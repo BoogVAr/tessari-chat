@@ -350,6 +350,7 @@ fn read_image_tool_result_serializes_multimodal_content_array_on_wire() {
             image_route: Some(route),
             goal_authority: crate::tools::GoalAuthority::DirectHuman,
             goal_store: crate::tools::shared_goal_store(),
+            cancel: None,
         },
     )
     .result
@@ -440,4 +441,42 @@ fn decode_tool_turn_record_handles_legacy_array_and_rejects_non_records() {
 
     assert_eq!(decode_tool_turn_record("plain assistant text"), None);
     assert_eq!(decode_tool_turn_record("\u{2692} not json"), None);
+}
+
+#[test]
+fn wire_tool_call_ids_stay_unique_across_turns_when_model_reuses_ids() {
+    let turn1 = encode_tool_turn_record(
+        "",
+        &[(
+            "dup_id".to_string(),
+            "glob".to_string(),
+            "{\"pattern\":\"*\"}".to_string(),
+        )],
+    );
+    let turn2 = encode_tool_turn_record(
+        "",
+        &[(
+            "dup_id".to_string(),
+            "glob".to_string(),
+            "{\"pattern\":\"*.rs\"}".to_string(),
+        )],
+    );
+    let messages = vec![
+        make(Role::User, "start"),
+        make(Role::Assistant, &turn1),
+        make(Role::System, "[tool glob a.rs] first.rs"),
+        make(Role::Assistant, &turn2),
+        make(Role::System, "[tool glob b.rs] second.rs"),
+    ];
+    let wire = build_wire_messages(&messages);
+    let turn_a = &wire[1].tool_calls.as_ref().expect("turn 1 calls")[0];
+    let turn_b = &wire[3].tool_calls.as_ref().expect("turn 2 calls")[0];
+    assert_eq!(turn_a.id, "dup_id", "first occurrence keeps original id");
+    assert_ne!(
+        turn_b.id, turn_a.id,
+        "second turn must not reuse duplicate wire id"
+    );
+    assert_eq!(wire[2].tool_call_id.as_deref(), Some(turn_a.id.as_str()));
+    assert_eq!(wire[4].tool_call_id.as_deref(), Some(turn_b.id.as_str()));
+    assert_eq!(wire[4].content, Some("second.rs".to_string()));
 }

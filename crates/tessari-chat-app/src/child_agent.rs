@@ -102,6 +102,7 @@ pub(crate) async fn run_child_agent_turn(
         cancel_notify,
         child_owner,
     } = req;
+    let cancel_arc = std::sync::Arc::clone(&cancel);
     let cancel = cancel.as_ref();
     let cancel_notify = cancel_notify.as_ref();
     let child_owner = child_owner.as_str();
@@ -189,36 +190,55 @@ pub(crate) async fn run_child_agent_turn(
 
         let mut notices = Vec::new();
         for call in &outcome.calls {
-            let output_text = if ctx.mode == ComposerMode::ChatOnly {
-                "error: tools are disabled in Chat only mode".to_string()
-            } else if ctx.mode == ComposerMode::ReadOnly && !is_read_only(&call.name) {
-                "error: write tools are disabled in Read only mode".to_string()
+            let gate = crate::tool_gate::decide_tool_gate(
+                ctx.mode,
+                is_read_only(&call.name),
+                false,
+                cancel.load(Ordering::Relaxed) || ctx.cancel.load(Ordering::Relaxed),
+            );
+            let output_text = if matches!(
+                gate,
+                crate::tool_gate::ToolGateDecision::DenyChatOnly
+                    | crate::tool_gate::ToolGateDecision::DenyReadOnly
+                    | crate::tool_gate::ToolGateDecision::DenyCancelled
+            ) {
+                gate.refusal_text().to_string()
             } else {
                 let name = call.name.clone();
                 let args_json = call.arguments.clone();
                 let wd = cwd.clone();
                 let roots = ctx.skill_roots.clone();
                 let owner_s = child_owner.to_string();
-                let joined = tokio::task::spawn_blocking(move || {
+                let tool_cancel = std::sync::Arc::clone(&cancel_arc);
+                let join = tokio::task::spawn_blocking(move || {
                     let tctx = ToolSessionContext {
                         owner: Some(owner_s.as_str()),
                         image_route: None,
                         goal_authority: GoalAuthority::DirectHuman,
                         goal_store: shared_goal_store(),
+                        cancel: Some(tool_cancel),
                     };
                     execute_tool_session(&name, &args_json, Some(wd.as_str()), &roots, &tctx)
-                })
-                .await
-                .map_err(|e| e.to_string())?;
-                if let Some(new_dir) = joined.new_working_dir {
-                    cwd = new_dir;
-                }
-                if let Some(notice) = joined.deferred_notice {
-                    notices.push(notice);
-                }
-                match joined.result {
-                    Ok(v) => v,
-                    Err(e) => format!("error: {e}"),
+                });
+                let ran = tokio::select! {
+                    biased;
+                    _ = cancel_watch(cancel, &ctx.cancel, cancel_notify) => None,
+                    r = join => Some(r.map_err(|e| e.to_string())?),
+                };
+                match ran {
+                    None => "error: tool call aborted before dispatch".to_string(),
+                    Some(joined) => {
+                        if let Some(new_dir) = joined.new_working_dir {
+                            cwd = new_dir;
+                        }
+                        if let Some(notice) = joined.deferred_notice {
+                            notices.push(notice);
+                        }
+                        match joined.result {
+                            Ok(v) => v,
+                            Err(e) => format!("error: {e}"),
+                        }
+                    }
                 }
             };
             let tool_row_text =

@@ -671,3 +671,148 @@ async fn test_plain_length_cutoff_continues_once_and_stop_cancels_queued_ask_fir
     );
     clean_root(&harness_c.root_dir);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_chat_only_refuses_todo_write_with_exact_mode_refusal_and_no_ui_todo_event() {
+    let server = spawn_scripted_server(vec![
+        tool_turn(
+            &[(
+                "t1",
+                "todo_write",
+                r#"{"todos":[{"content":"task one","status":"in_progress"}]}"#,
+            )],
+            "tool_calls",
+        ),
+        text_turn("done in chat only", "stop"),
+    ]);
+    let harness = make_harness(&server.base_url, "chattodo").await;
+
+    let events = drain_reply(
+        &harness.store,
+        harness.chat_id,
+        "track a todo",
+        ComposerMode::ChatOnly,
+        ComposerEffort::Off,
+    )
+    .await;
+    server.finish();
+
+    assert!(
+        events.iter().all(Result::is_ok),
+        "no stream errors expected: {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Ok(StreamEvent::TodoList(_)))),
+        "todo_write must not emit TodoList in Chat only mode"
+    );
+    let persisted = load_messages(&harness.store, harness.chat_id).await;
+    assert!(
+        persisted.windows(2).any(|w| w[0].role() == Role::Assistant
+            && w[0].content().starts_with("\u{2692} ")
+            && w[1].role() == Role::System
+            && w[1].content() == "[tool todo_write] error: tools are disabled in Chat only mode"),
+        "expected exact Chat only refusal tool row immediately after turn row, got {persisted:?}"
+    );
+    clean_root(&harness.root_dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_stop_during_foreground_bash_aborts_promptly_and_binds_aborted_tool_result() {
+    let marker = format!("h2stopbash{}marker", std::process::id());
+    let command = format!(
+        "python3 -c \"# {marker}\nimport signal; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('READY', flush=True); signal.pause()\""
+    );
+    let args_json =
+        serde_json::json!({"description": "long block", "command": command, "timeoutMs": 60000})
+            .to_string();
+    let server = spawn_scripted_server(vec![
+        tool_turn(&[("bash_stop_1", "bash", &args_json)], "tool_calls"),
+        text_turn("should not be called", "stop"),
+    ]);
+    let harness = make_harness(&server.base_url, "bashstop").await;
+    let store = Arc::new(harness.store);
+    let store_run = Arc::clone(&store);
+    let chat_id = harness.chat_id;
+
+    let drain = tokio::spawn(async move {
+        let stream = store_run.stream_reply(
+            chat_id,
+            "run a command".to_string(),
+            Vec::new(),
+            ComposerMode::Auto,
+            ComposerEffort::Off,
+            None,
+        );
+        stream.collect::<Vec<_>>().await
+    });
+
+    let spawn_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let out = std::process::Command::new("/bin/ps")
+            .args(["-Ao", "args="])
+            .output()
+            .expect("ps");
+        let text = String::from_utf8_lossy(&out.stdout);
+        if text.lines().any(|l| l.contains(&marker)) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < spawn_deadline,
+            "bash child never appeared"
+        );
+        tokio::time::timeout(Duration::from_millis(25), std::future::pending::<()>())
+            .await
+            .ok();
+    }
+
+    let started_stop = std::time::Instant::now();
+    store.cancel_reply();
+    let joined = tokio::time::timeout(Duration::from_secs(5), drain).await;
+    // Measure surviving process BEFORE store.shutdown() so shutdown cleanup cannot absorb a failed per-call Stop kill.
+    let mut remaining_before_shutdown = 1usize;
+    // dsh bash-local graceMs=3000 before SIGKILL escalation for TERM-ignoring children; allow 5s for group kill + reap.
+    let drain_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while remaining_before_shutdown > 0 && std::time::Instant::now() < drain_deadline {
+        let out = std::process::Command::new("/bin/ps")
+            .args(["-Ao", "pid=,stat=,args="])
+            .output()
+            .expect("ps after");
+        remaining_before_shutdown = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|l| l.contains(&marker) && !l.contains(" Z"))
+            .count();
+        if remaining_before_shutdown > 0 {
+            tokio::time::timeout(Duration::from_millis(50), std::future::pending::<()>())
+                .await
+                .ok();
+        }
+    }
+    let shutdown_res = store.shutdown().await;
+    server.finish();
+
+    assert!(
+        shutdown_res.is_ok(),
+        "store shutdown clean: {shutdown_res:?}"
+    );
+    assert!(
+        joined.is_ok(),
+        "Stop must finish stream within 5s of cancelling foreground bash (took {:?})",
+        started_stop.elapsed()
+    );
+    assert_eq!(
+        remaining_before_shutdown, 0,
+        "no marker process survives per-call Stop before store shutdown (found {remaining_before_shutdown})"
+    );
+
+    let persisted = load_messages(&store, harness.chat_id).await;
+    assert!(
+        persisted.windows(2).any(|w| w[0].role() == Role::Assistant
+            && w[0].content().starts_with("\u{2692} ")
+            && w[1].role() == Role::System
+            && w[1].content() == "[tool bash long block] error: tool call aborted before dispatch"),
+        "bash call must persist aborted tool result immediately after turn row: {persisted:?}"
+    );
+    clean_root(&harness.root_dir);
+}

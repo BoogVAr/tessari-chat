@@ -256,6 +256,7 @@ fn tool_message(content: &str, id: &str) -> WireMessage {
 
 pub(super) fn build_wire_messages(messages: &[ChatMessage]) -> Vec<WireMessage> {
     let mut out: Vec<WireMessage> = Vec::new();
+    let mut used_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     // Leading contiguous system rows merge into one system message; any system
     // row after the first non-system row becomes a user message in place
     // (Strata _late_system_to_user + pi-ai held system notes).
@@ -340,10 +341,11 @@ pub(super) fn build_wire_messages(messages: &[ChatMessage]) -> Vec<WireMessage> 
                 .unwrap_or_else(|| format!("call_{index}_{pos}"));
             let mut candidate = base.clone();
             let mut suffix = 0usize;
-            while ids.contains(&candidate) {
+            while used_ids.contains(&candidate) {
                 suffix += 1;
                 candidate = format!("{base}_{suffix}");
             }
+            used_ids.insert(candidate.clone());
             ids.push(candidate);
         }
         let tool_calls = calls
