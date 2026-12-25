@@ -506,6 +506,10 @@ pub struct RootView {
     pub(crate) mcp_market_inputs: super::settings_mcp_market_inputs::McpMarketInputs,
     pub(crate) mcp_kv_rows: super::settings_mcp_kv::KvRowsState,
     pub(crate) mcp_tool_panel: crate::mcp_tools_panel::McpToolPanelState,
+    pub(crate) models_dir_input: gpui::Entity<gpui_component::input::InputState>,
+    pub(crate) models_dir_pending_input: Option<String>,
+    pub(crate) models_dir_error: Option<String>,
+    pub(crate) models_dir_busy: bool,
     /// The loaded system prompt has not reached the Textarea yet (applied at
     /// render time, where the window is available).
     settings_prompt_dirty: bool,
@@ -728,6 +732,13 @@ impl RootView {
             mcp_market_inputs: super::settings_mcp_market_inputs::McpMarketInputs::new(window, cx),
             mcp_kv_rows: super::settings_mcp_kv::KvRowsState::new(),
             mcp_tool_panel: crate::mcp_tools_panel::McpToolPanelState::default(),
+            models_dir_input: cx.new(|cx| {
+                gpui_component::input::InputState::new(window, cx)
+                    .placeholder("Default models folder")
+            }),
+            models_dir_pending_input: None,
+            models_dir_error: None,
+            models_dir_busy: false,
             settings_prompt_dirty: false,
             rename_input,
             preset: LoadPreset::Balanced,
@@ -3280,6 +3291,10 @@ mod mcp_kv_window_tests;
 mod mcp_tool_panel_window_tests;
 
 #[cfg(test)]
+#[path = "models_dir_window_tests.rs"]
+mod models_dir_window_tests;
+
+#[cfg(test)]
 #[path = "nested_scroll_tests.rs"]
 mod nested_scroll_tests;
 
@@ -3819,7 +3834,7 @@ impl RootView {
             }
             crate::app::NavSection::Chats => conversation_view,
             crate::app::NavSection::Settings => {
-                super::settings::settings_panel(self, &theme, cx).into_any_element()
+                super::settings::settings_panel(self, _window, &theme, cx).into_any_element()
             }
             crate::app::NavSection::Server => {
                 super::server_view::server_panel(self, &theme, _window, cx).into_any_element()

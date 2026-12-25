@@ -15,6 +15,8 @@ use crate::{
 };
 use tessari_chat_types::{ChatId, ProjectId};
 
+type McpDisMap = std::collections::BTreeMap<String, std::collections::BTreeSet<String>>;
+
 #[derive(Default)]
 pub(crate) struct FakeStore {
     pub(crate) chats: Vec<Chat>,
@@ -31,6 +33,7 @@ pub(crate) struct FakeStore {
     pub(crate) mcp_cached_tool_map: Mutex<std::collections::BTreeMap<String, Vec<String>>>,
     pub(crate) mcp_tool_disabled_map:
         Mutex<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>>,
+    pub(crate) app_settings: Mutex<AppSettings>,
 }
 
 impl FakeStore {
@@ -49,6 +52,7 @@ impl FakeStore {
             mcp_saved_forms: Mutex::new(Vec::new()),
             mcp_cached_tool_map: Mutex::new(std::collections::BTreeMap::new()),
             mcp_tool_disabled_map: Mutex::new(std::collections::BTreeMap::new()),
+            app_settings: Mutex::new(AppSettings::default()),
         }
     }
 }
@@ -186,11 +190,22 @@ impl ChatStore for FakeStore {
         Ok(Vec::new())
     }
     async fn load_app_settings(&self) -> AppSettings {
-        AppSettings::default()
+        let g = self.app_settings.lock();
+        g.map(|v| v.clone()).unwrap_or_default()
     }
     async fn save_app_settings(&self, settings: &AppSettings) -> Result<(), String> {
-        let _ = settings;
-        Ok(())
+        let g = self.app_settings.lock();
+        g.map(|mut v| *v = settings.clone())
+            .map_err(|_| "lock".into())
+    }
+    async fn models_dir_apply(&self, candidate: String) -> Result<String, String> {
+        let n = tessari_chat_constants::models_dir::validate_models_dir_input(&candidate)?;
+        if std::path::Path::new(&n).is_file() {
+            return Err(format!("Models folder is not a directory: {n}"));
+        }
+        let mut next = self.load_app_settings().await;
+        next.models_dir = n.clone();
+        self.save_app_settings(&next).await.map(|_| n)
     }
     async fn list_engine_releases(&self) -> Result<Vec<(String, u64)>, String> {
         Ok(Vec::new())
@@ -412,48 +427,35 @@ impl ChatStore for FakeStore {
         Err("lock poisoned".to_string())
     }
     async fn mcp_cached_tool_names(&self, server_id: String) -> Result<Vec<String>, String> {
-        let v = self
-            .mcp_cached_tool_map
-            .lock()
-            .ok()
-            .and_then(|m| m.get(&server_id).cloned());
-        Ok(v.unwrap_or_default())
-    }
-    async fn mcp_disabled_tools_map(
-        &self,
-    ) -> Result<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>, String>
-    {
-        Ok(self
-            .mcp_tool_disabled_map
-            .lock()
-            .map(|m| m.clone())
+        let g = self.mcp_cached_tool_map.lock();
+        Ok(g.ok()
+            .and_then(|m| m.get(&server_id).cloned())
             .unwrap_or_default())
+    }
+    async fn mcp_disabled_tools_map(&self) -> Result<McpDisMap, String> {
+        let g = self.mcp_tool_disabled_map.lock();
+        Ok(g.map(|m| m.clone()).unwrap_or_default())
     }
     async fn mcp_set_tool_enabled(
         &self,
         server_id: String,
         tool_name: String,
         enabled: bool,
-    ) -> Result<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>, String>
-    {
+    ) -> Result<McpDisMap, String> {
         if let Ok(mut m) = self.mcp_tool_disabled_map.lock() {
             let mut set = m.remove(&server_id).unwrap_or_default();
-            if !enabled {
-                set.insert(tool_name);
-            } else {
+            if enabled {
                 set.remove(&tool_name);
+            } else {
+                set.insert(tool_name);
             }
             if !set.is_empty() {
                 m.insert(server_id, set);
             }
         }
-        Ok(self
-            .mcp_tool_disabled_map
-            .lock()
-            .map(|m| m.clone())
-            .unwrap_or_default())
+        let g = self.mcp_tool_disabled_map.lock();
+        Ok(g.map(|m| m.clone()).unwrap_or_default())
     }
-
     async fn mcp_test(
         &self,
         target: crate::mcp_state::McpTestTarget,

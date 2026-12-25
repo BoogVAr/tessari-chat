@@ -379,7 +379,7 @@ pub(super) fn library_panel(
             if matching.is_empty() {
                 let hint = match tab {
                     crate::model_tabs::ModelTab::TessariAi => {
-                        "No Tessari.AI models yet. Download them from Model Search -> Tessari.AI (saved to models/tessari.ai/)."
+                        "No Tessari.AI models yet. Download them from Model Search -> Tessari.AI (saved under tessari.ai/ in your Models folder; see Settings -> Models)."
                     }
                     _ => "No Strata models found yet. Download them from Model Search -> Strata.",
                 };

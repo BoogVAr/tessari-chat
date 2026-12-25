@@ -1812,6 +1812,56 @@ impl ChatStore for StorageStore {
         Ok(())
     }
 
+    async fn models_dir_apply(&self, candidate: String) -> std::result::Result<String, String> {
+        let normalized = tessari_chat_constants::models_dir::validate_models_dir_input(&candidate)?;
+        if !normalized.is_empty() {
+            let dir = PathBuf::from(&normalized);
+            bridge(async move {
+                match tokio::fs::metadata(&dir).await {
+                    Ok(meta) if !meta.is_dir() => {
+                        return Err(format!(
+                            "Models folder is not a directory: {}",
+                            dir.display()
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(_) => {
+                        tokio::fs::create_dir_all(&dir).await.map_err(|e| {
+                            format!("Cannot create models folder {}: {e}", dir.display())
+                        })?;
+                    }
+                }
+                let probe = dir.join(format!(
+                    ".tessari-md-write-probe-{}",
+                    tessari_chat_types::ChatId::new()
+                ));
+                match tokio::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&probe)
+                    .await
+                {
+                    Ok(file) => {
+                        drop(file);
+                        let _ = tokio::fs::remove_file(&probe).await;
+                    }
+                    Err(e) => {
+                        return Err(format!(
+                            "Models folder is not writable {}: {e}",
+                            dir.display()
+                        ));
+                    }
+                }
+                Ok(())
+            })
+            .await?;
+        }
+        let mut settings = self.load_app_settings().await;
+        settings.models_dir = normalized.clone();
+        self.save_app_settings(&settings).await?;
+        Ok(normalized)
+    }
+
     async fn list_engine_releases(&self) -> std::result::Result<Vec<(String, u64)>, String> {
         bridge(async move {
             tessari_chat_infrastructure::engines::list_releases(5)

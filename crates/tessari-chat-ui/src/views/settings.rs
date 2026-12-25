@@ -18,7 +18,8 @@ use crate::views::LoadPreset;
 use super::RootView;
 
 pub(super) fn settings_panel(
-    this: &RootView,
+    this: &mut RootView,
+    window: &mut gpui::Window,
     theme: &Theme,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
@@ -29,6 +30,10 @@ pub(super) fn settings_panel(
         SettingsScreen::SystemPrompt => system_prompt_screen(this, theme).into_any_element(),
         SettingsScreen::Defaults => defaults_screen(this, theme, cx).into_any_element(),
         SettingsScreen::Mcp => super::settings_mcp::mcp_screen(this, theme, cx),
+        SettingsScreen::Models => {
+            super::settings_models_dir::models_dir_screen(this, window, theme, cx)
+                .into_any_element()
+        }
     };
     h_flex()
         .id("settings-panel")
@@ -71,6 +76,7 @@ pub(super) fn settings_panel(
                             "Defaults",
                             "Effort, mode and load preset",
                         ),
+                        (SettingsScreen::Models, "Models", "Models download folder"),
                         (
                             SettingsScreen::Mcp,
                             "MCP",

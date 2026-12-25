@@ -128,7 +128,7 @@ pub(super) fn strata_catalog_rows(
             .justify_between()
             .child(
                 div().text_xs().text_color(t.text_secondary).child(
-                    "Official Strata catalog - saves chosen variant to models/strata/<model>",
+                    "Official Strata catalog - saves variant under strata/<model> in your Models folder (Settings -> Models)",
                 ),
             )
             .child(

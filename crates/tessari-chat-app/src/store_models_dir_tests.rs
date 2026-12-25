@@ -293,3 +293,73 @@ fn download_roots_and_library_scan_follow_models_root_override_without_moving_fi
         let _ = std::fs::remove_dir_all(&base);
     });
 }
+
+#[test]
+fn models_dir_apply_storage_validates_directory_and_reset() {
+    crate::runtime::tokio_runtime().block_on(async {
+        let base = std::env::temp_dir().join(format!(
+            "tessari-md-fs-{}-{}",
+            std::process::id(),
+            tessari_chat_types::ChatId::new()
+        ));
+        std::fs::create_dir_all(&base).unwrap_or_else(|e| panic!("mkdir base: {e}"));
+        let storage = Storage::in_memory()
+            .await
+            .unwrap_or_else(|e| panic!("memory storage: {e}"));
+        let store = build_store(&storage, &base);
+
+        let plain_file = base.join("plain-file-not-dir");
+        std::fs::write(&plain_file, b"not a dir")
+            .unwrap_or_else(|e| panic!("write plain file: {e}"));
+        let refused_file = store
+            .models_dir_apply(plain_file.to_string_lossy().into_owned())
+            .await;
+        assert!(
+            refused_file.is_err(),
+            "existing regular file path must be refused as models_dir"
+        );
+        assert!(
+            refused_file.err().unwrap_or_default().contains("directory"),
+            "refusal names directory requirement"
+        );
+        assert_eq!(
+            store.load_app_settings().await.models_dir,
+            "",
+            "stored models_dir unchanged after non-directory refusal"
+        );
+
+        let refused_rel = store.models_dir_apply("relative/dir".to_string()).await;
+        assert!(
+            refused_rel.is_err(),
+            "relative path refused on StorageStore override too"
+        );
+
+        let target = base.join("new").join("weights");
+        let applied = store
+            .models_dir_apply(target.to_string_lossy().into_owned())
+            .await
+            .unwrap_or_else(|e| panic!("creatable models_dir accepted: {e}"));
+        assert_eq!(applied, target.to_string_lossy().into_owned());
+        assert!(
+            target.is_dir(),
+            "creatable models_dir folder created during apply"
+        );
+        let (eff, _, _, _) = store.debug_models_resolution_for_test();
+        assert_eq!(
+            eff, target,
+            "download resolver cache updated by models_dir_apply itself (no prior load)"
+        );
+        assert_eq!(store.load_app_settings().await.models_dir, applied);
+
+        let reset = store
+            .models_dir_apply("   ".to_string())
+            .await
+            .unwrap_or_else(|e| panic!("blank reset accepted: {e}"));
+        assert_eq!(reset, "", "blank resets to default empty setting");
+        assert_eq!(store.load_app_settings().await.models_dir, "");
+
+        drop(store);
+        drop(storage);
+        let _ = std::fs::remove_dir_all(&base);
+    });
+}

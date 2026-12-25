@@ -25,7 +25,7 @@ pub(super) fn search_panel(
     let query = this.catalog_search_input.read(cx).value().to_string();
     let hint = match tab {
         ModelTab::All => "Popular models by default; press Enter to search Hugging Face. Click a model for download options.",
-        ModelTab::TessariAi => "Models from huggingface.co/tessari-ai; press Enter to refresh. Downloads save to models/tessari.ai/.",
+        ModelTab::TessariAi => "Models from huggingface.co/tessari-ai; press Enter to refresh. Downloads save into the configured Models folder under tessari.ai/ (Settings -> Models).",
         ModelTab::Strata => "Official Strata models grouped by family. Click a model family to choose its size/quantization variant and download it."
     };
     v_flex()

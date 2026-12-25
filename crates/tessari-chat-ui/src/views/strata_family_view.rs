@@ -223,12 +223,10 @@ fn variant_options(
                                 .child("Official Strata catalog"),
                         ),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(t.text_secondary)
-                        .child(format!("Saves to models/strata/{}", chosen.catalog_id)),
-                ),
+                .child(div().text_xs().text_color(t.text_secondary).child(format!(
+                    "Saves under strata/{} in your Models folder (Settings -> Models)",
+                    chosen.catalog_id
+                ))),
         )
         .child(
             h_flex()

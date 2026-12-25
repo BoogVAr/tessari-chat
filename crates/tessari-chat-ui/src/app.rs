@@ -457,6 +457,8 @@ pub enum SettingsScreen {
     Defaults,
     /// MCP servers management (CRUD, JSON import, healthcheck, OAuth sign-in).
     Mcp,
+    /// Models download folder and library target (never moves DB or skills).
+    Models,
 }
 
 /// A write-tool call waiting for the user's decision (approvals dock).
