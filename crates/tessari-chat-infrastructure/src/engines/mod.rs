@@ -17,6 +17,7 @@ mod strata_config;
 pub mod strata_download;
 pub mod strata_download_stream;
 pub mod strata_models;
+pub mod strata_plan;
 mod strata_process;
 pub mod strata_python;
 mod strata_vision;

@@ -85,7 +85,13 @@ pub fn download_strata_stream(
         return failed_stream("strata CLI is not installed");
     };
     let args = strata_install_args(family, model, &models_dir);
-    spawn_stream(cli, args, models_dir, expected_total)
+    spawn_stream_inner(
+        cli,
+        args,
+        models_dir,
+        expected_total,
+        Some((family.to_string(), model.to_string())),
+    )
 }
 
 fn failed_stream(message: &str) -> StrataDownloadStream {
@@ -97,22 +103,34 @@ fn failed_stream(message: &str) -> StrataDownloadStream {
     }
 }
 
-fn spawn_stream(
+fn spawn_stream_inner(
     program: PathBuf,
     args: Vec<String>,
     models_dir: PathBuf,
     expected_total: u64,
+    precheck: Option<(String, String)>,
 ) -> StrataDownloadStream {
     let (sender, receiver) = mpsc::channel(CHANNEL_CAP);
     let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
-    tokio::spawn(run_install(
-        program,
-        args,
-        models_dir,
-        expected_total,
-        sender,
-        cancel_rx,
-    ));
+    tokio::spawn(async move {
+        if let Some((family, model)) = precheck {
+            if super::strata_plan::precheck_already_downloaded(
+                &program,
+                &family,
+                &model,
+                &models_dir,
+            )
+            .await
+            {
+                let mut tx = sender.clone();
+                let _ = tx
+                    .send(Ok(DownloadProgress::Finished(models_dir.clone())))
+                    .await;
+                return;
+            }
+        }
+        run_install(program, args, models_dir, expected_total, sender, cancel_rx).await;
+    });
     StrataDownloadStream {
         receiver,
         cancel_tx: Some(cancel_tx),
@@ -312,6 +330,10 @@ async fn kill_pgid_of(child: &mut tokio::process::Child) {
 }
 
 #[cfg(test)]
+#[path = "strata_download_precheck_tests.rs"]
+mod precheck_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use futures::StreamExt;
@@ -326,11 +348,12 @@ mod tests {
             "echo '{\"event\":\"progress\",\"label\":\"w\",\"done_bytes\":200,\"total_bytes\":200}'; ",
             "echo '{\"event\":\"done\",\"exit_code\":0}'"
         );
-        let mut stream = spawn_stream(
+        let mut stream = spawn_stream_inner(
             PathBuf::from("/bin/sh"),
             vec!["-c".to_string(), script.to_string()],
             dir.clone(),
             200,
+            None,
         );
         let mut events = Vec::new();
         while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
@@ -351,11 +374,12 @@ mod tests {
     async fn mock_error_event_and_exit_code_surface_refusal_text() {
         let dir = std::env::temp_dir().join(format!("strata-stream-err-{}", std::process::id()));
         let script = "echo '{\"event\":\"error\",\"message\":\"no_space: 10 GB needed\"}'; exit 2";
-        let mut stream = spawn_stream(
+        let mut stream = spawn_stream_inner(
             PathBuf::from("/bin/sh"),
             vec!["-c".to_string(), script.to_string()],
             dir,
             0,
+            None,
         );
         let mut errors = Vec::new();
         while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
@@ -375,7 +399,7 @@ mod tests {
     #[tokio::test]
     async fn cancel_terminates_blocked_child_and_closes_stream() {
         let dir = std::env::temp_dir().join(format!("strata-stream-cancel-{}", std::process::id()));
-        let mut stream = spawn_stream(PathBuf::from("/bin/cat"), Vec::new(), dir, 0);
+        let mut stream = spawn_stream_inner(PathBuf::from("/bin/cat"), Vec::new(), dir, 0, None);
         tokio::task::yield_now().await;
         stream.cancel();
         let next = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next()).await;
