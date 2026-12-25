@@ -5,6 +5,7 @@ mod error;
 pub mod engines;
 pub mod gguf_meta;
 pub mod hf;
+pub mod mcp;
 pub mod models_discovery;
 pub mod server;
 pub mod skills;

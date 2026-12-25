@@ -55,6 +55,22 @@ impl McpServersRepository for TessariKvMcpServersRepository {
         self.put(Self::key(&entity.id), encode(entity)?).await
     }
 
+    async fn save_batch(&self, entities: &[McpServerEntity]) -> Result<()> {
+        if entities.is_empty() {
+            return Ok(());
+        }
+        let mut batch = WriteBatch::new();
+        for entity in entities {
+            let key = Self::key(&entity.id);
+            let value = encode(entity)?;
+            batch
+                .put(self.keyspace, &key, &value)
+                .map_err(|error| crate::Error::Engine(error.to_string()))?;
+        }
+        self.db.write(&batch, &WriteOptions::default()).await?;
+        Ok(())
+    }
+
     async fn get(&self, id: &str) -> Result<Option<McpServerEntity>> {
         match self
             .db

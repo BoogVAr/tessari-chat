@@ -11,6 +11,9 @@ pub(crate) trait McpServersRepository: Send + Sync {
     /// Inserts or replaces one MCP server row by `entity.id`.
     async fn save(&self, entity: &McpServerEntity) -> Result<()>;
 
+    /// Atomically inserts or replaces all given rows in one engine batch.
+    async fn save_batch(&self, entities: &[McpServerEntity]) -> Result<()>;
+
     /// Loads one MCP server row by `id`.
     async fn get(&self, id: &str) -> Result<Option<McpServerEntity>>;
 

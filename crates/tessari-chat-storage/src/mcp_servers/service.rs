@@ -53,6 +53,27 @@ pub struct McpServerRecord {
     pub updated_at_ms: u64,
 }
 
+impl McpServerRecord {
+    /// Converts internal config record to a `McpServerDraft` (never carries OAuth tokens).
+    pub fn to_draft(&self) -> McpServerDraft {
+        McpServerDraft {
+            name: self.name.clone(),
+            transport: self.transport,
+            command: self.command.clone(),
+            args: self.args.clone(),
+            cwd: self.cwd.clone(),
+            env: self.env.clone(),
+            url: self.url.clone(),
+            headers: self.headers.clone(),
+            enabled: self.enabled,
+            auth_mode: self.auth_mode,
+            oauth_config: self.oauth_config.clone(),
+            protocol: self.protocol.clone(),
+            timeout_ms: self.timeout_ms,
+        }
+    }
+}
+
 impl std::fmt::Debug for McpServerRecord {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("McpServerRecord")
@@ -375,6 +396,59 @@ impl McpServersService {
             .collect();
         records.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
         Ok(records)
+    }
+
+    /// Atomically upserts imported server configs by `name`: validates the whole
+    /// batch before any write, writes in one engine `WriteBatch`, never deletes
+    /// servers absent from the import and preserves ids and OAuth tokens of updated rows.
+    pub async fn upsert_import_batch(
+        &self,
+        drafts: Vec<McpServerDraft>,
+    ) -> Result<Vec<McpServerView>> {
+        let _write_guard = self.write_gate.lock().await;
+        if drafts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut clean_names = Vec::with_capacity(drafts.len());
+        let mut seen_in_batch = std::collections::BTreeSet::new();
+        for draft in &drafts {
+            let clean = validate_draft(draft)?;
+            if !seen_in_batch.insert(clean.clone()) {
+                return Err(crate::Error::Validation(format!(
+                    "mcp_servers.name: duplicate name '{clean}' inside import batch"
+                )));
+            }
+            clean_names.push(clean);
+        }
+
+        let existing = self.repository.list().await?;
+        let by_name: std::collections::BTreeMap<String, McpServerEntity> =
+            existing.into_iter().map(|e| (e.name.clone(), e)).collect();
+        let now = now_millis();
+        let mut entities = Vec::with_capacity(drafts.len());
+        for (draft, clean_name) in drafts.iter().zip(clean_names) {
+            let entity = match by_name.get(&clean_name) {
+                Some(old) => entity_from_draft(
+                    old.id.clone(),
+                    draft,
+                    clean_name,
+                    old.created_at_ms,
+                    now.max(old.updated_at_ms),
+                    old.oauth_tokens.clone(),
+                ),
+                None => entity_from_draft(
+                    uuid::Uuid::new_v4().to_string(),
+                    draft,
+                    clean_name,
+                    now,
+                    now,
+                    None,
+                ),
+            };
+            entities.push(entity);
+        }
+        self.repository.save_batch(&entities).await?;
+        Ok(entities.iter().map(to_view).collect())
     }
 
     /// Test-only seed helper for OAuth tokens on the real repository path.

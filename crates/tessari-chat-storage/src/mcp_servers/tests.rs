@@ -8,28 +8,28 @@ use tessari_chat_types::{
 use super::entity::{OAuthTokens, MCP_SERVER_SCHEMA_VERSION};
 use crate::mcp_servers::McpServersService;
 
-async fn test_service() -> McpServersService {
+pub(super) async fn test_service() -> McpServersService {
     match crate::Storage::in_memory().await {
         Ok(s) => s.mcp_servers(),
         Err(e) => panic!("open in_memory storage failed: {e}"),
     }
 }
 
-fn unwrap_ok<T>(r: crate::Result<T>) -> T {
+pub(super) fn unwrap_ok<T>(r: crate::Result<T>) -> T {
     match r {
         Ok(v) => v,
         Err(e) => panic!("unexpected storage error: {e}"),
     }
 }
 
-fn expect_err(r: crate::Result<impl Sized>) -> crate::Error {
+pub(super) fn expect_err(r: crate::Result<impl Sized>) -> crate::Error {
     match r {
         Err(e) => e,
         Ok(_) => panic!("expected error result, got Ok"),
     }
 }
 
-fn stdio_draft(name: &str) -> McpServerDraft {
+pub(super) fn stdio_draft(name: &str) -> McpServerDraft {
     McpServerDraft {
         name: name.to_string(),
         transport: McpTransport::Stdio,

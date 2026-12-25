@@ -1,6 +1,8 @@
 //! MCP servers domain: server configs persisted in TessariKV behind a service.
 
 mod entity;
+#[cfg(test)]
+mod import_tests;
 mod repository;
 mod service;
 mod tessarikv;
