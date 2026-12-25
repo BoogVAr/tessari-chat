@@ -43,6 +43,7 @@ pub struct DiscoveredModel {
 }
 
 /// Scans known layouts for model files (GGUF, Safetensors).
+#[derive(Clone)]
 pub struct ModelDiscovery {
     roots: Vec<(PathBuf, ModelSource)>,
     /// The app's own models directory (downloads land here).
@@ -75,6 +76,29 @@ impl ModelDiscovery {
     pub fn with_folder(mut self, path: impl Into<PathBuf>) -> Self {
         self.roots.push((path.into(), ModelSource::Folder));
         self
+    }
+
+    /// Builds a discovery rooted only at `tessari_root` (no LM Studio/Ollama roots), for isolated roots and tests.
+    pub fn with_only_tessari_root(tessari_root: PathBuf) -> Self {
+        Self {
+            roots: vec![(tessari_root.clone(), ModelSource::Tessari)],
+            tessari_root: Some(tessari_root),
+        }
+    }
+
+    /// Returns a discovery whose own models root and `ModelSource::Tessari` scan root are `root`.
+    pub fn with_models_root_path(&self, root: PathBuf) -> Self {
+        let mut roots: Vec<(PathBuf, ModelSource)> = self
+            .roots
+            .iter()
+            .filter(|(_, source)| *source != ModelSource::Tessari)
+            .cloned()
+            .collect();
+        roots.push((root.clone(), ModelSource::Tessari));
+        Self {
+            roots,
+            tessari_root: Some(root),
+        }
     }
 
     /// The app's own models directory, where downloads are saved.
@@ -155,5 +179,74 @@ mod tests {
         assert!(is_model_file(Path::new("model.GGUF")));
         assert!(is_model_file(Path::new("weights.safetensors")));
         assert!(is_model_file(Path::new("pack.strata")));
+    }
+    #[test]
+    fn with_models_root_path_swaps_only_tessari_root_and_never_duplicates_it() {
+        static C: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let n = C.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let base = std::env::temp_dir().join(format!("tessari-md-swap-{}-{n}", std::process::id()));
+        let dir_a = base.join("models-a");
+        let dir_b = base.join("models-b");
+        let dir_extra = base.join("extra-strata");
+        for (d, f) in [
+            (&dir_a, "only_a.gguf"),
+            (&dir_b, "only_b.gguf"),
+            (&dir_extra, "extra.gguf"),
+        ] {
+            std::fs::create_dir_all(d).unwrap_or_else(|e| panic!("mkdir {d:?}: {e}"));
+            std::fs::write(d.join(f), b"gguf").unwrap_or_else(|e| panic!("write {f}: {e}"));
+        }
+
+        let disc = ModelDiscovery::with_only_tessari_root(dir_a.clone()).with_folder(&dir_extra);
+        let swapped = disc.with_models_root_path(dir_b.clone());
+        assert_eq!(
+            swapped.tessari_root(),
+            Some(dir_b.as_path()),
+            "tessari_root updated"
+        );
+        let tessari_roots: Vec<_> = swapped
+            .roots
+            .iter()
+            .filter(|(_, s)| *s == ModelSource::Tessari)
+            .collect();
+        assert_eq!(
+            tessari_roots.len(),
+            1,
+            "exactly one Tessari root after swap"
+        );
+        assert_eq!(tessari_roots[0].0, dir_b);
+
+        let found = swapped.scan();
+        assert!(
+            found
+                .iter()
+                .any(|m| m.name == "only_b" && m.source == ModelSource::Tessari),
+            "scan finds model in override root"
+        );
+        assert!(
+            !found
+                .iter()
+                .any(|m| m.name == "only_a" && m.source == ModelSource::Tessari),
+            "scan no longer scans replaced default Tessari root"
+        );
+        assert!(
+            found
+                .iter()
+                .any(|m| m.name == "extra" && m.source == ModelSource::Folder),
+            "external Folder root preserved"
+        );
+
+        let swapped_back = swapped.with_models_root_path(dir_a.clone());
+        assert_eq!(
+            swapped_back
+                .roots
+                .iter()
+                .filter(|(_, s)| *s == ModelSource::Tessari)
+                .count(),
+            1,
+            "repeated swaps still leave exactly one Tessari root"
+        );
+        assert_eq!(swapped_back.tessari_root(), Some(dir_a.as_path()));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

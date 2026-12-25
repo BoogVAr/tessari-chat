@@ -554,6 +554,7 @@ pub struct StorageStore {
     mcp_manager: Arc<crate::mcp_manager::McpManager>,
     mcp_oauth_opener: Arc<dyn Fn(&str) + Send + Sync>,
     discovery: tessari_chat_infrastructure::models_discovery::ModelDiscovery,
+    models_dir_setting: std::sync::Arc<std::sync::RwLock<String>>,
     /// Set by `cancel_reply`: the in-flight stream worker sees it between
     /// engine events, drops the engine stream (cancelling the request) and
     /// persists whatever text already arrived.
@@ -769,6 +770,7 @@ impl StorageStore {
             active,
             server_manager,
             discovery,
+            models_dir_setting: std::sync::Arc::new(std::sync::RwLock::new(String::new())),
             reply_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             tool_approval: Arc::new(tokio::sync::Mutex::new(None)),
             user_question: Arc::new(tokio::sync::Mutex::new(None)),
@@ -1131,6 +1133,38 @@ fn settings_from_record(
 }
 
 impl StorageStore {
+    fn models_base_root(&self) -> PathBuf {
+        self.discovery
+            .tessari_root()
+            .and_then(|p| p.parent().map(|b| b.to_path_buf()))
+            .unwrap_or_else(tessari_chat_constants::models_dir::default_models_data_root)
+    }
+
+    fn effective_models_root(&self, setting: &str) -> PathBuf {
+        tessari_chat_constants::models_dir::models_root(&self.models_base_root(), setting)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn debug_models_resolution_for_test(&self) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let cached = self
+            .models_dir_setting
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let eff = self.effective_models_root(&cached);
+        let skills = self
+            .skill_dirs
+            .first()
+            .map(|(_, p)| p.clone())
+            .unwrap_or_default();
+        (
+            eff,
+            self.engines_root.clone(),
+            skills,
+            self.models_base_root(),
+        )
+    }
+
     fn stream_hf_download(
         &self,
         repo_id: &str,
@@ -1567,11 +1601,12 @@ impl ChatStore for StorageStore {
         catalog_id: String,
         expected_total: u64,
     ) -> futures::stream::BoxStream<'static, std::result::Result<DownloadEvent, String>> {
-        let root = self
-            .discovery
-            .tessari_root()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(std::env::temp_dir);
+        let cached_setting = self
+            .models_dir_setting
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let root = self.effective_models_root(&cached_setting);
         let raw_folder = if catalog_id.trim().is_empty() {
             format!("{family}-{model}")
         } else {
@@ -1580,7 +1615,8 @@ impl ChatStore for StorageStore {
         let folder = tessari_chat_infrastructure::engines::strata_catalog::safe_model_folder_name(
             &raw_folder,
         );
-        let models_dir = root.join("strata").join(folder);
+        let models_dir =
+            tessari_chat_constants::models_dir::scoped_models_dir(&root, "strata").join(folder);
         let stream = {
             let _runtime = tokio_runtime().enter();
             tessari_chat_infrastructure::engines::strata_download_stream::download_strata_stream(
@@ -1747,13 +1783,18 @@ impl ChatStore for StorageStore {
     }
 
     async fn load_app_settings(&self) -> tessari_chat_ui::AppSettings {
-        self.services
+        let loaded: tessari_chat_ui::AppSettings = self
+            .services
             .settings
             .get("app_settings")
             .await
             .ok()
             .flatten()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Ok(mut guard) = self.models_dir_setting.write() {
+            *guard = loaded.models_dir.clone();
+        }
+        loaded
     }
 
     async fn save_app_settings(
@@ -1764,7 +1805,11 @@ impl ChatStore for StorageStore {
             .settings
             .set("app_settings", settings)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        if let Ok(mut guard) = self.models_dir_setting.write() {
+            *guard = settings.models_dir.clone();
+        }
+        Ok(())
     }
 
     async fn list_engine_releases(&self) -> std::result::Result<Vec<(String, u64)>, String> {
@@ -2037,11 +2082,13 @@ impl ChatStore for StorageStore {
         repo_id: &str,
         file: String,
     ) -> futures::stream::BoxStream<'static, std::result::Result<DownloadEvent, String>> {
-        let dest_dir = self
-            .discovery
-            .tessari_root()
-            .map(|root| root.to_path_buf())
-            .unwrap_or_else(std::env::temp_dir);
+        let cached_setting = self
+            .models_dir_setting
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let root = self.effective_models_root(&cached_setting);
+        let dest_dir = tessari_chat_constants::models_dir::scoped_models_dir(&root, "");
         self.stream_hf_download(repo_id, file, dest_dir)
     }
 
@@ -2050,15 +2097,17 @@ impl ChatStore for StorageStore {
         repo_id: &str,
         file: String,
     ) -> futures::stream::BoxStream<'static, std::result::Result<DownloadEvent, String>> {
-        let root = self
-            .discovery
-            .tessari_root()
-            .map(|root| root.to_path_buf())
-            .unwrap_or_else(std::env::temp_dir);
+        let cached_setting = self
+            .models_dir_setting
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let root = self.effective_models_root(&cached_setting);
         let repo_name = repo_id.rsplit('/').next().unwrap_or(repo_id);
         let folder =
             tessari_chat_infrastructure::engines::strata_catalog::safe_model_folder_name(repo_name);
-        let dest_dir = root.join("tessari.ai").join(folder);
+        let dest_dir =
+            tessari_chat_constants::models_dir::scoped_models_dir(&root, "tessari.ai").join(folder);
         self.stream_hf_download(repo_id, file, dest_dir)
     }
 
@@ -2113,8 +2162,10 @@ impl ChatStore for StorageStore {
         // entries (the same model twice, under two names) — the run config
         // IS the model, like in the Strata app, so the raw files are hidden.
         let managed = tessari_chat_infrastructure::engines::strata_models::managed_model_dirs();
-        let mut items: Vec<ModelListItem> = self
-            .discovery
+        let loaded_settings = self.load_app_settings().await;
+        let scan_root = self.effective_models_root(&loaded_settings.models_dir);
+        let scan_discovery = self.discovery.with_models_root_path(scan_root);
+        let mut items: Vec<ModelListItem> = scan_discovery
             .scan()
             .into_iter()
             .filter(|model| {

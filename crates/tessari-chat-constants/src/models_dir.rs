@@ -22,6 +22,15 @@ pub fn models_root(data_root: &Path, models_dir_setting: &str) -> PathBuf {
     }
 }
 
+/// Resolves a named model collection folder inside `models_root` (`""` -> root itself, e.g. `"strata"` / `"tessari.ai"`).
+pub fn scoped_models_dir(models_root: &Path, subdir: &str) -> PathBuf {
+    if subdir.is_empty() {
+        models_root.to_path_buf()
+    } else {
+        models_root.join(subdir)
+    }
+}
+
 /// Validates and normalizes a models folder input (`""` means default `<data root>/models`).
 pub fn validate_models_dir_input(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
@@ -116,5 +125,26 @@ mod tests {
             "control char in path must be refused, got {ctrl:?}"
         );
         assert!(ctrl.err().unwrap_or_default().contains("control"));
+    }
+
+    #[test]
+    fn scoped_models_dir_maps_three_download_collections() {
+        let root = Path::new("/custom/weights");
+        assert_eq!(
+            scoped_models_dir(root, ""),
+            PathBuf::from("/custom/weights")
+        );
+        assert_eq!(
+            scoped_models_dir(root, "strata"),
+            PathBuf::from("/custom/weights/strata")
+        );
+        assert_eq!(
+            scoped_models_dir(root, "tessari.ai"),
+            PathBuf::from("/custom/weights/tessari.ai")
+        );
+        assert_eq!(
+            scoped_models_dir(root, "tessari.ai").join("m1"),
+            PathBuf::from("/custom/weights/tessari.ai/m1")
+        );
     }
 }
