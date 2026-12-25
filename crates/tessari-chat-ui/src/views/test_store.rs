@@ -34,46 +34,10 @@ pub(crate) struct FakeStore {
     pub(crate) mcp_tool_disabled_map:
         Mutex<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>>,
     pub(crate) app_settings: Mutex<AppSettings>,
+    pub(crate) cloud: super::fake_cloud_store::FakeCloudStore,
 }
 
-impl FakeStore {
-    pub(crate) fn with_chat_and_skills(chat: Chat, skills: Vec<SkillItem>) -> Self {
-        Self {
-            chats: vec![chat],
-            skills,
-            compact_calls: Arc::new(Mutex::new(Vec::new())),
-            injected_skills: Arc::new(Mutex::new(Vec::new())),
-            resolved_questions: Arc::new(Mutex::new(Vec::new())),
-            mcp_rows: Mutex::new(Vec::new()),
-            mcp_deleted_ids: Mutex::new(Vec::new()),
-            mcp_test_calls: Mutex::new(Vec::new()),
-            append_user_calls: Arc::new(Mutex::new(Vec::new())),
-            stream_reply_count: Arc::new(Mutex::new(0)),
-            mcp_saved_forms: Mutex::new(Vec::new()),
-            mcp_cached_tool_map: Mutex::new(std::collections::BTreeMap::new()),
-            mcp_tool_disabled_map: Mutex::new(std::collections::BTreeMap::new()),
-            app_settings: Mutex::new(AppSettings::default()),
-        }
-    }
-}
-
-fn skill(name: &str, description: &str) -> SkillItem {
-    SkillItem {
-        id: format!("system:{name}"),
-        name: name.to_string(),
-        description: description.to_string(),
-        source: "system".to_string(),
-        path: format!("/tmp/fake-skills/{name}"),
-    }
-}
-
-pub(crate) fn sample_skills() -> Vec<SkillItem> {
-    vec![
-        skill("rust-dev", "Rust development skill"),
-        skill("review", "Review code changes carefully"),
-        skill("deploy", "Deploy release artifacts"),
-    ]
-}
+pub(crate) use super::fake_store_fixtures::sample_skills;
 
 pub(crate) fn sample_chat(message_count: usize) -> Chat {
     let chat_id = ChatId::new();
@@ -495,5 +459,35 @@ impl ChatStore for FakeStore {
             .first()
             .cloned()
             .unwrap_or_else(|| Chat::new(chat_id, SystemTime::now())))
+    }
+    async fn cloud_list(&self) -> Result<Vec<crate::cloud_state::CloudProviderRowData>, String> {
+        self.cloud.list().await
+    }
+    async fn cloud_save(
+        &self,
+        f: crate::cloud_state::CloudProviderFormDraft,
+    ) -> Result<Vec<crate::cloud_state::CloudProviderRowData>, String> {
+        self.cloud.save(f).await
+    }
+    async fn cloud_delete(
+        &self,
+        id: String,
+    ) -> Result<Vec<crate::cloud_state::CloudProviderRowData>, String> {
+        self.cloud.delete(id).await
+    }
+    async fn cloud_test_connection(
+        &self,
+        f: crate::cloud_state::CloudProviderFormDraft,
+    ) -> Result<crate::cloud_state::CloudTestResultData, String> {
+        self.cloud.test_connection(f).await
+    }
+    async fn cloud_fetch_models(
+        &self,
+        id: String,
+    ) -> Result<crate::cloud_state::CloudFetchResultData, String> {
+        self.cloud.fetch_models(id).await
+    }
+    async fn cloud_connect(&self, id: String, m: String) -> Result<String, String> {
+        self.cloud.connect(id, m).await
     }
 }

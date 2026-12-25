@@ -69,7 +69,10 @@ impl CloudOpenAiEngine {
         if model_id.trim().is_empty() {
             return Err(CoreError::Validation("cloud model id must be non-empty"));
         }
-        let clean_base = validate_http_base_url(&base_url).map_err(|e| {
+        let clean_base = validate_http_base_url(
+            &tessari_chat_types::normalize_kimi_coding_base_url(&base_url),
+        )
+        .map_err(|e| {
             CoreError::Engine(redacted_excerpt(
                 &format!("validation: {e}"),
                 &api_key,

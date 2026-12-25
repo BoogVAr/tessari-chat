@@ -1,10 +1,25 @@
 //! Window views: sidebar rail, conversation surface, models, composer-first empty state.
 
 mod chat_tree;
+mod cloud_actions;
+#[cfg(test)]
+mod cloud_manage_security_window_tests;
+#[cfg(test)]
+mod cloud_manage_window_tests;
+mod cloud_provider_form;
+mod cloud_providers_inputs;
+mod cloud_providers_view;
 mod command_palette_view;
 mod engines;
 #[cfg(test)]
 mod ext_tools_window_tests;
+#[cfg(test)]
+mod fake_cloud_store;
+#[cfg(test)]
+mod fake_store_fixtures;
+mod launch_cloud_tab;
+#[cfg(test)]
+mod launch_cloud_window_tests;
 mod mcp_actions;
 #[cfg(test)]
 mod mcp_tabs_consistency_window_tests;

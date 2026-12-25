@@ -73,7 +73,7 @@ pub static CLOUD_FEATURED_PRESETS: &[CloudPreset] = &[
         alt_base_urls: &["https://api.kimi.com/coding/v1"],
         region_hint: KIMI_SUB_HINT,
         protocol_family: ProtocolFamily::OpenaiChatCompletions,
-        supports_model_listing: false,
+        supports_model_listing: true,
         key_check: None,
         curated_models: KIMI_SUB_CURATED,
     },

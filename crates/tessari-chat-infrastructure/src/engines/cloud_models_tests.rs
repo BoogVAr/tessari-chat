@@ -75,12 +75,15 @@ fn openrouter_preset_exact_base_models_and_key_check_urls_and_bearer_headers() {
 }
 
 #[test]
-fn kimi_subscription_preset_exact_overseas_and_china_base_urls_family_listing_false_and_headers() {
+fn kimi_subscription_preset_exact_overseas_and_china_base_urls_family_listing_and_headers() {
     let p = cloud_preset("kimi-subscription").unwrap_or_else(|| panic!("kimi preset"));
     assert_eq!(p.default_base_url, "https://api.kimi.ai/coding/v1");
     assert_eq!(p.alt_base_urls, &["https://api.kimi.com/coding/v1"]);
     assert_eq!(p.protocol_family, ProtocolFamily::OpenaiChatCompletions);
-    assert!(!p.supports_model_listing);
+    assert!(
+        p.supports_model_listing,
+        "user directive 2026-12-26: pull models via /models"
+    );
     assert!(p.key_check.is_none());
     assert!(!p.curated_models.is_empty());
     let u = ok_or_panic(models_urls(p.default_base_url));

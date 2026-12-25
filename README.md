@@ -21,7 +21,7 @@ Version `0.0.1` · Apache-2.0 · active development on branch `dev` · [Руко
 - Offers four composer modes: `Chat only` (no tools), `Read only` (24 read-only tools), `Ask first` (per-call approval cards with `Allow` / `Always in chat` / `Deny`) and `Auto` (tools run without per-call prompts, with a focused subset of up to 6 tool schemas per turn and Stop always honored).
 - Loads skills by name with `skill` and `read_skill_ref`, provides `/compact` and `/{skill}` slash commands in a `/` palette with keyboard navigation, and renders tool activity as collapsible cards with diffs, bounded previews, error excerpts and inline `draw_table` tables.
 - Exposes a local model server from `More` -> `Server` with OpenAI-compatible (`/v1/chat/completions`, `/v1/models`, Responses API) and Anthropic (`/v1/messages`) endpoints plus health checks, API-key and `Host` guards, rate limits and per-app connection helpers, and includes an MCP client (stdio, Streamable HTTP, OAuth 2.1 PKCE, `Settings` -> `MCP`, `/mcp`).
-- Stores cloud provider profiles locally with masked `****` keys, runs connection tests and model-list fetches, and activates a cloud `Engine` (`cloud_connect`) into the shared `active` slot for OpenAI-compatible and Anthropic Messages providers (token, reasoning, tool-call and usage streaming with redacted errors and no followed redirects — verified at store bridge level on loopback servers). **In progress on `dev`:** cloud provider UI buttons, the Launch `Local model` / `Cloud provider` tabs and providers page (`W-CP-U`); live paid API calls have not been run (`not_verified`, see [Roadmap](#roadmap)).
+- Cloud providers work end-to-end from Launch (`Active model`): segmented `Local model` (default, local controls unchanged) and `Cloud provider` tabs, and a `Cloud providers` management page inside Launch (`Manage providers` / `Back to launch`) with compact monochrome outline SVG logo chips (`currentColor` tinted by theme, 14px). Add/edit/delete profiles with a password-masked `API Key` input and `Saved key: ****` (blank or `****` on edit keeps the stored key; literal `****` is never stored), `Base URL` with a non-blocking cleartext HTTP warning on non-loopback `http://`, 3-state non-color `Test connection` (`Key verified` / `Key invalid` / `Not verified: ...`), `Fetch models` and automatic model pull after `Save` (failed or empty fetches keep cached models), model filter and picker plus manual `Model ID`, and `Connect cloud model` which installs the cloud `Engine` into the shared `active` slot and updates the status label. Presets include OpenRouter (`https://openrouter.ai/api/v1`, `/key` check) and both Kimi modes: Kimi Subscription (`https://api.kimi.ai/coding/v1` OpenAI default with selectable Anthropic family, `https://api.kimi.ai/coding/` roots normalized to `/coding/v1`, live `/models` pull, default `k3.2-flash`, China `kimi.com` alternatives) and Kimi Platform (`api.moonshot.ai` vs `moonshot.cn` keys not interchangeable), plus OpenAI, Anthropic, Gemini, DeepSeek, Groq, xAI, Mistral, Qwen and MiniMax. A persistent data-egress notice is shown on the Cloud tab and Manage page. Verified on loopback HTTP/SSE mocks and headless GPUI `RootView` window tests; live checks with your own API key can be run when you supply the key, and live calls without a user key remain `not_verified`.
 
 ## Prerequisites
 
@@ -54,6 +54,7 @@ After pulling new commits, quit and reopen the app (or run `cargo run -p tessari
 3. Open a chat and check its working folder in the composer bar: file writes and shell commands run inside that folder.
 4. Choose a composer mode (`Chat only`, `Read only`, `Ask first` or `Auto`) and type a message. In `Ask first`, approve or deny tool calls in the approval card; press **Stop** at any time to cancel the turn.
 5. Type `/` at the start of the composer for commands and skills (`Tab` inserts, `Enter` runs, `Esc` closes), or open **More** -> `Server` to serve the loaded model over HTTP.
+6. For a cloud model, open the `Cloud provider` tab in **Active model**, click **Manage providers**, choose a logo preset (for Kimi Code subscription paste your key for `Kimi (Subscription)` and keep `Model ID` `k3.2-flash`), enter the key and **Save** (saves masked and pulls models), then **Back to launch**, pick or type a model and press **Connect cloud model**.
 
 Tool behavior and limits per mode are documented in [Chat, tools and skills](docs/chat-tools-and-skills.md).
 
@@ -75,7 +76,7 @@ See the [data locations table](docs/development.md#data-locations) and [local se
 | [Chat and engines guide (Russian)](docs/chat-and-engines-guide.md) | Full Russian user guide, including MCP setup |
 | [Engines and models](docs/engines-and-models.md) | Local engines, TurboQuant KV cache, Strata options, model search and download folder |
 | [Chat, tools and skills](docs/chat-tools-and-skills.md) | Tool contracts, modes, terminals, subagents, workflows, skills and tool cards |
-| [Cloud providers and local server](docs/cloud-and-local-server.md) | Cloud provider presets, storage/Test/Fetch, cloud chat Engine bridge status and local HTTP server reference |
+| [Cloud providers and local server](docs/cloud-and-local-server.md) | Launch Local/Cloud tabs, Cloud providers page, presets and Kimi modes, storage/Test/Fetch, cloud chat bridge and local HTTP server |
 | [Architecture](docs/architecture.md) | Crate layout and module responsibilities |
 | [Development and data locations](docs/development.md) | Build commands, quality gates and on-disk data layout |
 | [Roadmap](docs/roadmap.md) | Forward-looking planning notes snapshot |
@@ -101,7 +102,7 @@ All four commands must exit `0`. See [Development and data locations](docs/devel
 
 Planned work, tracked in the goal queue and not yet shipped on `dev`:
 
-- Finish cloud provider UI and proofs: providers management UI, Launch `Local model` / `Cloud provider` tabs, OpenRouter and both Kimi mode UI proofs (subscription and pay-per-token), and goal closeout (`GOAL-006` `W-CP-U` / `W-CP-Z`).
+- Close out the cloud providers goal (`GOAL-006` `W-CP-Z` final verification and `C6` criterion; `C1`–`C5` and `C7` are implemented, and live Kimi/OpenRouter runs with a user-supplied API key can be run on request).
 - Sidebar chat row polish: non-overlapping hover actions, horizontal title scroll on hover and a single-line title popover beside the row (`GOAL-009`).
 - Skill enable/disable switch persisted per skill (`GOAL-008`), followed by a collapsible per-chat message send queue with four queue actions (`GOAL-010`).
 - Compact bottom sidebar and `More` menu spacing (`GOAL-011`), then a per-chat `Local` vs `Worktree` execution strategy selector (`GOAL-012`).

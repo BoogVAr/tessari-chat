@@ -20,3 +20,6 @@ pub use tessari_chat_types::{CloudModelOption, CloudProviderDraft};
 pub(crate) fn keyspace_options() -> ::tessarikv::KeyspaceOptions {
     ::tessarikv::KeyspaceOptions::point_lookup()
 }
+
+#[cfg(test)]
+mod kimi_tests;

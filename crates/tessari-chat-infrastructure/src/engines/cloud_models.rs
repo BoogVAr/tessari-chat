@@ -125,7 +125,9 @@ fn classify_status(status: u16, body: &str, api_key: &str) -> CloudFetchError {
 }
 
 fn validate_fetch_inputs(input: &CloudFetchInput) -> Result<String, CloudFetchError> {
-    let base = validate_http_base_url(&input.base_url)?;
+    let base = validate_http_base_url(&tessari_chat_types::normalize_kimi_coding_base_url(
+        &input.base_url,
+    ))?;
     ensure_not_own_server(&base, &input.own_server_ports)?;
     let key_required = !(input.preset_id == CUSTOM_PRESET_ID && is_loopback_base_url(&base));
     if key_required && input.api_key.trim().is_empty() {

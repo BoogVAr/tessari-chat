@@ -549,6 +549,8 @@ pub struct RootView {
     pub(crate) mcp_market_inputs: super::settings_mcp_market_inputs::McpMarketInputs,
     pub(crate) mcp_kv_rows: super::settings_mcp_kv::KvRowsState,
     pub(crate) mcp_tool_panel: crate::mcp_tools_panel::McpToolPanelState,
+    pub(crate) cloud_ui: crate::launch_cloud_state::LaunchCloudState,
+    pub(crate) cloud_inputs: super::cloud_providers_inputs::CloudInputs,
     pub(crate) models_dir_input: gpui::Entity<gpui_component::input::InputState>,
     pub(crate) models_dir_pending_input: Option<String>,
     pub(crate) models_dir_error: Option<String>,
@@ -775,6 +777,8 @@ impl RootView {
             mcp_market_inputs: super::settings_mcp_market_inputs::McpMarketInputs::new(window, cx),
             mcp_kv_rows: super::settings_mcp_kv::KvRowsState::new(),
             mcp_tool_panel: crate::mcp_tools_panel::McpToolPanelState::default(),
+            cloud_ui: crate::launch_cloud_state::LaunchCloudState::default(),
+            cloud_inputs: super::cloud_providers_inputs::CloudInputs::new(window, cx),
             models_dir_input: cx.new(|cx| {
                 gpui_component::input::InputState::new(window, cx)
                     .placeholder("Default models folder")
@@ -3359,6 +3363,7 @@ impl Render for RootView {
         }
         super::settings_mcp_form::sync_mcp_inputs(self, window, cx);
         super::settings_mcp_market_inputs::sync_market_inputs(self, window, cx);
+        super::cloud_providers_inputs::sync_cloud_inputs(self, window, cx);
         self.render_root(window, cx)
     }
 }

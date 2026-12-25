@@ -404,7 +404,7 @@ pub(super) fn active_model_panel(
     this: &RootView,
     theme: &crate::theme::Theme,
     cx: &mut Context<RootView>,
-) -> impl IntoElement {
+) -> gpui::AnyElement {
     let t = theme.colors;
     let loading = this.state.loading_model.clone();
     let loaded = this.state.engine_label.is_some();
@@ -415,13 +415,6 @@ pub(super) fn active_model_panel(
     } else {
         "No model loaded"
     };
-    let custom_valid = this
-        .context_custom
-        .read(cx)
-        .value()
-        .trim()
-        .parse::<u32>()
-        .is_ok();
     // Publisher of the loaded model, from the GGUF header via discovery.
     let loaded_publisher = this
         .state
@@ -502,33 +495,69 @@ pub(super) fn active_model_panel(
         );
     }
 
+    if this.cloud_ui.mode == crate::launch_cloud_state::LaunchPageMode::CloudProvidersManage {
+        return super::cloud_providers_view::cloud_manage_panel(this, theme, cx);
+    }
+    let panel = panel.child(super::launch_cloud_tab::launch_tab_strip(this, theme, cx));
+    match this.cloud_ui.tab {
+        crate::launch_cloud_state::LaunchTab::LocalModel => {
+            local_controls_body(panel, this, theme, cx)
+        }
+        crate::launch_cloud_state::LaunchTab::CloudProvider => panel
+            .child(super::launch_cloud_tab::launch_cloud_body(this, theme, cx))
+            .into_any_element(),
+    }
+}
+
+fn local_controls_body(
+    mut panel: gpui::Stateful<gpui::Div>,
+    this: &RootView,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> gpui::AnyElement {
+    let t = theme.colors;
+    let custom_valid = this
+        .context_custom
+        .read(cx)
+        .value()
+        .trim()
+        .parse::<u32>()
+        .is_ok();
     // The select row is a positioning context: its menu drops upward as an
     // overlay above the rows that follow.
-    let mut model_row = div().id("model-select-wrap").relative().child(
-        h_flex()
-            .gap(px(theme.space_2))
-            .items_center()
-            .child(caption(
-                "Model",
-                "Which model file to load. Picking a model restores its saved launch settings.",
-                theme,
-            ))
-            .child(model_select_button(this, theme, cx)),
-    );
+    let mut model_row = div()
+        .id("model-select-wrap")
+        .debug_selector(|| "model-select-wrap".to_string())
+        .relative()
+        .child(
+            h_flex()
+                .gap(px(theme.space_2))
+                .items_center()
+                .child(caption(
+                    "Model",
+                    "Which model file to load. Picking a model restores its saved launch settings.",
+                    theme,
+                ))
+                .child(model_select_button(this, theme, cx)),
+        );
     if this.state.model_menu_open {
         model_row = model_row.child(model_menu(this, theme, cx));
     }
-    let mut context_row = div().id("context-select-wrap").relative().child(
-        h_flex()
-            .gap(px(theme.space_2))
-            .items_center()
-            .child(caption(
-                "Context",
-                "How many tokens the model remembers at once — its working memory.",
-                theme,
-            ))
-            .child(context_select_button(this, theme, cx)),
-    );
+    let mut context_row = div()
+        .id("context-select-wrap")
+        .debug_selector(|| "context-select-wrap".to_string())
+        .relative()
+        .child(
+            h_flex()
+                .gap(px(theme.space_2))
+                .items_center()
+                .child(caption(
+                    "Context",
+                    "How many tokens the model remembers at once -- its working memory.",
+                    theme,
+                ))
+                .child(context_select_button(this, theme, cx)),
+        );
     if this.state.context_menu_open {
         context_row = context_row.child(context_menu(this, theme, cx));
     }
@@ -877,6 +906,7 @@ pub(super) fn active_model_panel(
         h_flex().justify_start().py(px(theme.space_1)).child(
             div()
                 .id("load-selected")
+                .debug_selector(|| "load-selected".to_string())
                 .role(gpui::Role::Button)
                 .cursor_pointer()
                 .flex()
@@ -901,7 +931,7 @@ pub(super) fn active_model_panel(
                 })),
         ),
     );
-    panel
+    panel.into_any_element()
 }
 
 /// The model select: a chip showing the chosen model (or a placeholder);

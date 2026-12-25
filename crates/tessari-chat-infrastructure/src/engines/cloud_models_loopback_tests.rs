@@ -150,26 +150,23 @@ async fn loopback_key_check_openrouter_calls_key_endpoint_and_2xx_json_is_verifi
         ok_or_panic(test_connection(&input_for(&key401.url("/api/v1"), "openrouter")).await);
     assert_eq!(k401_out.status, CloudTestCategory::InvalidKey);
 
-    // Non-listing Kimi subscription probe: 2xx Verified, 404 Unverified (never InvalidKey).
+    // Non-listing probe branch (supports_model_listing=false override, used by custom endpoints):
+    // 2xx Verified, 404 Unverified (never InvalidKey).
     let probe_ok = LoopbackServer::start(|req| {
         assert_eq!(req.target, "/coding/v1/models");
         TestReply::json(200, r#"{"ok":true}"#)
     });
-    let po = ok_or_panic(
-        test_connection(&input_for(&probe_ok.url("/coding/v1"), "kimi-subscription")).await,
-    );
+    let mut probe_in = input_for(&probe_ok.url("/coding/v1"), "kimi-subscription");
+    probe_in.supports_model_listing = false;
+    let po = ok_or_panic(test_connection(&probe_in).await);
     assert_eq!(po.status, CloudTestCategory::Verified);
     assert_eq!(probe_ok.count(), 1);
 
     let probe_404 =
         LoopbackServer::start(|_| TestReply::json(404, r#"{"error":{"message":"no list"}}"#));
-    let p404 = ok_or_panic(
-        test_connection(&input_for(
-            &probe_404.url("/coding/v1"),
-            "kimi-subscription",
-        ))
-        .await,
-    );
+    let mut probe_404_in = input_for(&probe_404.url("/coding/v1"), "kimi-subscription");
+    probe_404_in.supports_model_listing = false;
+    let p404 = ok_or_panic(test_connection(&probe_404_in).await);
     assert_eq!(p404.status, CloudTestCategory::Unverified);
     assert_eq!(
         p404.status_text,

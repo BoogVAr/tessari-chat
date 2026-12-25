@@ -83,13 +83,14 @@ pub(crate) fn form_to_draft(
     }
 
     let settings_extra = parse_kv_lines(&form.settings_extra_text)?;
-    let base_url = if form.base_url.trim().is_empty() {
+    let raw_base = if form.base_url.trim().is_empty() {
         cloud_preset(&form.preset_id)
             .map(|p| p.default_base_url.to_string())
             .unwrap_or_default()
     } else {
         form.base_url.trim().to_string()
     };
+    let base_url = tessari_chat_types::normalize_kimi_coding_base_url(&raw_base);
     let display_name = if form.display_name.trim().is_empty() {
         cloud_preset(&form.preset_id)
             .map(|p| p.display_name.to_string())
@@ -177,9 +178,13 @@ pub(crate) fn fetch_input_from_form(
     own_ports: Vec<u16>,
 ) -> std::result::Result<CloudFetchInput, String> {
     let draft = form_to_draft(form, existing)?;
-    let protocol_family = cloud_preset(&draft.preset_id)
-        .map(|p| p.protocol_family)
-        .unwrap_or(draft.protocol_family);
+    let protocol_family = if draft.preset_id == "kimi-subscription" {
+        draft.protocol_family
+    } else {
+        cloud_preset(&draft.preset_id)
+            .map(|p| p.protocol_family)
+            .unwrap_or(draft.protocol_family)
+    };
     Ok(CloudFetchInput {
         base_url: draft.base_url,
         api_key: draft.api_key,
@@ -197,9 +202,13 @@ pub(crate) fn fetch_input_from_record(
     record: &CloudProviderRecord,
     own_ports: Vec<u16>,
 ) -> CloudFetchInput {
-    let protocol_family = cloud_preset(&record.preset_id)
-        .map(|p| p.protocol_family)
-        .unwrap_or(record.protocol_family);
+    let protocol_family = if record.preset_id == "kimi-subscription" {
+        record.protocol_family
+    } else {
+        cloud_preset(&record.preset_id)
+            .map(|p| p.protocol_family)
+            .unwrap_or(record.protocol_family)
+    };
     CloudFetchInput {
         base_url: record.base_url.clone(),
         api_key: record.api_key.clone(),

@@ -261,7 +261,10 @@ async fn cloud_providers_curated_seeds_for_kimi_subscription_have_context_only_w
     d.api_key = "kimi-sub-test-key".to_string();
     let v = unwrap_ok(svc.create(d).await);
     assert!(v.has_api_key);
-    assert!(!v.supports_model_listing);
+    assert!(
+        v.supports_model_listing,
+        "models fetched live; curated seeds are initial defaults"
+    );
     assert!(
         v.models_fetched_at_ms.is_none(),
         "curated seed is not a live fetch"

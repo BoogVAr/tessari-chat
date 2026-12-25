@@ -8,6 +8,11 @@ mod app;
 pub mod app_settings;
 pub mod cloud_state;
 pub mod commands;
+pub(crate) mod launch_cloud_form_rules;
+pub(crate) mod launch_cloud_reducer;
+pub mod launch_cloud_state;
+#[cfg(test)]
+mod launch_cloud_state_tests;
 pub mod mcp_kv;
 #[cfg(test)]
 mod mcp_kv_tests;
@@ -21,6 +26,7 @@ pub mod mcp_tools_panel;
 #[cfg(test)]
 mod mcp_tools_panel_tests;
 pub mod model_tabs;
+pub mod provider_icons;
 pub mod server_integrations_state;
 #[cfg(test)]
 mod server_integrations_tests;
@@ -40,6 +46,9 @@ pub use app::{
 };
 pub use app_settings::{AppSettings, ComposerDefaults, ContextFillAction, ContextSettings};
 pub use error::{Error, Result};
+pub use launch_cloud_state::{
+    card_padding_px, cloud_tab_transition_ms, DESIGN_VARIANCE, MOTION_INTENSITY, VISUAL_DENSITY,
+};
 pub use mcp_state::{
     McpFormDraft, McpFormField, McpPageMsg, McpPageState, McpServerRowData, McpTestReport,
     McpTestTarget,

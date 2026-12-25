@@ -223,3 +223,29 @@ pub fn is_loopback_base_url(base_url: &str) -> bool {
         Err(_) => false,
     }
 }
+
+/// Default model id for Kimi Code subscription when user has not picked another.
+pub const DEFAULT_KIMI_MODEL_ID: &str = "k3.2-flash";
+
+/// Normalizes Kimi Code base URL (`/coding` or `/coding/`) to the `/coding/v1` wire base.
+pub fn normalize_kimi_coding_base_url(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    for origin in ["https://api.kimi.ai", "https://api.kimi.com"] {
+        if let Some(rest) = trimmed.strip_prefix(origin) {
+            if rest == "/coding" {
+                return format!("{origin}/coding/v1");
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+/// Default model id pre-selected for a preset on the Cloud launch tab.
+pub fn default_cloud_model_id(preset_id: &str) -> Option<String> {
+    if preset_id == "kimi-subscription" {
+        return Some(DEFAULT_KIMI_MODEL_ID.to_string());
+    }
+    crate::cloud_preset(preset_id)
+        .and_then(|p| p.curated_models.first())
+        .map(|m| m.id.to_string())
+}

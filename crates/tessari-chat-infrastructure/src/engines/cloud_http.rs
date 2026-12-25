@@ -301,7 +301,9 @@ pub fn key_check_url(base_url: &str, check: &KeyCheck) -> Result<String, CloudFe
 
 /// Primary `{base}/models` URL plus `{base}/v1/models` fallback without `v1` segment.
 pub fn models_urls(base_url: &str) -> Result<Vec<String>, CloudFetchError> {
-    let base = validate_http_base_url(base_url)?;
+    let base = validate_http_base_url(&tessari_chat_types::normalize_kimi_coding_base_url(
+        base_url,
+    ))?;
     let mut urls = vec![format!("{base}/models")];
     if !base.split('/').any(|seg| seg == "v1") {
         urls.push(format!("{base}/v1/models"));
