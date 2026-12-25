@@ -55,6 +55,20 @@ pub fn parse_skill_md(text: &str) -> SkillMeta {
     SkillMeta { name, description }
 }
 
+/// Load/validation error for a skill card (`None` when valid).
+pub fn skill_load_error(name: &str, skill_md_readable: bool) -> Option<String> {
+    if !skill_md_readable {
+        return Some("SKILL.md is missing or unreadable in the skill folder".to_string());
+    }
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed == "unnamed skill" {
+        return Some(
+            "SKILL.md has no valid skill name (frontmatter name or heading required)".to_string(),
+        );
+    }
+    None
+}
+
 /// One skill found inside a scanned directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoundSkill {
@@ -225,5 +239,26 @@ mod tests {
         let target = import_skill_file(&file, &root).unwrap();
         assert!(target.join("SKILL.md").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn skill_load_error_flags_unreadable_md_and_unnamed_fallback() {
+        assert!(
+            skill_load_error("good", false).is_some(),
+            "missing/unreadable SKILL.md -> load error"
+        );
+        assert!(
+            skill_load_error("unnamed skill", true).is_some(),
+            "fallback unnamed skill -> validation error"
+        );
+        assert!(
+            skill_load_error("   ", true).is_some(),
+            "blank name -> validation error"
+        );
+        assert_eq!(
+            skill_load_error("good-name", true),
+            None,
+            "valid named readable skill has no error"
+        );
     }
 }

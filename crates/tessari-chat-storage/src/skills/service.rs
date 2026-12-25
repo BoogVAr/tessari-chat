@@ -50,6 +50,8 @@ pub struct SkillRecord {
     pub description: String,
     /// Which group owns the entry.
     pub source: SkillSource,
+    /// Whether skill is enabled.
+    pub enabled: bool,
     /// Directory holding the skill's SKILL.md.
     pub path: String,
 }
@@ -97,18 +99,19 @@ impl SkillsService {
         for skill in &seen {
             let id = format!("{}:{}", source.as_str(), skill.path);
             kept.insert(id.clone());
-            let added = self
-                .repository
-                .get(&id)
-                .await?
-                .map(|existing| existing.added_at_millis)
+            let existing = self.repository.get(&id).await?;
+            let added = existing
+                .as_ref()
+                .map(|row| row.added_at_millis)
                 .unwrap_or_else(now_millis);
+            let enabled = existing.as_ref().map(|row| row.enabled).unwrap_or(true);
             self.repository
                 .save(&SkillEntity {
                     id,
                     name: skill.name.clone(),
                     description: skill.description.clone(),
                     source: source.as_str().to_string(),
+                    enabled,
                     path: skill.path.clone(),
                     added_at_millis: added,
                     updated_at_millis: now_millis(),
@@ -131,17 +134,18 @@ impl SkillsService {
         path: String,
     ) -> Result<SkillRecord> {
         let id = format!("{}:{path}", SkillSource::Custom.as_str());
-        let added = self
-            .repository
-            .get(&id)
-            .await?
-            .map(|existing| existing.added_at_millis)
+        let existing = self.repository.get(&id).await?;
+        let added = existing
+            .as_ref()
+            .map(|row| row.added_at_millis)
             .unwrap_or_else(now_millis);
+        let enabled = existing.as_ref().map(|row| row.enabled).unwrap_or(true);
         let entity = SkillEntity {
             id: id.clone(),
             name,
             description,
             source: SkillSource::Custom.as_str().to_string(),
+            enabled,
             path: path.clone(),
             added_at_millis: added,
             updated_at_millis: now_millis(),
@@ -152,8 +156,28 @@ impl SkillsService {
             name: entity.name,
             description: entity.description,
             source: SkillSource::Custom,
+            enabled: entity.enabled,
             path,
         })
+    }
+
+    /// Lists only enabled skills in the same stable order as `list`.
+    pub async fn list_enabled(&self) -> Result<Vec<SkillRecord>> {
+        let rows = self.list().await?;
+        Ok(rows.into_iter().filter(|row| row.enabled).collect())
+    }
+
+    /// Sets `enabled` for one skill registry id (`source:path`); refuses unknown ids.
+    pub async fn set_enabled(&self, id: &str, enabled: bool) -> Result<SkillRecord> {
+        let mut entity = self
+            .repository
+            .get(id)
+            .await?
+            .ok_or_else(|| crate::Error::NotFound(format!("skill {id}")))?;
+        entity.enabled = enabled;
+        entity.updated_at_millis = now_millis();
+        self.repository.save(&entity).await?;
+        Self::entity_to_record(&entity)
     }
 
     /// Drops custom registrations whose SKILL.md folder disappeared.
@@ -177,6 +201,7 @@ impl SkillsService {
             name: entity.name.clone(),
             description: entity.description.clone(),
             source,
+            enabled: entity.enabled,
             path: entity.path.clone(),
         })
     }

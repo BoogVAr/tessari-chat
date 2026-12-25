@@ -6,6 +6,8 @@ mod memory;
 mod repository;
 mod service;
 mod tessarikv;
+#[cfg(test)]
+mod toggle_tests;
 
 pub(crate) use entity::SkillEntity;
 #[cfg(test)]

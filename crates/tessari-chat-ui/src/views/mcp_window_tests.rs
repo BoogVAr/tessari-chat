@@ -46,6 +46,8 @@ fn mount_mcp(
                 description: "Skill also named mcp".to_string(),
                 source: "system".to_string(),
                 path: "/tmp/fake-mcp-skill".to_string(),
+                enabled: true,
+                load_error: None,
             }],
         ));
         if let Ok(mut m) = s2.mcp_rows.lock() {

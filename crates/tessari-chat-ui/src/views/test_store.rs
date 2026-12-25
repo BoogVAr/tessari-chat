@@ -23,6 +23,8 @@ pub(crate) struct FakeStore {
     pub(crate) skills: Vec<SkillItem>,
     pub(crate) compact_calls: Arc<Mutex<Vec<ChatId>>>,
     pub(crate) injected_skills: Arc<Mutex<Vec<String>>>,
+    pub(crate) skill_md_calls: Arc<Mutex<Vec<String>>>,
+    pub(crate) skill_toggles: Arc<Mutex<Vec<(String, bool)>>>,
     pub(crate) resolved_questions: Arc<Mutex<Vec<Vec<crate::UserQuestionAnswer>>>>,
     pub(crate) mcp_rows: Mutex<Vec<crate::mcp_state::McpServerRowData>>,
     pub(crate) mcp_deleted_ids: Mutex<Vec<String>>,
@@ -149,6 +151,9 @@ impl ChatStore for FakeStore {
     async fn register_custom_skill(&self, folder: String) -> Result<Vec<SkillItem>, String> {
         let _ = folder;
         Ok(self.skills.clone())
+    }
+    async fn set_skill_enabled(&self, id: String, enabled: bool) -> Result<Vec<SkillItem>, String> {
+        self.toggle_skill_for_test(&id, enabled)
     }
     async fn load_engines(&self) -> Result<Vec<EngineItem>, String> {
         Ok(Vec::new())
@@ -305,6 +310,7 @@ impl ChatStore for FakeStore {
         futures::stream::empty().boxed()
     }
     async fn skill_markdown(&self, name: String) -> Result<(String, String), String> {
+        let _ = self.skill_md_calls.lock().map(|mut l| l.push(name.clone()));
         Ok((name, "# Skill instructions\n".to_string()))
     }
     async fn mcp_list(&self) -> Result<Vec<crate::mcp_state::McpServerRowData>, String> {

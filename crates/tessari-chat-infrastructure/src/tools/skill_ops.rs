@@ -238,9 +238,18 @@ pub fn execute_skill_tool_searching(
     skills: &[SkillEntry],
     search_dirs: &[std::path::PathBuf],
     custom_folders: &[std::path::PathBuf],
+    excluded_folders: &[std::path::PathBuf],
+    excluded_names: &[String],
 ) -> Result<String, String> {
     let mut merged = skills.to_vec();
     for found in discover_skill_entries(search_dirs, custom_folders) {
+        if excluded_folders.iter().any(|d| d == &found.folder)
+            || excluded_names
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(&found.name))
+        {
+            continue;
+        }
         if !merged.iter().any(|s| s.name == found.name) {
             merged.push(found);
         }

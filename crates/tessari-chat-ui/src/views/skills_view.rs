@@ -99,7 +99,18 @@ pub(super) fn skills_panel(
                 .overflow_y_scroll()
                 .children(rows.iter().map(|skill| {
                     let path = skill.path.clone();
+                    let sid = crate::skill_toggle::skill_selector_id(&skill.id);
+                    let card_sel = format!("skill-card-{sid}");
+                    let toggle_sel = format!("skill-toggle-{sid}");
+                    let toggle_aria =
+                        crate::skill_toggle::skill_toggle_aria_label(skill.enabled, &skill.name);
+                    let toggle_label = crate::skill_toggle::skill_toggle_status_label(skill.enabled);
+                    let toggle_id = skill.id.clone();
+                    let current_enabled = skill.enabled;
+                    let err_sel = format!("skill-error-{sid}");
                     h_flex()
+                        .id(format!("skill-card-{}", skill.id))
+                        .debug_selector(move || card_sel.clone())
                         .w_full()
                         .items_center()
                         .gap(px(theme.space_3))
@@ -112,6 +123,7 @@ pub(super) fn skills_panel(
                         .child(
                             v_flex()
                                 .flex_1()
+                                .min_w(px(0.0))
                                 .gap(px(2.0))
                                 .child(
                                     h_flex()
@@ -137,7 +149,34 @@ pub(super) fn skills_panel(
                                         .text_xs()
                                         .text_color(t.text_secondary)
                                         .child(path),
-                                ),
+                                )
+                                .children(skill.load_error.as_ref().map(|err| {
+                                    div()
+                                        .debug_selector(move || err_sel.clone())
+                                        .text_xs()
+                                        .text_color(t.text_primary)
+                                        .child(format!("! Load/validation error: {err}"))
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id(format!("skill-toggle-{}", skill.id))
+                                .debug_selector(move || toggle_sel.clone())
+                                .role(Role::Button)
+                                .aria_label(toggle_aria)
+                                .cursor_pointer()
+                                .rounded(px(theme.radius_interactive))
+                                .px_2()
+                                .py_1()
+                                .border_1()
+                                .border_color(t.border)
+                                .bg(t.surface_hover)
+                                .text_xs()
+                                .text_color(t.text_primary)
+                                .child(toggle_label)
+                                .on_click(cx.listener(move |this, _event, _window, cx| {
+                                    this.toggle_skill(toggle_id.clone(), !current_enabled, cx);
+                                })),
                         )
                 })),
         )
@@ -191,4 +230,70 @@ fn source_badge(source: &str, theme: &crate::theme::Theme) -> impl IntoElement {
         .bg(t.surface_hover)
         .text_color(t.text_secondary)
         .child(source.to_string())
+}
+
+/// Local non-color status bar for disabled skill slash notices.
+pub(super) fn skill_status_notice_bar(
+    this: &RootView,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> gpui::AnyElement {
+    let Some(text) = this.state.skill_status_notice.clone() else {
+        return div().into_any_element();
+    };
+    let t = theme.colors;
+    h_flex()
+        .id("skill-status-notice")
+        .debug_selector(|| "skill-status-notice".to_string())
+        .role(Role::Group)
+        .w_full()
+        .items_center()
+        .gap(px(theme.space_3))
+        .px_3()
+        .py_2()
+        .border_b_1()
+        .border_color(t.border)
+        .bg(t.surface_raised)
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .text_xs()
+                .text_color(t.text_primary)
+                .child(text),
+        )
+        .child(
+            div()
+                .id("skill-status-dismiss")
+                .role(Role::Button)
+                .aria_label("Dismiss skill notice")
+                .cursor_pointer()
+                .rounded(px(theme.radius_interactive))
+                .px_2()
+                .py_1()
+                .text_xs()
+                .text_color(t.text_primary)
+                .child("Dismiss")
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.dispatch(Message::SkillStatusNotice(None), cx);
+                })),
+        )
+        .into_any_element()
+}
+
+impl RootView {
+    /// Bridges skill toggle to `ChatStore::set_skill_enabled` off the UI thread and updates cards on reply.
+    pub(crate) fn toggle_skill(&mut self, id: String, enabled: bool, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.set_skill_enabled(id, enabled).await {
+                Ok(skills) => Message::SkillsLoaded(skills),
+                Err(error) => {
+                    Message::SkillStatusNotice(Some(format!("Skill toggle failed: {error}")))
+                }
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
 }

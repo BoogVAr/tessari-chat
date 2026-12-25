@@ -47,6 +47,8 @@ pub mod mcp_tools;
 mod mcp_tools_tests;
 pub mod runtime;
 mod server_bridge;
+#[cfg(test)]
+mod skill_gate_tests;
 pub mod store;
 #[cfg(test)]
 mod store_mcp_market_tests;

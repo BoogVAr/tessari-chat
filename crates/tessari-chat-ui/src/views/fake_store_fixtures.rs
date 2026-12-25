@@ -14,6 +14,8 @@ impl FakeStore {
             skills,
             compact_calls: Arc::new(Mutex::new(Vec::new())),
             injected_skills: Arc::new(Mutex::new(Vec::new())),
+            skill_md_calls: Arc::new(Mutex::new(Vec::new())),
+            skill_toggles: Arc::new(Mutex::new(Vec::new())),
             resolved_questions: Arc::new(Mutex::new(Vec::new())),
             mcp_rows: Mutex::new(Vec::new()),
             mcp_deleted_ids: Mutex::new(Vec::new()),
@@ -36,6 +38,8 @@ fn skill(name: &str, description: &str) -> SkillItem {
         description: description.to_string(),
         source: "system".to_string(),
         path: format!("/tmp/fake-skills/{name}"),
+        enabled: true,
+        load_error: None,
     }
 }
 
@@ -45,4 +49,28 @@ pub(crate) fn sample_skills() -> Vec<SkillItem> {
         skill("review", "Review code changes carefully"),
         skill("deploy", "Deploy release artifacts"),
     ]
+}
+
+impl FakeStore {
+    pub(crate) fn toggle_skill_for_test(
+        &self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<Vec<SkillItem>, String> {
+        if let Ok(mut log) = self.skill_toggles.lock() {
+            log.push((id.to_string(), enabled));
+        }
+        let mut next = self.skills.clone();
+        let mut found = false;
+        for s in next.iter_mut() {
+            if s.id == id {
+                s.enabled = enabled;
+                found = true;
+            }
+        }
+        if !found {
+            return Err(format!("unknown skill id {id}"));
+        }
+        Ok(next)
+    }
 }

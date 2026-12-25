@@ -316,6 +316,14 @@ pub trait ChatStore: Send + Sync {
     /// Reads a registered skill's SKILL.md by name: (canonical name, text).
     /// Powers the `/{skill}` composer command.
     async fn skill_markdown(&self, name: String) -> std::result::Result<(String, String), String>;
+    /// Enables or disables a skill by registry id (`source:path`) and returns the refreshed list.
+    async fn set_skill_enabled(
+        &self,
+        _id: String,
+        _enabled: bool,
+    ) -> std::result::Result<Vec<crate::app::SkillItem>, String> {
+        Err("skill toggle is unavailable".to_string())
+    }
     /// Lists masked MCP server configs and current health text.
     async fn mcp_list(
         &self,
@@ -2110,6 +2118,21 @@ impl RootView {
                 return;
             }
             Ok(Some(crate::commands::ComposerCommand::Skill { name, args })) => {
+                if let Some(canon) =
+                    crate::skill_toggle::disabled_skill_match(&self.state.skills, &name)
+                {
+                    self.composer
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    self.dispatch(Message::DraftChanged(String::new()), cx);
+                    self.close_palette_popup();
+                    self.dispatch(
+                        Message::SkillStatusNotice(Some(
+                            crate::skill_toggle::disabled_skill_notice(&canon),
+                        )),
+                        cx,
+                    );
+                    return;
+                }
                 self.composer
                     .update(cx, |input, cx| input.set_value("", window, cx));
                 self.dispatch(Message::DraftChanged(String::new()), cx);
@@ -2759,13 +2782,17 @@ impl RootView {
                 )
             })
             .collect();
-        candidates.extend(self.state.skills.iter().map(|skill| {
-            (
-                format!("/{}", skill.name),
-                skill.description.clone(),
-                "\u{2b21}",
-            )
-        }));
+        candidates.extend(
+            crate::skill_toggle::enabled_only(&self.state.skills)
+                .into_iter()
+                .map(|skill| {
+                    (
+                        format!("/{}", skill.name),
+                        skill.description.clone(),
+                        "\u{2b21}",
+                    )
+                }),
+        );
         let pairs: Vec<(String, String)> = candidates
             .iter()
             .map(|(command, description, _)| (command.clone(), description.clone()))
@@ -3326,6 +3353,14 @@ mod root_chatfix_tests;
 #[cfg(test)]
 #[path = "mcp_window_tests.rs"]
 mod mcp_window_tests;
+
+#[cfg(test)]
+#[path = "skill_toggle_window_tests.rs"]
+mod skill_toggle_window_tests;
+
+#[cfg(test)]
+#[path = "skill_card_window_tests.rs"]
+mod skill_card_window_tests;
 
 #[cfg(test)]
 #[path = "mcp_market_window_tests.rs"]
@@ -4186,6 +4221,9 @@ impl RootView {
                             )
                             .children(error_banner)
                             .child(self.mcp_status_notice_bar(&theme, cx))
+                            .child(super::skills_view::skill_status_notice_bar(
+                                self, &theme, cx,
+                            ))
                             .child(conversation),
                     )
                     .children(confirm_dialog)

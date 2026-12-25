@@ -1016,13 +1016,43 @@ async fn refresh_skills_inner(
         .map_err(|error| error.to_string())
 }
 
-fn to_skill_item(row: tessari_chat_storage::skills::SkillRecord) -> tessari_chat_ui::SkillItem {
+pub(crate) fn skill_markdown_gate(name: &str, enabled: bool) -> std::result::Result<(), String> {
+    if enabled {
+        Ok(())
+    } else {
+        Err(tessari_chat_ui::skill_toggle::disabled_skill_notice(name))
+    }
+}
+
+pub(crate) fn enabled_skill_entries_only(
+    records: &[tessari_chat_storage::skills::SkillRecord],
+    entries: Vec<tessari_chat_infrastructure::tools::SkillEntry>,
+) -> Vec<tessari_chat_infrastructure::tools::SkillEntry> {
+    let disabled_paths: std::collections::BTreeSet<&str> = records
+        .iter()
+        .filter(|r| !r.enabled)
+        .map(|r| r.path.as_str())
+        .collect();
+    entries
+        .into_iter()
+        .filter(|e| !disabled_paths.contains(e.folder.to_string_lossy().as_ref()))
+        .collect()
+}
+
+pub(crate) fn to_skill_item(
+    row: tessari_chat_storage::skills::SkillRecord,
+) -> tessari_chat_ui::SkillItem {
+    let md_file = std::path::Path::new(&row.path).join("SKILL.md");
+    let readable = std::fs::File::open(&md_file).is_ok();
+    let load_error = tessari_chat_infrastructure::skills::skill_load_error(&row.name, readable);
     tessari_chat_ui::SkillItem {
         id: row.id,
         name: row.name,
         description: row.description,
         source: row.source.as_str().to_string(),
         path: row.path,
+        enabled: row.enabled,
+        load_error,
     }
 }
 
@@ -1680,13 +1710,29 @@ impl ChatStore for StorageStore {
     }
 
     async fn load_skills(&self) -> std::result::Result<Vec<tessari_chat_ui::SkillItem>, String> {
-        let rows = self
-            .services
-            .skills
-            .list()
-            .await
-            .map_err(|error| error.to_string())?;
-        Ok(rows.into_iter().map(to_skill_item).collect())
+        let skills = self.services.skills.clone();
+        bridge(async move {
+            let rows = skills.list().await.map_err(|error| error.to_string())?;
+            Ok(rows.into_iter().map(to_skill_item).collect())
+        })
+        .await
+    }
+
+    async fn set_skill_enabled(
+        &self,
+        id: String,
+        enabled: bool,
+    ) -> std::result::Result<Vec<tessari_chat_ui::SkillItem>, String> {
+        let skills = self.services.skills.clone();
+        bridge(async move {
+            skills
+                .set_enabled(&id, enabled)
+                .await
+                .map_err(|error| error.to_string())?;
+            let rows = skills.list().await.map_err(|error| error.to_string())?;
+            Ok(rows.into_iter().map(to_skill_item).collect())
+        })
+        .await
     }
 
     async fn refresh_skills(&self) -> std::result::Result<Vec<tessari_chat_ui::SkillItem>, String> {
@@ -1705,6 +1751,7 @@ impl ChatStore for StorageStore {
                 .into_iter()
                 .find(|row| row.name.eq_ignore_ascii_case(name.trim()))
                 .ok_or_else(|| format!("unknown skill: {name}"))?;
+            skill_markdown_gate(&row.name, row.enabled)?;
             let file = std::path::Path::new(&row.path).join("SKILL.md");
             let text = std::fs::read_to_string(&file)
                 .map_err(|error| format!("{}: {error}", file.display()))?;
@@ -2982,6 +3029,7 @@ impl ChatStore for StorageStore {
             let records = skills_service.list().await.unwrap_or_default();
             let custom_skill_folders: Vec<std::path::PathBuf> = records
                 .iter()
+                .filter(|record| record.enabled)
                 .map(|record| std::path::PathBuf::from(&record.path))
                 .collect();
             let mut entries = tessari_chat_infrastructure::tools::discover_skill_entries(
@@ -3003,7 +3051,17 @@ impl ChatStore for StorageStore {
                     skill_roots.push(entry.folder.clone());
                 }
             }
-            let skill_entries = entries;
+            let skill_entries = enabled_skill_entries_only(&records, entries);
+            let disabled_skill_folders: Vec<std::path::PathBuf> = records
+                .iter()
+                .filter(|r| !r.enabled)
+                .map(|r| std::path::PathBuf::from(&r.path))
+                .collect();
+            let disabled_skill_names: Vec<String> = records
+                .iter()
+                .filter(|r| !r.enabled)
+                .map(|r| r.name.clone())
+                .collect();
             let skills_note = if skill_entries.is_empty() {
                 None
             } else {
@@ -3563,6 +3621,8 @@ impl ChatStore for StorageStore {
                         let skill_entries = skill_entries.clone();
                         let search_dirs_for_skill = search_dirs.clone();
                         let custom_folders_for_skill = custom_skill_folders.clone();
+                        let disabled_folders_for_tool = disabled_skill_folders.clone();
+                        let disabled_names_for_tool = disabled_skill_names.clone();
                         let owner_for_call = chat_id.to_string();
                         let image_route_for_call = Some(
                             tessari_chat_infrastructure::tools::ImageRouteInfo {
@@ -3584,6 +3644,8 @@ impl ChatStore for StorageStore {
                                         &skill_entries,
                                         &search_dirs_for_skill,
                                         &custom_folders_for_skill,
+                                        &disabled_folders_for_tool,
+                                        &disabled_names_for_tool,
                                     ),
                                     new_working_dir: None,
                                     deferred_notice: None,

@@ -239,6 +239,8 @@ pub struct AppState {
     pub mcp: crate::mcp_state::McpPageState,
     /// Ephemeral local notice for `/mcp status` and `/mcp test` (never persisted to chat).
     pub mcp_status_notice: Option<String>,
+    /// Ephemeral local notice for disabled skill slash invocations (never persisted).
+    pub skill_status_notice: Option<String>,
     pub copy_toast_visible: bool,
     pub copy_toast_seq: u64,
 }
@@ -348,6 +350,10 @@ pub struct SkillItem {
     pub source: String,
     /// Directory holding the skill's SKILL.md.
     pub path: String,
+    /// Whether skill is enabled for chat offers and loads.
+    pub enabled: bool,
+    /// Optional load or metadata validation error shown on the card.
+    pub load_error: Option<String>,
 }
 
 /// Per-model load settings: restored when the model is picked again,
@@ -587,6 +593,8 @@ pub enum Message {
     McpPage(crate::mcp_state::McpPageMsg),
     /// Sets or clears the local MCP status notice bar text.
     McpStatusNotice(Option<String>),
+    /// Sets or clears the local disabled-skill notice bar text.
+    SkillStatusNotice(Option<String>),
     /// The app settings row arrived from storage.
     AppSettingsLoaded(crate::app_settings::AppSettings),
     /// The app settings row changed (already persisted by the view).
@@ -917,6 +925,7 @@ impl AppState {
             Message::SetSettingsScreen(screen) => self.settings_screen = screen,
             Message::McpPage(msg) => self.mcp.update(msg),
             Message::McpStatusNotice(notice) => self.mcp_status_notice = notice,
+            Message::SkillStatusNotice(notice) => self.skill_status_notice = notice,
             Message::AppSettingsLoaded(settings) => {
                 self.app_settings = settings;
             }
