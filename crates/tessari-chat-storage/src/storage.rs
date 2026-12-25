@@ -6,7 +6,7 @@ use std::sync::Arc;
 use tessari_chat_constants::{
     CHATS_KEYSPACE, CLOUD_PROVIDERS_KEYSPACE, ENGINES_KEYSPACE, MCP_SERVERS_KEYSPACE,
     MESSAGES_KEYSPACE, MODEL_SETTINGS_KEYSPACE, PROJECTS_KEYSPACE, SETTINGS_KEYSPACE,
-    SKILLS_KEYSPACE,
+    SKILLS_KEYSPACE, SSH_HOSTS_KEYSPACE,
 };
 use tessarikv::{Db, DbOptions};
 
@@ -32,6 +32,10 @@ use crate::skills::{
     keyspace_options as skills_keyspace_options, SkillRepository, SkillsService,
     TessariKvSkillRepository,
 };
+use crate::ssh_hosts::{
+    keyspace_options as ssh_hosts_keyspace_options, SshHostService, SshHostsRepository,
+    TessariKvSshHostsRepository,
+};
 use crate::Result;
 
 /// Aggregate exposing only domain services.
@@ -44,6 +48,7 @@ pub struct Storage {
     model_settings: ModelSettingsService,
     mcp_servers: McpServersService,
     cloud_providers: CloudProvidersService,
+    ssh_hosts: SshHostService,
 }
 
 impl Storage {
@@ -79,6 +84,7 @@ impl Storage {
             .keyspace(MODEL_SETTINGS_KEYSPACE, model_settings_keyspace_options())
             .keyspace(MCP_SERVERS_KEYSPACE, mcp_servers_keyspace_options())
             .keyspace(CLOUD_PROVIDERS_KEYSPACE, cloud_providers_keyspace_options())
+            .keyspace(SSH_HOSTS_KEYSPACE, ssh_hosts_keyspace_options())
             .build()
             .map_err(|error| crate::Error::Engine(error.to_string()))
     }
@@ -98,28 +104,10 @@ impl Storage {
         let cloud_providers: Arc<dyn CloudProvidersRepository> =
             Arc::new(TessariKvCloudProvidersRepository::new(db.clone()).await?);
         let mcp_servers: Arc<dyn McpServersRepository> =
-            Arc::new(TessariKvMcpServersRepository::new(db).await?);
-        Ok(Self::new(
-            chats,
-            settings,
-            skills,
-            engines,
-            model_settings,
-            mcp_servers,
-            cloud_providers,
-        ))
-    }
-
-    fn new(
-        chats: Arc<dyn ChatRepository>,
-        settings: Arc<dyn SettingsRepository>,
-        skills: Arc<dyn SkillRepository>,
-        engines: Arc<dyn EngineRepository>,
-        model_settings: Arc<dyn ModelSettingsRepository>,
-        mcp_servers: Arc<dyn McpServersRepository>,
-        cloud_providers: Arc<dyn CloudProvidersRepository>,
-    ) -> Self {
-        Self {
+            Arc::new(TessariKvMcpServersRepository::new(db.clone()).await?);
+        let ssh_hosts: Arc<dyn SshHostsRepository> =
+            Arc::new(TessariKvSshHostsRepository::new(db).await?);
+        Ok(Self {
             chats: ChatService::new(chats),
             settings: SettingsService::new(settings),
             skills: SkillsService::new(skills),
@@ -127,7 +115,8 @@ impl Storage {
             model_settings: ModelSettingsService::new(model_settings),
             mcp_servers: McpServersService::new(mcp_servers),
             cloud_providers: CloudProvidersService::new(cloud_providers),
-        }
+            ssh_hosts: SshHostService::new(ssh_hosts),
+        })
     }
 
     /// Chat domain service.
@@ -163,6 +152,11 @@ impl Storage {
     /// Cloud providers domain service (CRUD and masked views over TessariKV).
     pub fn cloud_providers(&self) -> CloudProvidersService {
         self.cloud_providers.clone()
+    }
+
+    /// SSH hosts registry domain service.
+    pub fn ssh_hosts(&self) -> SshHostService {
+        self.ssh_hosts.clone()
     }
 }
 

@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use tessari_chat_core::chats::ExecutionStrategy;
+use tessari_chat_types::RemoteTarget;
 
 fn default_execution_strategy_str() -> String {
     ExecutionStrategy::Local.as_str().to_string()
@@ -37,6 +38,9 @@ pub(crate) struct ChatEntity {
     /// Persisted git worktree directory for `Worktree` strategy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_dir: Option<String>,
+    /// Persisted remote SSH working location (`None` = local machine).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_target: Option<RemoteTarget>,
 }
 
 /// Stored project row (a named group of chats).

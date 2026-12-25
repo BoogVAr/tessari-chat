@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use tessari_chat_types::{ChatId, ProjectId};
+use tessari_chat_types::{ChatId, ProjectId, RemoteTarget};
 
 use super::{ChatMessage, ExecutionStrategy};
 
@@ -21,6 +21,7 @@ pub struct Chat {
     working_dir: Option<String>,
     execution_strategy: ExecutionStrategy,
     worktree_dir: Option<String>,
+    remote_target: Option<RemoteTarget>,
 }
 
 impl Chat {
@@ -36,6 +37,7 @@ impl Chat {
             working_dir: None,
             execution_strategy: ExecutionStrategy::default(),
             worktree_dir: None,
+            remote_target: None,
         }
     }
 
@@ -59,6 +61,7 @@ impl Chat {
             working_dir,
             execution_strategy: ExecutionStrategy::default(),
             worktree_dir: None,
+            remote_target: None,
         }
     }
 
@@ -165,6 +168,16 @@ impl Chat {
     ) {
         self.execution_strategy = strategy;
         self.worktree_dir = worktree_dir;
+    }
+
+    /// Remote SSH working location (`None` means local machine execution).
+    pub fn remote_target(&self) -> Option<&RemoteTarget> {
+        self.remote_target.as_ref()
+    }
+
+    /// Sets or clears the remote SSH working location on the aggregate.
+    pub fn set_remote_target(&mut self, target: Option<RemoteTarget>) {
+        self.remote_target = target;
     }
 }
 

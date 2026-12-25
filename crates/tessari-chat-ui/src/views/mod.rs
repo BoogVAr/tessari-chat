@@ -51,6 +51,9 @@ mod settings_mcp_market;
 mod settings_mcp_market_inputs;
 mod settings_mcp_tools_panel;
 mod settings_models_dir;
+mod settings_ssh;
+mod settings_ssh_add;
+mod settings_ssh_bridge;
 mod sidebar;
 pub(crate) mod sidebar_marquee;
 #[cfg(test)]
@@ -59,6 +62,7 @@ pub(crate) mod sidebar_popover;
 #[cfg(test)]
 mod sidebar_popover_window_tests;
 mod skills_view;
+mod ssh_location_view;
 mod stats;
 mod strata_family_view;
 #[cfg(test)]
@@ -78,6 +82,8 @@ pub use widgets::{icon_lead, icon_trail};
 
 #[cfg(test)]
 pub(crate) mod queue_window_store;
+#[cfg(test)]
+pub(crate) mod ssh_window_store;
 #[cfg(test)]
 pub(crate) mod strategy_window_store;
 pub(crate) mod worktree_strategy_view;

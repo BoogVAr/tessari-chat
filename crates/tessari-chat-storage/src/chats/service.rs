@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tessari_chat_core::chats::{Chat, ChatMessage, ChatProject, ExecutionStrategy, Role};
-use tessari_chat_types::{ChatId, MessageId, ProjectId};
+use tessari_chat_types::{ChatId, MessageId, ProjectId, RemoteTarget};
 
 use super::{ChatEntity, ChatRepository, MessageEntity, ProjectEntity};
 use crate::Result;
@@ -45,6 +45,7 @@ impl ChatService {
             working_dir: None,
             execution_strategy: ExecutionStrategy::default().as_str().to_string(),
             worktree_dir: None,
+            remote_target: None,
         };
         self.repository.save_chat(&entity).await?;
         Self::entity_to_chat(entity, Vec::new())
@@ -112,6 +113,7 @@ impl ChatService {
             working_dir: chat.working_dir().map(str::to_string),
             execution_strategy: chat.execution_strategy().as_str().to_string(),
             worktree_dir: chat.worktree_dir().map(str::to_string),
+            remote_target: chat.remote_target().cloned(),
         };
         self.repository.save_chat(&updated).await?;
         Ok(message)
@@ -159,6 +161,7 @@ impl ChatService {
             working_dir: chat.working_dir().map(str::to_string),
             execution_strategy: chat.execution_strategy().as_str().to_string(),
             worktree_dir: chat.worktree_dir().map(str::to_string),
+            remote_target: chat.remote_target().cloned(),
         };
         self.repository.save_chat(&updated).await?;
         Self::entity_to_chat(updated, chat.messages().to_vec())
@@ -204,6 +207,7 @@ impl ChatService {
             working_dir: chat.working_dir().map(str::to_string),
             execution_strategy: chat.execution_strategy().as_str().to_string(),
             worktree_dir: chat.worktree_dir().map(str::to_string),
+            remote_target: chat.remote_target().cloned(),
         };
         self.repository.save_chat(&updated).await?;
         Self::entity_to_chat(updated, chat.messages().to_vec())
@@ -227,6 +231,37 @@ impl ChatService {
             working_dir: chat.working_dir().map(str::to_string),
             execution_strategy: chat.execution_strategy().as_str().to_string(),
             worktree_dir: chat.worktree_dir().map(str::to_string),
+            remote_target: chat.remote_target().cloned(),
+        };
+        self.repository.save_chat(&updated).await?;
+        Self::entity_to_chat(updated, chat.messages().to_vec())
+    }
+
+    /// Persists (or clears with `None`) the chat's remote SSH working location.
+    pub async fn set_chat_remote_target(
+        &self,
+        chat_id: ChatId,
+        target: Option<RemoteTarget>,
+    ) -> Result<Chat> {
+        let validated = match target {
+            Some(t) => Some(
+                RemoteTarget::new(t.host_id, t.remote_dir)
+                    .map_err(|e| crate::Error::Validation(e.to_string()))?,
+            ),
+            None => None,
+        };
+        let mut chat = self.load_chat(chat_id).await?;
+        chat.set_remote_target(validated);
+        let updated = ChatEntity {
+            id: chat.id().to_string(),
+            title: chat.title().to_string(),
+            created_at_millis: system_to_millis(chat.created_at())?,
+            updated_at_millis: now_millis()?,
+            project_id: chat.project_id().map(|id| id.to_string()),
+            working_dir: chat.working_dir().map(str::to_string),
+            execution_strategy: chat.execution_strategy().as_str().to_string(),
+            worktree_dir: chat.worktree_dir().map(str::to_string),
+            remote_target: chat.remote_target().cloned(),
         };
         self.repository.save_chat(&updated).await?;
         Self::entity_to_chat(updated, chat.messages().to_vec())
@@ -323,6 +358,11 @@ impl ChatService {
             ExecutionStrategy::from_token(&entity.execution_strategy),
             entity.worktree_dir,
         );
+        if let Some(rt) = entity.remote_target {
+            let rt = RemoteTarget::new(rt.host_id, rt.remote_dir)
+                .map_err(|e| crate::Error::Decode(e.to_string()))?;
+            chat.set_remote_target(Some(rt));
+        }
         Ok(chat)
     }
 

@@ -467,6 +467,8 @@ pub enum SettingsScreen {
     Mcp,
     /// Models download folder and library target (never moves DB or skills).
     Models,
+    /// SSH host registry and remote host settings.
+    Ssh,
 }
 
 /// A write-tool call waiting for the user's decision (approvals dock).

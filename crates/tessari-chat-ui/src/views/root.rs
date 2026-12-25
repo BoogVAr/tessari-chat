@@ -293,6 +293,62 @@ pub trait ChatStore: Send + Sync {
         let _ = chat_id;
         Err("chat worktree creation is unavailable in this store".to_string())
     }
+    /// Sets or clears (`None` = Local) the chat's remote SSH working location (default: unavailable).
+    async fn set_chat_remote_target(
+        &self,
+        chat_id: ChatId,
+        target: Option<tessari_chat_types::RemoteTarget>,
+    ) -> std::result::Result<Chat, String> {
+        let _ = (chat_id, target);
+        Err("remote SSH working location is unavailable in this store".to_string())
+    }
+    /// Lists SSH hosts in the local registry (default: unavailable).
+    async fn list_ssh_hosts(
+        &self,
+    ) -> std::result::Result<Vec<tessari_chat_types::SshHost>, String> {
+        Err("SSH host registry is unavailable in this store".to_string())
+    }
+    /// Reads `~/.ssh/config` read-only into concrete candidates (default: empty).
+    async fn preview_ssh_config_hosts(
+        &self,
+    ) -> std::result::Result<Vec<tessari_chat_types::SshConfigCandidate>, String> {
+        Ok(Vec::new())
+    }
+    /// Adds a manually entered host draft (default: unavailable).
+    async fn add_ssh_host_manual(
+        &self,
+        draft: tessari_chat_types::SshHostDraft,
+    ) -> std::result::Result<tessari_chat_types::SshHost, String> {
+        let _ = draft;
+        Err("SSH host registry is unavailable in this store".to_string())
+    }
+    /// Imports one config candidate into the registry (default: unavailable).
+    async fn import_ssh_config_candidate(
+        &self,
+        candidate: tessari_chat_types::SshConfigCandidate,
+    ) -> std::result::Result<tessari_chat_types::SshHost, String> {
+        let _ = candidate;
+        Err("SSH host registry is unavailable in this store".to_string())
+    }
+    /// Deletes one SSH host registry row (default: unavailable).
+    async fn delete_ssh_host(&self, id: String) -> std::result::Result<(), String> {
+        let _ = id;
+        Err("SSH host registry is unavailable in this store".to_string())
+    }
+    /// Runs non-interactive connection probe (default: unavailable).
+    async fn test_ssh_host_connection(&self, id: String) -> std::result::Result<(), String> {
+        let _ = id;
+        Err("SSH transport is unavailable in this store".to_string())
+    }
+    /// Lists remote directory entries via SSH transport (default: unavailable).
+    async fn list_remote_folder_entries(
+        &self,
+        host_id: String,
+        remote_dir: String,
+    ) -> std::result::Result<Vec<String>, String> {
+        let _ = (host_id, remote_dir);
+        Err("SSH transport is unavailable in this store".to_string())
+    }
     /// Display label of the active engine's model.
     async fn engine_label(&self) -> String;
 
@@ -681,6 +737,8 @@ pub struct RootView {
     pub(crate) send_queue: SendQueue,
     pub(crate) worktree_strategy: crate::worktree_strategy::StrategyUiState,
     pub(crate) worktree_git: std::collections::HashMap<ChatId, bool>,
+    pub(crate) ssh_ui: crate::ssh_state::SshUiState,
+    pub(crate) ssh_inputs: super::settings_ssh::SshInputs,
     /// Chat of the currently streaming turn when known (`None` while idle).
     pub(crate) active_turn_chat: Option<ChatId>,
     /// Why the active turn is being cancelled (explicit Stop vs `Send now`).
@@ -894,6 +952,8 @@ impl RootView {
             send_queue: SendQueue::new(),
             worktree_strategy: crate::worktree_strategy::StrategyUiState::default(),
             worktree_git: std::collections::HashMap::new(),
+            ssh_ui: crate::ssh_state::SshUiState::default(),
+            ssh_inputs: super::settings_ssh::SshInputs::new(window, cx),
             active_turn_chat: None,
             turn_cancel_kind: TurnCancelKind::Normal,
             reply_gen: 0,
@@ -2846,7 +2906,7 @@ fn folder_bar(
         }
         None => ("Select a folder".to_string(), None),
     };
-    h_flex()
+    let row = h_flex()
         .w_full()
         .items_center()
         .gap(px(theme.space_2))
@@ -2890,6 +2950,9 @@ fn folder_bar(
         .child(super::worktree_strategy_view::render_strategy_chip(
             this, theme, cx,
         ))
+        .child(super::ssh_location_view::render_location_chip(
+            this, theme, cx,
+        ))
         .children(dir.map(|dir| {
             div()
                 .id("working-folder-open")
@@ -2903,7 +2966,12 @@ fn folder_bar(
                 .on_click(cx.listener(move |this, _event, _window, cx| {
                     this.open_working_folder(dir.clone(), cx);
                 }))
-        }))
+        }));
+    v_flex().w_full().child(row).children(
+        this.ssh_ui
+            .picker_open
+            .then(|| super::ssh_location_view::render_location_panel(this, theme, cx)),
+    )
 }
 
 impl RootView {
@@ -3613,6 +3681,14 @@ mod mcp_market_window_tests;
 #[cfg(test)]
 #[path = "mcp_kv_window_tests.rs"]
 mod mcp_kv_window_tests;
+
+#[cfg(test)]
+#[path = "ssh_settings_window_tests.rs"]
+mod ssh_settings_window_tests;
+
+#[cfg(test)]
+#[path = "ssh_location_window_tests.rs"]
+mod ssh_location_window_tests;
 
 #[cfg(test)]
 #[path = "mcp_tool_panel_window_tests.rs"]

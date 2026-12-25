@@ -61,6 +61,15 @@ mod store_mcp_tool_prefs_tests;
 #[cfg(test)]
 mod data_layout_tests;
 #[cfg(test)]
+mod remote_ssh_stream_tests;
+#[cfg(test)]
+mod remote_ssh_turn_tests;
+#[cfg(test)]
+mod remote_test_support;
+mod remote_turn;
+#[cfg(test)]
+mod ssh_bridge_tests;
+#[cfg(test)]
 mod store_models_dir_tests;
 mod subagents;
 pub(crate) mod tool_gate;

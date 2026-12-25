@@ -40,6 +40,7 @@ pub const ENGINES_KEYSPACE: &str = "engines";
 pub const MODEL_SETTINGS_KEYSPACE: &str = "model_settings";
 pub const MCP_SERVERS_KEYSPACE: &str = "mcp_servers";
 pub const CLOUD_PROVIDERS_KEYSPACE: &str = "cloud_providers";
+pub const SSH_HOSTS_KEYSPACE: &str = "ssh_hosts";
 
 /// Page size for storage scans (entries per scan call).
 pub const SCAN_PAGE_LIMIT: usize = 256;

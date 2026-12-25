@@ -228,24 +228,27 @@ fn main() -> Result<()> {
         let _ = std::fs::create_dir_all(&installed);
         vec![("system", system), ("installed", installed)]
     };
-    let store = Arc::new(StorageStore::new(
-        tessari_chat_app::StorageServices {
-            chats: storage.chats(),
-            skills: storage.skills(),
-            engines: storage.engines(),
-            model_settings: storage.model_settings(),
-            settings: storage.settings(),
-            mcp_servers: storage.mcp_servers(),
-            cloud_providers: storage.cloud_providers(),
-        },
-        layout.engines_dir.clone(),
-        skill_dirs,
-        engine.clone(),
-        engine_id.clone(),
-        engine_label,
-        tessari_chat_infrastructure::models_discovery::ModelDiscovery::default()
-            .with_folder("/opt/work/llms/strata/models"),
-    ));
+    let store = Arc::new(
+        StorageStore::new(
+            tessari_chat_app::StorageServices {
+                chats: storage.chats(),
+                skills: storage.skills(),
+                engines: storage.engines(),
+                model_settings: storage.model_settings(),
+                settings: storage.settings(),
+                mcp_servers: storage.mcp_servers(),
+                cloud_providers: storage.cloud_providers(),
+            },
+            layout.engines_dir.clone(),
+            skill_dirs,
+            engine.clone(),
+            engine_id.clone(),
+            engine_label,
+            tessari_chat_infrastructure::models_discovery::ModelDiscovery::default()
+                .with_folder("/opt/work/llms/strata/models"),
+        )
+        .with_ssh_hosts(storage.ssh_hosts()),
+    );
 
     {
         let auto_store = store.clone();

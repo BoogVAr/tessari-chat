@@ -4,6 +4,7 @@ mod cloud;
 mod cloud_presets;
 mod ids;
 mod mcp;
+mod ssh;
 
 pub use cloud::{
     default_cloud_model_id, is_loopback_base_url, normalize_kimi_coding_base_url, CloudModelOption,
@@ -17,4 +18,9 @@ pub use cloud_presets::{
 pub use ids::{ChatId, EngineId, MessageId, ProjectId};
 pub use mcp::{
     McpAuthMode, McpOAuthTokens, McpServerDraft, McpTransport, OAuthClientConfig, MCP_SECRET_MASK,
+};
+pub use ssh::{
+    validate_host_id, validate_port_u32, validate_remote_target_dir, validate_ssh_host_draft,
+    RemoteTarget, SshConfigCandidate, SshHost, SshHostDraft, SshValidationError,
+    DEFAULT_SSH_CONNECT_TIMEOUT_SECS, DEFAULT_SSH_PORT, MAX_SSH_LABEL_LEN,
 };

@@ -64,6 +64,7 @@ fn wt1_local_entity_json_omits_strategy_key_on_disk() {
         working_dir: Some("/repo".to_string()),
         execution_strategy: ExecutionStrategy::Local.as_str().to_string(),
         worktree_dir: None,
+        remote_target: None,
     };
     let json = serde_json::to_string(&entity)
         .unwrap_or_else(|e| panic!("serialize ChatEntity failed: {e}"));

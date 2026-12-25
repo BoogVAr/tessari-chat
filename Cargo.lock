@@ -6575,6 +6575,7 @@ dependencies = [
 name = "tessari-chat-infrastructure"
 version = "0.0.1"
 dependencies = [
+ "async-trait",
  "bytes",
  "flate2",
  "futures",

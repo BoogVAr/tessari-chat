@@ -3,6 +3,8 @@
 mod entity;
 #[cfg(test)]
 mod memory;
+#[cfg(test)]
+mod remote_target_tests;
 mod repository;
 mod service;
 mod tessarikv;

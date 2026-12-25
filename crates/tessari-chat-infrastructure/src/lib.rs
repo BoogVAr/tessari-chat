@@ -10,6 +10,8 @@ pub mod mcp;
 pub mod models_discovery;
 pub mod server;
 pub mod skills;
+pub mod ssh_config;
+pub mod ssh_transport;
 pub mod tools;
 
 pub use error::{Error, Result};

@@ -34,6 +34,7 @@ pub(super) fn settings_panel(
             super::settings_models_dir::models_dir_screen(this, window, theme, cx)
                 .into_any_element()
         }
+        SettingsScreen::Ssh => super::settings_ssh::ssh_screen(this, window, theme, cx),
     };
     h_flex()
         .id("settings-panel")
@@ -82,6 +83,7 @@ pub(super) fn settings_panel(
                             "MCP",
                             "Servers, Market and JSON import",
                         ),
+                        (SettingsScreen::Ssh, "SSH", "Remote SSH hosts"),
                     ]
                     .into_iter()
                     .map(|(target, label, sub)| {

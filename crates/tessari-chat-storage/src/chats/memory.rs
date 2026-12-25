@@ -140,6 +140,7 @@ mod tests {
             working_dir: None,
             execution_strategy: ExecutionStrategy::default().as_str().to_string(),
             worktree_dir: None,
+            remote_target: None,
         }
     }
 
