@@ -54,8 +54,8 @@ fn mcp_tools_namespace_128_cap_and_builtin_non_collision() {
     let specs = tessari_chat_infrastructure::tools::tool_specs();
     assert_eq!(
         specs.len(),
-        37,
-        "built-in catalog tool_specs() must stay 37"
+        39,
+        "built-in catalog tool_specs() must stay 39"
     );
     let builtin: HashSet<String> = specs.iter().map(|s| s.name.clone()).collect();
     for srv in ["bash", "read", "mcp", "a.b"] {
@@ -159,8 +159,8 @@ fn mcp_tools_wire_offer_budget_by_mode_and_prompt_focus_control_arm() {
         .map(|s| s.name.clone())
         .collect();
     assert_eq!(offered_tools_for_mode(ComposerMode::ChatOnly).len(), 0);
-    assert_eq!(offered_tools_for_mode(ComposerMode::ReadOnly).len(), 23);
-    assert_eq!(offered_tools_for_mode(ComposerMode::AskFirst).len(), 37);
+    assert_eq!(offered_tools_for_mode(ComposerMode::ReadOnly).len(), 24);
+    assert_eq!(offered_tools_for_mode(ComposerMode::AskFirst).len(), 39);
 
     let sources = vec![crate::mcp_tools::McpToolSource {
         server_id: "s".to_string(),
@@ -241,7 +241,7 @@ fn mcp_tools_wire_offer_budget_by_mode_and_prompt_focus_control_arm() {
         ComposerMode::Auto,
     ] {
         let built = focus_tools_for_turn(mode, "test");
-        assert!(built.len() <= if mode == ComposerMode::Auto { 6 } else { 37 });
+        assert!(built.len() <= if mode == ComposerMode::Auto { 6 } else { 39 });
     }
 
     // inputSchema pass-through as valid JSON object preserving values.

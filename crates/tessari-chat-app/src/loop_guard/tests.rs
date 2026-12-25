@@ -179,16 +179,20 @@ fn test_offered_tools_match_composer_mode() {
         || t.name == "job_kill"));
     assert!(read_only.iter().any(|t| t.name == "job_output"));
     assert!(read_only.iter().any(|t| t.name == "job_list"));
-    // User directive 2026-12-25 added draw_table as read-only 37th schema (R-005 amendment).
-    assert_eq!(read_only.len(), 23, "22 Strata read-only + draw_table = 23");
+    // draw_table and ReportFindings are read-only offered schemas on top of 22 Strata read-only dsh.
+    assert_eq!(
+        read_only.len(),
+        24,
+        "22 Strata read-only + draw_table + ReportFindings = 24"
+    );
     assert!(read_only.iter().any(|t| t.name == "draw_table"));
 
     for mode in [ComposerMode::Auto, ComposerMode::AskFirst] {
         let tools = offered_tools_for_mode(mode);
         assert_eq!(
             tools.len(),
-            37,
-            "offered tools = 35 dsh + read_skill_ref + draw_table (user directive 2026-12-25)"
+            39,
+            "offered tools = 35 dsh + read_skill_ref + draw_table + NotebookEdit + ReportFindings"
         );
         assert!(tools.iter().any(|t| t.name == "draw_table"));
     }

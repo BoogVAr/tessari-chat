@@ -295,7 +295,7 @@ async fn agent_loop_auto_executes_draw_table_end_to_end() {
 }
 
 #[tokio::test]
-async fn agent_loop_read_only_offers_23_and_runs_draw_table_without_approval() {
+async fn agent_loop_read_only_offers_24_and_runs_draw_table_without_approval() {
     let (bodies, _msgs, root) = run_rounds(ComposerMode::ReadOnly, "ro").await;
     assert_eq!(
         bodies.len(),
@@ -308,8 +308,8 @@ async fn agent_loop_read_only_offers_23_and_runs_draw_table_without_approval() {
         .expect("tools offered on wire");
     assert_eq!(
         tools_r1.len(),
-        23,
-        "Read only must offer exactly 23 tools on wire"
+        24,
+        "Read only must offer exactly 24 tools on wire"
     );
     assert!(tools_r1
         .iter()

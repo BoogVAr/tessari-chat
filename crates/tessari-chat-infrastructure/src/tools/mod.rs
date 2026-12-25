@@ -74,10 +74,16 @@ mod h2_cancel_gate_tests;
 mod job_kill_sync_tests;
 #[cfg(test)]
 mod jobs_b1_tests;
+mod notebook_edit_op;
+#[cfg(test)]
+mod notebook_edit_tests;
 mod present_wd_ops;
 #[cfg(test)]
 mod pty_session_close_tests;
 mod read_image_op;
+mod report_findings_op;
+#[cfg(test)]
+mod report_findings_tests;
 #[cfg(test)]
 mod skill_search_tests;
 mod table_op;
@@ -247,6 +253,7 @@ pub fn execute_tool_session(
         }
         "present" => ToolSessionOutcome::plain(present_wd_ops::execute_present_tool(&args, &roots)),
         "draw_table" => ToolSessionOutcome::plain(table_op::execute_draw_table_tool(&args)),
+        n @ ("NotebookEdit" | "ReportFindings") => notebook_edit_op::exec_ext(n, &args, &roots),
         "web_fetch" => ToolSessionOutcome::plain(web_fetch_op::execute_web_fetch_tool(&args)),
         "web_search" => ToolSessionOutcome::plain(web_search_op::execute_web_search_tool(&args)),
         "read_image" => ToolSessionOutcome::plain(read_image_op::execute_read_image_tool(
@@ -420,6 +427,7 @@ pub fn describe_call(name: &str, arguments_json: &str) -> String {
             .and_then(Value::as_str),
         "skill" => get_str("name"),
         "read_skill_ref" => get_str("skill"),
+        "NotebookEdit" | "ReportFindings" => notebook_edit_op::ext_target(name, &args),
         "draw_table" => get_str("title").or_else(|| {
             args.get("columns")
                 .and_then(Value::as_array)

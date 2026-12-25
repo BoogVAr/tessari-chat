@@ -109,7 +109,7 @@ async fn mcp_loop_mode_matrix_offers_and_gates_with_wire_adjacency() {
         let _ = env.mgr.shutdown().await;
     }
 
-    // 2. Read only: tool annotated readOnlyHint=true on server STILL refused as mutating; 0 MCP on wire; 23 built-ins.
+    // 2. Read only: tool annotated readOnlyHint=true on server STILL refused as mutating; 0 MCP on wire; 24 built-ins.
     {
         let env = make_env(
             vec![
@@ -142,8 +142,8 @@ async fn mcp_loop_mode_matrix_offers_and_gates_with_wire_adjacency() {
         );
         assert_eq!(
             builtin_tool_count_on_wire(&bodies[0]),
-            23,
-            "built-in ReadOnly offer unchanged at 23"
+            24,
+            "built-in ReadOnly offer at 24"
         );
         assert_eq!(
             count_tool_calls(&env.log_path, "ro_hint"),

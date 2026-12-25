@@ -105,17 +105,24 @@ fn tool_specs_offer_thirty_seven_tools_with_draw_table() {
         "list_subagent_models",
         "workflow",
         "draw_table",
+        "NotebookEdit",
+        "ReportFindings",
     ];
-    assert_eq!(expected.len(), 37);
+    assert_eq!(expected.len(), 39);
     let dsh_only: Vec<&&str> = expected
         .iter()
-        .filter(|n| **n != "draw_table" && **n != "read_skill_ref")
+        .filter(|n| {
+            **n != "draw_table"
+                && **n != "read_skill_ref"
+                && **n != "NotebookEdit"
+                && **n != "ReportFindings"
+        })
         .collect();
     assert_eq!(dsh_only.len(), 35, "exact 35 dsh tools preserved");
     expected.sort_unstable();
     assert_eq!(
         names, expected,
-        "offered tool names must be exact 35 dsh set + read_skill_ref + draw_table"
+        "offered tool names must be exact 35 dsh set + read_skill_ref + draw_table + NotebookEdit + ReportFindings"
     );
 
     for s in &specs {
@@ -326,11 +333,12 @@ fn is_read_only_and_describe_call_match_dsh_surface() {
         "list_subagent_models",
         "workflow",
         "draw_table",
+        "ReportFindings",
     ];
     assert_eq!(
         read_only_names.len(),
-        23,
-        "22 Strata read-only + draw_table = 23"
+        24,
+        "22 Strata read-only + draw_table + ReportFindings = 24"
     );
     let write_names = [
         "str_replace_editor",
@@ -345,6 +353,7 @@ fn is_read_only_and_describe_call_match_dsh_surface() {
         "create_goal",
         "update_goal",
         "working_directory",
+        "NotebookEdit",
     ];
     for spec in tool_specs() {
         let expected = read_only_names.contains(&spec.name.as_str());

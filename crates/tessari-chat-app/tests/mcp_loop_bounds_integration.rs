@@ -1,4 +1,4 @@
-//! Bounded untrusted `mcp__` results, unknown route refusal, and 37 built-in catalog guard.
+//! Bounded untrusted `mcp__` results, unknown route refusal, and 39 built-in catalog guard.
 
 #[path = "mcp_loop_common/mod.rs"]
 mod common;
@@ -12,11 +12,11 @@ use tessari_chat_ui::views::ChatStore;
 use tessari_chat_ui::{ComposerEffort, ComposerMode};
 
 #[tokio::test]
-async fn mcp_loop_big_output_untrusted_bounded_and_unknown_route_and_specs_37() {
+async fn mcp_loop_big_output_untrusted_bounded_and_unknown_route_and_specs_39() {
     assert_eq!(
         tool_specs().len(),
-        37,
-        "built-in tool_specs() must remain 37"
+        39,
+        "built-in tool_specs() must remain 39"
     );
     // Big output bounded to 32,000 chars (not generic 8 KiB prune), control chars stripped, wrapper intact.
     {

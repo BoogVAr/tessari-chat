@@ -63,6 +63,13 @@ pub(super) fn focus_keywords(name: &str) -> &'static [&'static str] {
         "subagent" => &["delegate", "spawn an agent", "subagent"],
         "subagent_fork" => &["fork subagent", "subagent_fork"],
         "workflow" => &["workflow", "orchestrate agents"],
+        "NotebookEdit" => &["notebook", "jupyter", ".ipynb", "cell"],
+        "ReportFindings" => &[
+            "report findings",
+            "code review",
+            "review findings",
+            "findings",
+        ],
         _ => &[],
     }
 }

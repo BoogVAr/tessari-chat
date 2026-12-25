@@ -28,6 +28,8 @@ pub fn icon_asset_for_tool(name: &str) -> &'static str {
         | "list_subagent_models" => "users",
         "workflow" => "workflow",
         "draw_table" => "table",
+        "NotebookEdit" => "notebook",
+        "ReportFindings" => "report-findings",
         _ => "tool",
     }
 }
@@ -57,6 +59,8 @@ pub fn icon_bytes(stem: &str) -> &'static [u8] {
         "workflow" => include_bytes!("../assets/tools/workflow.svg"),
         "folder" => include_bytes!("../assets/tools/folder.svg"),
         "table" => include_bytes!("../assets/tools/table.svg"),
+        "notebook" => include_bytes!("../assets/tools/notebook.svg"),
+        "report-findings" => include_bytes!("../assets/tools/report-findings.svg"),
         _ => include_bytes!("../assets/tools/tool.svg"),
     }
 }
@@ -159,6 +163,17 @@ mod tests {
             assert_valid_outline(tool_icon_bytes(name));
             assert_valid_outline(icon_bytes(stem));
         }
+    }
+
+    #[test]
+    fn notebook_edit_and_report_findings_have_distinct_outline_icons() {
+        let nb = icon_asset_for_tool("NotebookEdit");
+        let rf = icon_asset_for_tool("ReportFindings");
+        assert_ne!(nb, "tool", "NotebookEdit needs specific icon");
+        assert_ne!(rf, "tool", "ReportFindings needs specific icon");
+        assert_ne!(nb, rf, "distinct stems for distinct tools");
+        assert_valid_outline(icon_bytes(nb));
+        assert_valid_outline(icon_bytes(rf));
     }
 
     #[test]

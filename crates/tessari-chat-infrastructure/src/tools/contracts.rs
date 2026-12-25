@@ -190,6 +190,8 @@ pub fn core_tool_specs() -> Vec<ToolSpec> {
     specs.push(super::ws_deps_op::load_workspace_dependencies_tool_spec());
     specs.extend(super::delegation_schemas::delegation_tool_specs());
     specs.push(super::table_op::draw_table_tool_spec());
+    specs.push(super::notebook_edit_op::notebook_edit_tool_spec());
+    specs.push(super::report_findings_op::report_findings_tool_spec());
     specs
 }
 
@@ -219,5 +221,6 @@ pub fn is_read_only(name: &str) -> bool {
             | "interrupt_agent"
             | "workflow"
             | "draw_table"
+            | "ReportFindings"
     )
 }
