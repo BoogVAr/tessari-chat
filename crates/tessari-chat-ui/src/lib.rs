@@ -17,6 +17,7 @@ mod server_state_tests;
 pub mod tool_blocks;
 pub mod tool_diff;
 pub mod tool_icons;
+pub mod tool_presenters;
 pub mod user_questions;
 
 pub use app::{

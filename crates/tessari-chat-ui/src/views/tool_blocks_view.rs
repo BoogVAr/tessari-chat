@@ -63,7 +63,9 @@ pub(crate) fn render_turn_block(
             }
             div().text_sm().child(text.clone()).into_any_element()
         }
-        TurnBlock::ToolGroup(group) => render_group(group, view, theme, cx).into_any_element(),
+        TurnBlock::ToolGroup(group) => {
+            render_group(group, chat, view, theme, cx).into_any_element()
+        }
     }
 }
 
@@ -134,6 +136,7 @@ fn render_thinking(
 
 fn render_group(
     group: &ToolGroup,
+    chat: &Chat,
     view: &RootView,
     theme: &Theme,
     cx: &mut Context<RootView>,
@@ -146,13 +149,7 @@ fn render_group(
     );
     let failed = group.failed_count;
     let pending = group.calls.iter().any(|c| c.status == CallStatus::Pending);
-    let status_text = if failed > 0 {
-        format!("{failed} failed")
-    } else if pending {
-        "running...".to_string()
-    } else {
-        "done".to_string()
-    };
+    let status_text = crate::tool_presenters::group_status_text(group);
     let status_color = if failed > 0 {
         t.error
     } else if pending {
@@ -160,6 +157,12 @@ fn render_group(
     } else {
         t.text_secondary
     };
+    let status_el = if status_text.is_empty() {
+        None
+    } else {
+        Some(div().text_xs().text_color(status_color).child(status_text))
+    };
+    let group_sel = format!("tool-group-{}", group.anchor);
     let chevron = if open {
         "chevron-down"
     } else {
@@ -176,6 +179,7 @@ fn render_group(
     let mut col = v_flex().gap(px(2.0)).max_w(px(640.0)).child(
         div()
             .id(gpui::SharedString::from(format!("tg-{anchor}")))
+            .debug_selector(move || group_sel.clone())
             .role(Role::Button)
             .aria_label(aria)
             .cursor_pointer()
@@ -223,14 +227,14 @@ fn render_group(
                             .child(group.summary.clone()),
                     )
                     .child(div().flex_1())
-                    .child(div().text_xs().text_color(status_color).child(status_text))
+                    .children(status_el)
                     .child(icon(block_icon_bytes(chevron), t.text_secondary)),
             ),
     );
     // Group header carries its own leading icon per group kind below (override generic icon).
     if open {
         for item in &group.calls {
-            col = col.child(render_call_row(item, view, theme, cx));
+            col = col.child(render_call_row(item, chat, view, theme, cx));
         }
     }
     col
@@ -278,12 +282,14 @@ fn render_diff_lines(
 
 fn render_call_row(
     item: &ToolCallItem,
+    chat: &Chat,
     view: &RootView,
     theme: &Theme,
     cx: &mut Context<RootView>,
 ) -> gpui::AnyElement {
     let t = theme.colors;
     let row_open = view.state.tool_row_open.contains(&item.key);
+    let model = crate::tool_presenters::present_item(item, row_open);
     let status_color = match item.status {
         CallStatus::Failed => t.error,
         CallStatus::Pending => t.accent,
@@ -291,10 +297,13 @@ fn render_call_row(
     };
     let key = item.key.clone();
     let toggle_key = key.clone();
+    let row_sel = format!("tool-row-{key}");
     let copy_text = item.output.clone();
+    let copy_sel = format!("tcopy-{key}");
     let mut row = v_flex().gap(px(2.0)).ml(px(theme.space_4)).child(
         div()
             .id(SharedString::from(format!("trow-{key}")))
+            .debug_selector(move || row_sel.clone())
             .role(Role::Button)
             .aria_label(format!(
                 "{} {} - {}",
@@ -352,16 +361,33 @@ fn render_call_row(
                     )),
             ),
     );
-    if !row_open && item.status != CallStatus::Failed {
-        if let Some(preview) =
-            crate::tool_diff::tool_diff_preview(&item.name, &item.arguments, false)
-        {
-            if !preview.is_empty() {
-                row = row.child(
-                    div()
-                        .ml(px(theme.space_4))
-                        .child(render_diff_lines(&preview, theme, &key)),
-                );
+    if !row_open {
+        if item.status == CallStatus::Failed {
+            if let Some(err) = &model.error_preview {
+                row = row.child(super::tool_presenter_views::render_error_preview(
+                    &key, err, theme,
+                ));
+            }
+        } else {
+            if let Some(preview) =
+                crate::tool_diff::tool_diff_preview(&item.name, &item.arguments, false)
+            {
+                if !preview.is_empty() {
+                    row = row.child(
+                        div()
+                            .ml(px(theme.space_4))
+                            .child(render_diff_lines(&preview, theme, &key)),
+                    );
+                }
+            }
+            if let Some(compact) = super::tool_presenter_views::render_compact_body(
+                &model,
+                &key,
+                chat.working_dir(),
+                theme,
+                cx,
+            ) {
+                row = row.child(compact);
             }
         }
     }
@@ -401,6 +427,7 @@ fn render_call_row(
                     h_flex().w_full().justify_end().child(
                         div()
                             .id(SharedString::from(format!("tcopy-{key}")))
+                            .debug_selector(move || copy_sel.clone())
                             .role(Role::Button)
                             .aria_label("Copy tool output")
                             .cursor_pointer()
@@ -419,6 +446,17 @@ fn render_call_row(
                     diff_lines
                         .as_ref()
                         .map(|lines| render_diff_lines(lines, theme, &key)),
+                )
+                .children(
+                    super::tool_presenter_views::render_expanded_body(
+                        &model,
+                        &key,
+                        chat.working_dir(),
+                        theme,
+                        cx,
+                    )
+                    .into_iter()
+                    .collect::<Vec<_>>(),
                 )
                 .child(
                     div()

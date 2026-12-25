@@ -27,6 +27,9 @@ mod strata_family_view;
 #[cfg(test)]
 mod test_store;
 mod tool_blocks_view;
+mod tool_presenter_views;
+#[cfg(test)]
+mod tool_presenters_window_tests;
 mod user_question_card;
 mod widgets;
 
