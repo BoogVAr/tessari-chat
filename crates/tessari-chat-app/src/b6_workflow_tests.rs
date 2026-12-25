@@ -18,7 +18,8 @@ fn workflow_serial_guard() -> (
     let workflow_guard = WORKFLOW_TEST_SERIAL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let global_guard = futures::executor::block_on(crate::global_shutdown_test_serial().lock());
+    let global_guard =
+        futures::executor::block_on(crate::b6_support::global_shutdown_test_serial().lock());
     (workflow_guard, global_guard)
 }
 

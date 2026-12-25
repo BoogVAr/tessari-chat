@@ -9,6 +9,8 @@ use tessari_chat_ui::views::RootView;
 
 use tessari_chat_app::{tokio_runtime, Error, Result, StorageStore};
 
+mod tray_icon_bytes;
+
 /// Commands the tray menu/thread send to the app.
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Copy)]
@@ -29,60 +31,10 @@ fn setup_tray(sender: futures::channel::mpsc::UnboundedSender<TrayCommand>) {
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, TrayIconBuilder, TrayIconEvent};
 
-    // Menu-bar template icon, like the other status items: a BLACK glyph on
-    // a TRANSPARENT background, registered as a template so macOS tints it
-    // (and inverts on selection) exactly like the system icons. The glyph is
-    // a chat bubble outline with three dots, drawn pixel by pixel.
-    let size = 32_usize;
-    let mut rgba = vec![0_u8; size * size * 4];
-    let in_rect = |x: usize, y: usize, x0: usize, y0: usize, x1: usize, y1: usize| {
-        (x0..x1).contains(&x) && (y0..y1).contains(&y)
-    };
-    // Rounded bubble body: rectangle minus the corner squares, 2 px outline.
-    let in_bubble_body = |x: usize, y: usize| {
-        in_rect(x, y, 4, 5, 27, 22)
-            && !in_rect(x, y, 4, 5, 8, 8)
-            && !in_rect(x, y, 23, 5, 27, 8)
-            && !in_rect(x, y, 4, 18, 8, 22)
-            && !in_rect(x, y, 23, 18, 27, 22)
-    };
-    let in_outline = |x: usize, y: usize| {
-        in_bubble_body(x, y) && {
-            // Outline = body pixels with at least one 4-neighbour outside.
-            !in_bubble_body(x.saturating_sub(1).min(size - 1), y)
-                || !in_bubble_body((x + 1).min(size - 1), y)
-                || !in_bubble_body(x, y.saturating_sub(1).min(size - 1))
-                || !in_bubble_body(x, (y + 1).min(size - 1))
-        }
-    };
-    // Bubble tail: small filled triangle under the left of the body.
-    let in_tail = |x: usize, y: usize| {
-        (22..27).contains(&y) && x + 27 > y + 8 && x < y.saturating_sub(15) + 10
-    };
-    // Three dots inside the bubble.
-    let in_dot = |x: usize, y: usize| {
-        [(10_usize, 13_usize), (16, 13), (22, 13)]
-            .iter()
-            .any(|&(cx, cy)| {
-                // Squared distance without sign casts: |dx|² + |dy|² ≤ 4.
-                let dx = x.abs_diff(cx);
-                let dy = y.abs_diff(cy);
-                dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy)) <= 4
-            })
-    };
-    for y in 0..size {
-        for x in 0..size {
-            if !in_outline(x, y) && !in_tail(x, y) && !in_dot(x, y) {
-                continue;
-            }
-            let offset = (y * size + x) * 4;
-            rgba[offset] = 0x00; // black; alpha carries the shape
-            rgba[offset + 1] = 0x00;
-            rgba[offset + 2] = 0x00;
-            rgba[offset + 3] = 0xff;
-        }
-    }
-    let icon = match Icon::from_rgba(rgba, 32, 32) {
+    // Menu-bar template icon from brand mark `logo-mark.svg` (T + neural mesh):
+    // pure black on transparent alpha; macOS tints and inverts it as a template.
+    let (rgba, width, height) = tray_icon_bytes::tray_template_rgba();
+    let icon = match Icon::from_rgba(rgba, width, height) {
         Ok(icon) => icon,
         Err(error) => {
             eprintln!("tray icon build failed: {error}");

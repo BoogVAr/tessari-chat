@@ -138,3 +138,10 @@ pub fn wait_brief(ms: u64) {
         }
     };
 }
+
+static GLOBAL_SHUTDOWN_TEST_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Serializes tests that trigger process-global `store.shutdown()` job/terminal kills with tests owning live jobs.
+pub(crate) fn global_shutdown_test_serial() -> &'static tokio::sync::Mutex<()> {
+    &GLOBAL_SHUTDOWN_TEST_SERIAL
+}
