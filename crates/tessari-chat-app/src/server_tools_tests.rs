@@ -160,6 +160,7 @@ async fn bridge_connect_writes_real_port_and_disconnect_restores_temp() {
         "profile removed on disconnect"
     );
 
+    let _global_shutdown_guard = crate::global_shutdown_test_serial().lock().await;
     store.shutdown().await.expect("shutdown");
     for d in [root, claude, codex] {
         let _ = std::fs::remove_dir_all(d);
@@ -230,6 +231,7 @@ async fn bridge_codex_model_context_and_typed_conflict() {
         "Disconnect restores original foreign URL"
     );
 
+    let _global_shutdown_guard = crate::global_shutdown_test_serial().lock().await;
     store.shutdown().await.expect("shutdown");
     for d in [root, claude, codex] {
         let _ = std::fs::remove_dir_all(d);

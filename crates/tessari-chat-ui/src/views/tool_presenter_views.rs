@@ -338,6 +338,14 @@ pub(super) fn render_compact_body(
     cx: &mut Context<RootView>,
 ) -> Option<gpui::AnyElement> {
     let inner = match &model.body {
+        PresenterBody::Table(m) => {
+            return Some(super::tool_table_view::render_table_card(
+                m,
+                key,
+                format!("tool-table-card-{key}"),
+                theme,
+            ));
+        }
         PresenterBody::None => return None,
         PresenterBody::Text(t) => {
             if t.lines.is_empty() {
@@ -409,6 +417,11 @@ pub(super) fn render_expanded_body(
             items,
             hidden_items,
         } => sources_card(items, *hidden_items, key, sel, theme, cx),
+        PresenterBody::Table(m) => {
+            return Some(super::tool_table_view::render_table_card(
+                m, key, sel, theme,
+            ));
+        }
         PresenterBody::None | PresenterBody::Text(_) => return None,
     };
     Some(

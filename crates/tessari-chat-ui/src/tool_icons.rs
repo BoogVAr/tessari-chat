@@ -27,6 +27,7 @@ pub fn icon_asset_for_tool(name: &str) -> &'static str {
         | "interrupt_agent"
         | "list_subagent_models" => "users",
         "workflow" => "workflow",
+        "draw_table" => "table",
         _ => "tool",
     }
 }
@@ -55,6 +56,7 @@ pub fn icon_bytes(stem: &str) -> &'static [u8] {
         "users" => include_bytes!("../assets/tools/users.svg"),
         "workflow" => include_bytes!("../assets/tools/workflow.svg"),
         "folder" => include_bytes!("../assets/tools/folder.svg"),
+        "table" => include_bytes!("../assets/tools/table.svg"),
         _ => include_bytes!("../assets/tools/tool.svg"),
     }
 }

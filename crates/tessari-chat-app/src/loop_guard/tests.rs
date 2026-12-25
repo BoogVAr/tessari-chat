@@ -179,14 +179,18 @@ fn test_offered_tools_match_composer_mode() {
         || t.name == "job_kill"));
     assert!(read_only.iter().any(|t| t.name == "job_output"));
     assert!(read_only.iter().any(|t| t.name == "job_list"));
+    // User directive 2026-12-25 added draw_table as read-only 37th schema (R-005 amendment).
+    assert_eq!(read_only.len(), 23, "22 Strata read-only + draw_table = 23");
+    assert!(read_only.iter().any(|t| t.name == "draw_table"));
 
     for mode in [ComposerMode::Auto, ComposerMode::AskFirst] {
         let tools = offered_tools_for_mode(mode);
         assert_eq!(
             tools.len(),
-            36,
-            "offered tools after W001B B6 = 35 dsh + read_skill_ref"
+            37,
+            "offered tools = 35 dsh + read_skill_ref + draw_table (user directive 2026-12-25)"
         );
+        assert!(tools.iter().any(|t| t.name == "draw_table"));
     }
 }
 
@@ -320,5 +324,26 @@ fn builtin_prompt_encourages_smaller_modules_for_large_writes_within_budget() {
         p.len() < 4250,
         "prompt exceeds 4100 byte budget: {}",
         p.len()
+    );
+}
+
+#[test]
+fn draw_table_prompt_guidance_present_in_non_chat_only_modes_only() {
+    for mode in [
+        ComposerMode::Auto,
+        ComposerMode::AskFirst,
+        ComposerMode::ReadOnly,
+    ] {
+        let prompt = agent_system_prompt_for(mode, Some("/tmp/work")).expect("prompt");
+        assert!(
+            prompt.contains("draw_table"),
+            "{mode:?} prompt missing draw_table guidance"
+        );
+    }
+    let chat_only =
+        agent_system_prompt_for(ComposerMode::ChatOnly, Some("/tmp/work")).expect("prompt");
+    assert!(
+        !chat_only.contains("draw_table"),
+        "Chat only prompt must not guide draw_table"
     );
 }

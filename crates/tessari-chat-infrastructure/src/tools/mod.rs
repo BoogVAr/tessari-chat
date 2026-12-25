@@ -80,6 +80,9 @@ mod pty_session_close_tests;
 mod read_image_op;
 #[cfg(test)]
 mod skill_search_tests;
+mod table_op;
+#[cfg(test)]
+mod table_op_tests;
 #[cfg(test)]
 mod tests;
 mod web_bing_parse;
@@ -243,6 +246,7 @@ pub fn execute_tool_session(
             }
         }
         "present" => ToolSessionOutcome::plain(present_wd_ops::execute_present_tool(&args, &roots)),
+        "draw_table" => ToolSessionOutcome::plain(table_op::execute_draw_table_tool(&args)),
         "web_fetch" => ToolSessionOutcome::plain(web_fetch_op::execute_web_fetch_tool(&args)),
         "web_search" => ToolSessionOutcome::plain(web_search_op::execute_web_search_tool(&args)),
         "read_image" => ToolSessionOutcome::plain(read_image_op::execute_read_image_tool(
@@ -416,6 +420,12 @@ pub fn describe_call(name: &str, arguments_json: &str) -> String {
             .and_then(Value::as_str),
         "skill" => get_str("name"),
         "read_skill_ref" => get_str("skill"),
+        "draw_table" => get_str("title").or_else(|| {
+            args.get("columns")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(Value::as_str)
+        }),
         "job_output" | "job_kill" => get_str("job_id"),
         _ => None,
     };

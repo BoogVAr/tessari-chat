@@ -98,6 +98,7 @@ pub fn row_verb(name: &str) -> String {
         "interrupt_agent" => "Interrupt agent".to_string(),
         "list_subagent_models" => "Child models".to_string(),
         "workflow" => "Workflow".to_string(),
+        "draw_table" => "Table".to_string(),
         other => {
             let spaced = other.replace('_', " ");
             let mut chars = spaced.chars();
@@ -331,6 +332,34 @@ pub fn target_from_args(name: &str, arguments: &str) -> String {
                 format!("{name} (background)")
             } else {
                 name
+            }
+        }
+        "draw_table" => {
+            if let Some(title) = get_str(&value, "title") {
+                clean_excerpt(title)
+            } else {
+                let first_col = value
+                    .get("columns")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.first())
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let col = clean_excerpt(first_col);
+                let cols = value
+                    .get("columns")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0);
+                let rows = value
+                    .get("rows")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0);
+                if col.is_empty() {
+                    format!("{cols} columns x {rows} rows")
+                } else {
+                    format!("{col} ({cols} columns x {rows} rows)")
+                }
             }
         }
         other if other.starts_with("terminal_") => {

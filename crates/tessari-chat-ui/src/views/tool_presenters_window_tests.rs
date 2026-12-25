@@ -223,3 +223,97 @@ fn real_row_click_toggles_expanded_body_and_copy_control(cx: &mut TestAppContext
         "expanded todo_write row renders typed checklist body"
     );
 }
+
+struct TableMount<'a> {
+    _view: Entity<RootView>,
+    vtc: &'a mut VisualTestContext,
+    ok_sel: &'static str,
+    bad_key: String,
+}
+
+fn mount_table_chat<'a>(cx: &'a mut TestAppContext) -> TableMount<'a> {
+    cx.update(gpui_component::init);
+    let chat_id = ChatId::new();
+    let now = SystemTime::now();
+    let anchor = MessageId::new();
+    let mk = |id: MessageId, role: Role, content: String| {
+        ChatMessage::new(id, chat_id, role, content, now).expect("valid message")
+    };
+    let args_ok = serde_json::json!({
+        "title": "Team metrics",
+        "columns": ["Team", "Score"],
+        "rows": [["A", 42], ["B", 37]],
+    })
+    .to_string();
+    let args_bad = serde_json::json!({"columns": ["Bad"], "rows": []}).to_string();
+    let turn = format!(
+        "\u{2692} {}",
+        serde_json::json!({
+            "content": "Drawing table",
+            "calls": [
+                {"id": "t1", "name": "draw_table", "arguments": args_ok},
+                {"id": "t2", "name": "draw_table", "arguments": args_bad}
+            ],
+        })
+    );
+    let messages = vec![
+        mk(MessageId::new(), Role::User, "Show scores".to_string()),
+        mk(anchor, Role::Assistant, turn),
+        mk(
+            MessageId::new(),
+            Role::System,
+            "[tool draw_table Team metrics] Table drawn for user: 2 rows x 2 columns.".to_string(),
+        ),
+        mk(
+            MessageId::new(),
+            Role::System,
+            "[tool draw_table Bad] error: draw_table rows must have 1 to 100 rows (got 0)"
+                .to_string(),
+        ),
+    ];
+    let chat = Chat::from_parts(
+        chat_id,
+        "Table chat".to_string(),
+        now,
+        now,
+        messages,
+        None,
+        None,
+    );
+    let store = Arc::new(FakeStore::with_chat_and_skills(chat, Vec::new()));
+    let store2 = store.clone();
+    let (view, vtc) = cx.add_window_view(move |window, cx| RootView::new(store, window, cx));
+    vtc.run_until_parked();
+    view.update(vtc, |v, cx| {
+        v.state.chats = store2.chats.clone();
+        v.state.current = Some(chat_id);
+        cx.notify();
+    });
+    vtc.run_until_parked();
+    draw_now(vtc);
+    TableMount {
+        _view: view,
+        vtc,
+        ok_sel: sel(format!("tool-table-card-{anchor}:0")),
+        bad_key: format!("{anchor}:1"),
+    }
+}
+
+#[gpui::test]
+fn draw_table_native_card_renders_inline_and_failed_table_shows_error(cx: &mut TestAppContext) {
+    let m = mount_table_chat(cx);
+    assert!(
+        m.vtc.debug_bounds(m.ok_sel).is_some(),
+        "valid draw_table renders native table card inline while row is closed"
+    );
+    let bad_card = sel(format!("tool-table-card-{}", m.bad_key));
+    assert!(
+        m.vtc.debug_bounds(bad_card).is_none(),
+        "failed draw_table must NOT render a table card"
+    );
+    let bad_err = sel(format!("tool-error-preview-{}", m.bad_key));
+    assert!(
+        m.vtc.debug_bounds(bad_err).is_some(),
+        "failed draw_table renders bounded error excerpt instead"
+    );
+}

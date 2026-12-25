@@ -30,6 +30,7 @@ mod tool_blocks_view;
 mod tool_presenter_views;
 #[cfg(test)]
 mod tool_presenters_window_tests;
+mod tool_table_view;
 mod user_question_card;
 mod widgets;
 

@@ -49,7 +49,11 @@ fn b6_all_seven_schemas_descriptions_prompt_sections_match_node() {
         assert_eq!(s.parameters_json, p, "params drift for {name}");
         assert_eq!(s.description, d, "desc drift for {name}");
     }
-    assert_eq!(tool_specs().len(), 36, "35 dsh + read_skill_ref = 36");
+    assert_eq!(
+        tool_specs().len(),
+        37,
+        "35 dsh + read_skill_ref + draw_table = 37 (user directive 2026-12-25)"
+    );
     assert_eq!(
         DSH_TOOL_SECTIONS.len(),
         13,

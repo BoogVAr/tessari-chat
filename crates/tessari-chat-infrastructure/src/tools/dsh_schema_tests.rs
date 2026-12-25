@@ -61,7 +61,9 @@ fn schema_properties_preserve_dsh_parameter_order_in_raw_json() {
 }
 
 #[test]
-fn tool_specs_offer_thirty_six_tools_after_b6() {
+fn tool_specs_offer_thirty_seven_tools_with_draw_table() {
+    // User directive 2026-12-25 (R-005 amendment): draw_table is the 37th offered schema;
+    // the other 36 names (35 dsh + read_skill_ref) remain exact and unchanged below.
     let specs = tool_specs();
     let mut names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
     names.sort_unstable();
@@ -102,11 +104,18 @@ fn tool_specs_offer_thirty_six_tools_after_b6() {
         "interrupt_agent",
         "list_subagent_models",
         "workflow",
+        "draw_table",
     ];
+    assert_eq!(expected.len(), 37);
+    let dsh_only: Vec<&&str> = expected
+        .iter()
+        .filter(|n| **n != "draw_table" && **n != "read_skill_ref")
+        .collect();
+    assert_eq!(dsh_only.len(), 35, "exact 35 dsh tools preserved");
     expected.sort_unstable();
     assert_eq!(
         names, expected,
-        "offered tool names must be exact dsh set + read_skill_ref"
+        "offered tool names must be exact 35 dsh set + read_skill_ref + draw_table"
     );
 
     for s in &specs {
@@ -316,7 +325,13 @@ fn is_read_only_and_describe_call_match_dsh_surface() {
         "interrupt_agent",
         "list_subagent_models",
         "workflow",
+        "draw_table",
     ];
+    assert_eq!(
+        read_only_names.len(),
+        23,
+        "22 Strata read-only + draw_table = 23"
+    );
     let write_names = [
         "str_replace_editor",
         "terminal_open",

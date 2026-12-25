@@ -11,10 +11,15 @@ use tessari_chat_infrastructure::tools::execute_tool_with_owner;
 
 static WORKFLOW_TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn workflow_serial_guard() -> std::sync::MutexGuard<'static, ()> {
-    WORKFLOW_TEST_SERIAL
+fn workflow_serial_guard() -> (
+    std::sync::MutexGuard<'static, ()>,
+    tokio::sync::MutexGuard<'static, ()>,
+) {
+    let workflow_guard = WORKFLOW_TEST_SERIAL
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let global_guard = futures::executor::block_on(crate::global_shutdown_test_serial().lock());
+    (workflow_guard, global_guard)
 }
 
 async fn job_call(name: &'static str, v: Value) -> Result<String, String> {

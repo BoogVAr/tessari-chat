@@ -17,8 +17,8 @@ fn b3_web_schemas_count_twenty_one_and_mode_flags() {
     let specs = tool_specs();
     assert_eq!(
         specs.len(),
-        36,
-        "35 dsh + read_skill_ref = 36 offered after B6"
+        37,
+        "35 dsh + read_skill_ref + draw_table = 37 (user directive 2026-12-25)"
     );
     assert!(
         is_read_only("ask_user_question"),

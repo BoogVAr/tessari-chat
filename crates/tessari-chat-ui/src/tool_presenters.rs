@@ -7,6 +7,10 @@ use serde_json::Value;
 
 use crate::tool_blocks::{CallStatus, ToolCallItem, ToolGroup};
 
+mod table_model;
+
+pub use table_model::{TableCellModel, TableModel};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextPreviewModel {
     pub lines: Vec<String>,
@@ -57,6 +61,7 @@ pub struct SourceModel {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PresenterBody {
     None,
+    Table(TableModel),
     Text(TextPreviewModel),
     Checklist(ChecklistModel),
     Questions(QaModel),
@@ -372,6 +377,19 @@ pub fn present_item(item: &ToolCallItem, expanded: bool) -> RowPresenter {
                 error_preview,
             };
         }
+        "draw_table" => {
+            let args = parse_json(&item.arguments);
+            if item.status != CallStatus::Failed {
+                if let Some(model) = table_model::build_table_model(&args, expanded) {
+                    return RowPresenter {
+                        summary,
+                        body: PresenterBody::Table(model),
+                        error_preview,
+                    };
+                }
+            }
+            head_text_body(&item.output, if expanded { 20 } else { 0 })
+        }
         "present" => {
             let args = parse_json(&item.arguments);
             if let Some(files) = args.get("files").and_then(Value::as_array) {
@@ -440,6 +458,10 @@ pub fn canonical_present_target(
         None
     }
 }
+
+#[cfg(test)]
+#[path = "tool_presenters_table_tests.rs"]
+mod table_tests;
 
 #[cfg(test)]
 #[path = "tool_presenters_path_tests.rs"]
