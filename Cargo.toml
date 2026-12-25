@@ -25,6 +25,11 @@ gpui-component = "1.1"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders"] }
 gpui_platform_apple = { version = "=0.3.0", features = ["font-kit", "runtime_shaders"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+hyper = { version = "1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tar = "0.4"
 flate2 = "1"
