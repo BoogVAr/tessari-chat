@@ -136,30 +136,15 @@ pub(super) fn server_panel(
             .gap(px(theme.space_2))
             .children(ServerTab::all().into_iter().map(|tab| {
                 let selected = this.state.server.tab == tab;
-                div()
-                    .id(SharedString::from(format!("server-tab-{}", tab.label())))
-                    .role(Role::Button)
-                    .aria_label(tab.label())
-                    .cursor_pointer()
-                    .rounded(px(theme.radius_interactive))
-                    .px_3()
-                    .py_1p5()
-                    .text_sm()
-                    .font_weight(if selected {
-                        FontWeight::BOLD
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .bg(if selected {
-                        t.surface_hover
-                    } else {
-                        t.surface_base
-                    })
-                    .text_color(if selected { t.accent } else { t.text_primary })
-                    .child(tab.label())
-                    .on_click(cx.listener(move |this, _e, _w, cx| {
-                        this.dispatch(crate::app::Message::SelectServerTab(tab), cx);
-                    }))
+                super::page_tabs::page_tab_button(
+                    &format!("server-tab-{}", tab.label()),
+                    tab.label(),
+                    selected,
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _e, _w, cx| {
+                    this.dispatch(crate::app::Message::SelectServerTab(tab), cx);
+                }))
             })),
     );
 

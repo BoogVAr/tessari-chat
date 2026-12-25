@@ -1,8 +1,8 @@
 //! Settings -> MCP `Servers` / `Market` tab bar, marketplace catalog cards and input entities.
 
 use gpui::{
-    div, px, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
-    SharedString, StatefulInteractiveElement, Styled,
+    div, px, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputContentType};
@@ -70,34 +70,8 @@ fn tab_item(
     cx: &mut Context<RootView>,
 ) -> gpui::Stateful<gpui::Div> {
     let selected = this.state.mcp.market.tab == tab;
-    let text = if selected {
-        format!("[*] {label}")
-    } else {
-        format!("[ ] {label}")
-    };
-    let t = theme.colors;
-    div()
-        .id(SharedString::from(format!("mcp-tab-{label}")))
-        .debug_selector(|| format!("mcp-tab-{label}"))
-        .role(Role::Button)
-        .aria_label(label.to_string())
-        .cursor_pointer()
-        .rounded(px(theme.radius_interactive))
-        .px_3()
-        .py_1p5()
-        .text_sm()
-        .font_weight(if selected {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::NORMAL
-        })
-        .bg(if selected {
-            t.surface_raised
-        } else {
-            t.surface_base
-        })
-        .text_color(t.text_primary)
-        .child(text)
+    super::page_tabs::page_tab_button(&format!("mcp-tab-{label}"), label, selected, theme)
+        .debug_selector(move || format!("mcp-tab-{label}"))
         .on_click(cx.listener(move |this, _e, _w, cx| {
             this.dispatch(
                 Message::McpPage(McpPageMsg::Market(McpMarketMsg::TabSelected(tab))),

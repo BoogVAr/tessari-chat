@@ -6,9 +6,12 @@ mod engines;
 #[cfg(test)]
 mod ext_tools_window_tests;
 mod mcp_actions;
+#[cfg(test)]
+mod mcp_tabs_consistency_window_tests;
 mod model_tab_views;
 mod models;
 mod monitor;
+mod page_tabs;
 mod root;
 mod search;
 mod search_options;
