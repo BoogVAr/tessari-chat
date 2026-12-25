@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use tessari_chat_types::{cloud_preset, cloud_preset_catalog, KeyCheck, ProtocolFamily};
+use tessari_chat_types::{cloud_preset, KeyCheck, ProtocolFamily};
 
 use super::cloud_http::{
     build_chat_headers_anthropic, build_chat_headers_openai, build_fetch_headers,
@@ -107,83 +107,6 @@ fn kimi_platform_moonshot_preset_exact_global_and_china_base_urls_and_distinct_f
         ok_or_panic(models_urls("https://api.moonshot.cn/v1"))[0],
         "https://api.moonshot.cn/v1/models"
     );
-}
-
-#[test]
-fn popular_nine_presets_exact_default_base_urls_and_protocol_families_match_c1() {
-    let expected = [
-        (
-            "openrouter",
-            "https://openrouter.ai/api/v1",
-            ProtocolFamily::OpenaiChatCompletions,
-        ),
-        (
-            "kimi-subscription",
-            "https://api.kimi.ai/coding/v1",
-            ProtocolFamily::OpenaiChatCompletions,
-        ),
-        (
-            "moonshot",
-            "https://api.moonshot.ai/v1",
-            ProtocolFamily::OpenaiChatCompletions,
-        ),
-        (
-            "openai",
-            "https://api.openai.com/v1",
-            ProtocolFamily::OpenaiChatCompletions,
-        ),
-        (
-            "anthropic",
-            "https://api.anthropic.com/v1",
-            ProtocolFamily::AnthropicMessages,
-        ),
-        (
-            "gemini",
-            "https://generativelanguage.googleapis.com/v1beta/openai",
-            ProtocolFamily::OpenaiChatCompletions,
-        ),
-        (
-            "deepseek",
-            "https://api.deepseek.com/v1",
-            ProtocolFamily::OpenaiChatCompletions,
-        ),
-        (
-            "groq",
-            "https://api.groq.com/openai/v1",
-            ProtocolFamily::OpenaiChatCompletions,
-        ),
-        (
-            "xai",
-            "https://api.x.ai/v1",
-            ProtocolFamily::OpenaiChatCompletions,
-        ),
-        (
-            "mistral",
-            "https://api.mistral.ai/v1",
-            ProtocolFamily::OpenaiChatCompletions,
-        ),
-        (
-            "qwen",
-            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-            ProtocolFamily::OpenaiChatCompletions,
-        ),
-        (
-            "minimax",
-            "https://api.minimax.io/v1",
-            ProtocolFamily::OpenaiChatCompletions,
-        ),
-    ];
-    assert_eq!(cloud_preset_catalog().len(), expected.len());
-    for (id, base, fam) in expected {
-        let p = cloud_preset(id).unwrap_or_else(|| panic!("preset {id}"));
-        assert_eq!(p.default_base_url, base, "{id} base");
-        assert_eq!(p.protocol_family, fam, "{id} family");
-        assert_eq!(
-            models_urls(base).map(|u| u[0].clone()),
-            Ok(format!("{base}/models")),
-            "{id} models url"
-        );
-    }
 }
 
 #[test]

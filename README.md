@@ -21,7 +21,7 @@ Version `0.0.1` · Apache-2.0 · active development on branch `dev` · [Руко
 - Offers four composer modes: `Chat only` (no tools), `Read only` (24 read-only tools), `Ask first` (per-call approval cards with `Allow` / `Always in chat` / `Deny`) and `Auto` (tools run without per-call prompts, with a focused subset of up to 6 tool schemas per turn and Stop always honored).
 - Loads skills by name with `skill` and `read_skill_ref`, provides `/compact` and `/{skill}` slash commands in a `/` palette with keyboard navigation, and renders tool activity as collapsible cards with diffs, bounded previews, error excerpts and inline `draw_table` tables.
 - Exposes a local model server from `More` -> `Server` with OpenAI-compatible (`/v1/chat/completions`, `/v1/models`, Responses API) and Anthropic (`/v1/messages`) endpoints plus health checks, API-key and `Host` guards, rate limits and per-app connection helpers, and includes an MCP client (stdio, Streamable HTTP, OAuth 2.1 PKCE, `Settings` -> `MCP`, `/mcp`).
-- Cloud providers work end-to-end from Launch (`Active model`): segmented `Local model` (default, local controls unchanged) and `Cloud provider` tabs, and a `Cloud providers` management page inside Launch (`Manage providers` / `Back to launch`) with compact monochrome outline SVG logo chips (`currentColor` tinted by theme, 14px). Add/edit/delete profiles with a password-masked `API Key` input and `Saved key: ****` (blank or `****` on edit keeps the stored key; literal `****` is never stored), `Base URL` with a non-blocking cleartext HTTP warning on non-loopback `http://`, 3-state non-color `Test connection` (`Key verified` / `Key invalid` / `Not verified: ...`), `Fetch models` and automatic model pull after `Save` (failed or empty fetches keep cached models), model filter and picker plus manual `Model ID`, and `Connect cloud model` which installs the cloud `Engine` into the shared `active` slot and updates the status label. Presets include OpenRouter (`https://openrouter.ai/api/v1`, `/key` check) and both Kimi modes: Kimi Subscription (`https://api.kimi.ai/coding/v1` OpenAI default with selectable Anthropic family, `https://api.kimi.ai/coding/` roots normalized to `/coding/v1`, live `/models` pull, default `k3.2-flash`, China `kimi.com` alternatives) and Kimi Platform (`api.moonshot.ai` vs `moonshot.cn` keys not interchangeable), plus OpenAI, Anthropic, Gemini, DeepSeek, Groq, xAI, Mistral, Qwen and MiniMax. A persistent data-egress notice is shown on the Cloud tab and Manage page. Verified on loopback HTTP/SSE mocks and headless GPUI `RootView` window tests; live checks with your own API key can be run when you supply the key, and live calls without a user key remain `not_verified`.
+- Cloud providers work end-to-end from Launch (`Active model`): segmented `Local model` (default, local controls unchanged) and `Cloud provider` tabs, and a `Cloud providers` management page inside Launch (`Manage providers` / `Back to launch`) with compact monochrome outline SVG logo chips (`currentColor` tinted by theme, 14px). Add/edit/delete profiles with a password-masked `API Key` input and `Saved key: ****` (blank or `****` on edit keeps the stored key; literal `****` is never stored), `Base URL` with a non-blocking cleartext HTTP warning on non-loopback `http://`, 3-state non-color `Test connection` (`Key verified` / `Key invalid` / `Not verified: ...`), `Fetch models` and automatic model pull after `Save` (failed or empty fetches keep cached models), model filter and picker plus manual `Model ID`, and `Connect cloud model` which installs the cloud `Engine` into the shared `active` slot and updates the status label. Presets include OpenRouter (`https://openrouter.ai/api/v1`, `/key` check) and both Kimi modes: Kimi Subscription (`https://api.kimi.ai/coding/v1` OpenAI default with selectable Anthropic family, `https://api.kimi.ai/coding/` roots normalized to `/coding/v1`, live `/models` pull, default `k3.2-flash`, China `kimi.com` alternatives) and Kimi Platform (`api.moonshot.ai` vs `moonshot.cn` keys not interchangeable), plus 22 more well-known providers: OpenAI, Anthropic, Gemini, DeepSeek, Groq, xAI, Mistral, Qwen, MiniMax, NVIDIA NIM, Hugging Face Inference Providers (key verified via `whoami-v2`), Meta Model API, Z.AI (GLM), SiliconFlow, Volcengine Ark (Doubao), StepFun, DeepInfra, Requesty, Ollama Cloud, AI/ML API, Eden AI and Vercel AI Gateway (25 built-in presets total, see the [preset matrix](#cloud-providers)). For providers whose model list is a public catalog served without checking the key (`DeepInfra`, `Requesty`, `Ollama Cloud`, `AI/ML API`, `Eden AI`, `Vercel AI Gateway`), `Test connection` honestly reports `Not verified: public model catalog` with next steps instead of a false `Key verified`, while model pull still works live. A persistent data-egress notice is shown on the Cloud tab and Manage page. Verified on loopback HTTP/SSE mocks and headless GPUI `RootView` window tests; live checks with your own API key can be run when you supply the key, and live calls without a user key remain `not_verified`.
 
 ## Prerequisites
 
@@ -67,6 +67,40 @@ Tool behavior and limits per mode are documented in [Chat, tools and skills](doc
 - **Local server settings:** port, API prefix, API key and CORS origin live on `More` -> `Server` -> `Configuration`; non-loopback binds require a non-empty API key.
 
 See the [data locations table](docs/development.md#data-locations) and [local server reference](docs/cloud-and-local-server.md) for details.
+
+## Cloud providers
+
+The Launch `Cloud provider` tab and `Manage providers` page offer 25 source-verified built-in presets plus `custom` for any OpenAI-compatible or Anthropic Messages endpoint. All presets use monochrome outline SVG logos and OpenAI chat (`POST {base}/chat/completions` with `Authorization: Bearer`), except Anthropic (`x-api-key` on `/messages`); `kimi-subscription` supports both wire families. API keys are masked as `****`.
+
+| Preset ID | Default Base URL | Region alternatives | Key / model check |
+|---|---|---|---|
+| `openrouter` | `https://openrouter.ai/api/v1` | none | Bearer `/key` endpoint |
+| `kimi-subscription` | `https://api.kimi.ai/coding/v1` | `https://api.kimi.com/coding/v1` | Auth-checked `/models` pull |
+| `moonshot` | `https://api.moonshot.ai/v1` | `https://api.moonshot.cn/v1` | Auth-checked `/models` pull |
+| `openai` | `https://api.openai.com/v1` | none | Auth-checked `/models` pull |
+| `anthropic` | `https://api.anthropic.com/v1` | none | Auth-checked `/models` pull |
+| `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai` | none | Auth-checked `/models` pull |
+| `deepseek` | `https://api.deepseek.com/v1` | none | Auth-checked `/models` pull |
+| `groq` | `https://api.groq.com/openai/v1` | none | Auth-checked `/models` pull |
+| `xai` | `https://api.x.ai/v1` | none | Auth-checked `/models` pull |
+| `mistral` | `https://api.mistral.ai/v1` | none | Auth-checked `/models` pull |
+| `qwen` | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | Auth-checked `/models` pull |
+| `minimax` | `https://api.minimax.io/v1` | `https://api.minimaxi.com/v1` | Auth-checked `/models` pull |
+| `nvidia` | `https://integrate.api.nvidia.com/v1` | none | Auth-checked `/models` pull |
+| `huggingface` | `https://router.huggingface.co/v1` | none | HF `whoami-v2` key check |
+| `meta` | `https://api.meta.ai/v1` | none | Auth-checked `/models` pull |
+| `zai` | `https://api.z.ai/api/paas/v4` | `https://open.bigmodel.cn/api/paas/v4` | Auth-checked `/models` pull |
+| `siliconflow` | `https://api.siliconflow.com/v1` | `https://api.siliconflow.cn/v1` | Auth-checked `/models` pull |
+| `volcengine-ark` | `https://ark.cn-beijing.volces.com/api/v3` | none | Auth-checked `/models` pull |
+| `stepfun` | `https://api.stepfun.com/v1` | none | Auth-checked `/models` pull |
+| `deepinfra` | `https://api.deepinfra.com/v1/openai` | none | Public catalog: pull yes, Test soft `Not verified` |
+| `requesty` | `https://router.requesty.ai/v1` | none | Public catalog: pull yes, Test soft `Not verified` |
+| `ollama-cloud` | `https://ollama.com/v1` | none | Public catalog: pull yes, Test soft `Not verified` |
+| `aimlapi` | `https://api.aimlapi.com/v1` | none | Public catalog: pull yes, Test soft `Not verified` |
+| `edenai` | `https://api.edenai.run/v3` | none | Public catalog: pull yes, Test soft `Not verified` |
+| `vercel-gateway` | `https://ai-gateway.vercel.sh/v1` | none | Public catalog: pull yes, Test soft `Not verified` |
+
+Excluded from one-click presets (still connectable via `custom` where OpenAI-compatible): Azure (`YOUR-RESOURCE` hostname placeholder required), ChatGPT subscription OAuth sign-in, Perplexity (official Sonar Chat Completions deprecated 2026-09-27 per vendor docs), Together / Fireworks / Cohere (WAF 403 or base ambiguity on unauthenticated checks from this environment), GitHub Models (`/inference/models` returns unauthenticated `200 OK` text — fail-open probe risk). Live paid calls without a user-supplied key remain `not_verified`.
 
 ## Documentation
 

@@ -1,4 +1,4 @@
-//! Static C1-verified featured cloud provider presets (12 featured units).
+//! Static source-verified featured cloud provider presets (25 featured units).
 //!
 //! Every base URL traces to the C1 fidelity matrix (Atomic registry or official
 //! vendor docs pinned 2026-12-25). Kimi subscription and Kimi pay-per-token
@@ -197,11 +197,182 @@ pub static CLOUD_FEATURED_PRESETS: &[CloudPreset] = &[
         key_check: None,
         curated_models: &[],
     },
+    CloudPreset {
+        id: "nvidia",
+        display_name: "NVIDIA NIM",
+        short_label: "NVIDIA",
+        default_base_url: "https://integrate.api.nvidia.com/v1",
+        alt_base_urls: &[],
+        region_hint: "NVIDIA NIM hosted API (build.nvidia.com / integrate.api.nvidia.com). API keys from NVIDIA NIM console; Bearer auth, OpenAI-compatible chat.",
+        protocol_family: ProtocolFamily::OpenaiChatCompletions,
+        supports_model_listing: true,
+        key_check: None,
+        curated_models: &[],
+    },
+    CloudPreset {
+        id: "huggingface",
+        display_name: "Hugging Face Inference Providers",
+        short_label: "Hugging Face",
+        default_base_url: "https://router.huggingface.co/v1",
+        alt_base_urls: &[],
+        region_hint: "Hugging Face Inference Providers router. Use a token with Inference Providers permission from huggingface.co/settings/tokens; key check uses huggingface.co/api/whoami-v2.",
+        protocol_family: ProtocolFamily::OpenaiChatCompletions,
+        supports_model_listing: true,
+        key_check: Some(KeyCheck::Url("https://huggingface.co/api/whoami-v2")),
+        curated_models: &[],
+    },
+    CloudPreset {
+        id: "meta",
+        display_name: "Meta Model API",
+        short_label: "Meta",
+        default_base_url: "https://api.meta.ai/v1",
+        alt_base_urls: &[],
+        region_hint: "Meta Model API (Llama models on Meta hosted API, api.meta.ai/v1). Create an API key in the Meta developer console; OpenAI-compatible Bearer auth.",
+        protocol_family: ProtocolFamily::OpenaiChatCompletions,
+        supports_model_listing: true,
+        key_check: None,
+        curated_models: &[],
+    },
+    CloudPreset {
+        id: "zai",
+        display_name: "Z.AI (GLM)",
+        short_label: "Z.AI GLM",
+        default_base_url: "https://api.z.ai/api/paas/v4",
+        alt_base_urls: &["https://open.bigmodel.cn/api/paas/v4"],
+        region_hint: "Z.AI / Zhipu GLM PaaS API v4: Global https://api.z.ai/api/paas/v4, China https://open.bigmodel.cn/api/paas/v4. Keys are platform-bound; use matching region key.",
+        protocol_family: ProtocolFamily::OpenaiChatCompletions,
+        supports_model_listing: true,
+        key_check: None,
+        curated_models: &[],
+    },
+    CloudPreset {
+        id: "siliconflow",
+        display_name: "SiliconFlow",
+        short_label: "SiliconFlow",
+        default_base_url: "https://api.siliconflow.com/v1",
+        alt_base_urls: &["https://api.siliconflow.cn/v1"],
+        region_hint: "SiliconFlow international https://api.siliconflow.com/v1 and China https://api.siliconflow.cn/v1. Keys are domain-bound between .com and .cn accounts.",
+        protocol_family: ProtocolFamily::OpenaiChatCompletions,
+        supports_model_listing: true,
+        key_check: None,
+        curated_models: &[],
+    },
+    CloudPreset {
+        id: "volcengine-ark",
+        display_name: "Volcengine Ark (Doubao)",
+        short_label: "Volcano Ark",
+        default_base_url: "https://ark.cn-beijing.volces.com/api/v3",
+        alt_base_urls: &[],
+        region_hint: "ByteDance Volcano Engine Ark (Doubao models) https://ark.cn-beijing.volces.com/api/v3. Model ID can be a model id or endpoint id ep-...; API key from Volcengine Ark console.",
+        protocol_family: ProtocolFamily::OpenaiChatCompletions,
+        supports_model_listing: true,
+        key_check: None,
+        curated_models: &[],
+    },
+    CloudPreset {
+        id: "stepfun",
+        display_name: "StepFun",
+        short_label: "StepFun",
+        default_base_url: "https://api.stepfun.com/v1",
+        alt_base_urls: &[],
+        region_hint: "StepFun platform API https://api.stepfun.com/v1. Create API key in StepFun open platform console; Bearer auth and OpenAI-compatible chat.",
+        protocol_family: ProtocolFamily::OpenaiChatCompletions,
+        supports_model_listing: true,
+        key_check: None,
+        curated_models: &[],
+    },
+    CloudPreset {
+        id: "deepinfra",
+        display_name: "DeepInfra",
+        short_label: "DeepInfra",
+        default_base_url: "https://api.deepinfra.com/v1/openai",
+        alt_base_urls: &[],
+        region_hint: "Public model list without key check: Test connection reports Not verified until you confirm key with a short chat or provider console. API key from deepinfra.com dashboard.",
+        protocol_family: ProtocolFamily::OpenaiChatCompletions,
+        supports_model_listing: true,
+        key_check: None,
+        curated_models: &[],
+    },
+    CloudPreset {
+        id: "requesty",
+        display_name: "Requesty Router",
+        short_label: "Requesty",
+        default_base_url: "https://router.requesty.ai/v1",
+        alt_base_urls: &[],
+        region_hint: "Public model list without key check: Test connection reports Not verified until you confirm key with a short chat or provider console. API key from app.requesty.ai.",
+        protocol_family: ProtocolFamily::OpenaiChatCompletions,
+        supports_model_listing: true,
+        key_check: None,
+        curated_models: &[],
+    },
+    CloudPreset {
+        id: "ollama-cloud",
+        display_name: "Ollama Cloud",
+        short_label: "Ollama Cloud",
+        default_base_url: "https://ollama.com/v1",
+        alt_base_urls: &[],
+        region_hint: "Public model list without key check: Test connection reports Not verified until you confirm key with a short chat or provider console. Hosted Ollama Cloud (ollama.com, not local localhost:11434). API key from ollama.com settings.",
+        protocol_family: ProtocolFamily::OpenaiChatCompletions,
+        supports_model_listing: true,
+        key_check: None,
+        curated_models: &[],
+    },
+    CloudPreset {
+        id: "aimlapi",
+        display_name: "AI/ML API",
+        short_label: "AI/ML API",
+        default_base_url: "https://api.aimlapi.com/v1",
+        alt_base_urls: &[],
+        region_hint: "Public model list without key check: Test connection reports Not verified until you confirm key with a short chat or provider console. API key from aimlapi.com console.",
+        protocol_family: ProtocolFamily::OpenaiChatCompletions,
+        supports_model_listing: true,
+        key_check: None,
+        curated_models: &[],
+    },
+    CloudPreset {
+        id: "edenai",
+        display_name: "Eden AI",
+        short_label: "Eden AI",
+        default_base_url: "https://api.edenai.run/v3",
+        alt_base_urls: &[],
+        region_hint: "Public model list without key check: Test connection reports Not verified until you confirm key with a short chat or provider console. API key from app.edenai.run.",
+        protocol_family: ProtocolFamily::OpenaiChatCompletions,
+        supports_model_listing: true,
+        key_check: None,
+        curated_models: &[],
+    },
+    CloudPreset {
+        id: "vercel-gateway",
+        display_name: "Vercel AI Gateway",
+        short_label: "Vercel AI",
+        default_base_url: "https://ai-gateway.vercel.sh/v1",
+        alt_base_urls: &[],
+        region_hint: "Public model list without key check: Test connection reports Not verified until you confirm key with a short chat or provider console. API key from Vercel AI Gateway dashboard (AI_GATEWAY_API_KEY).",
+        protocol_family: ProtocolFamily::OpenaiChatCompletions,
+        supports_model_listing: true,
+        key_check: None,
+        curated_models: &[],
+    },
 ];
 
-/// Returns the 12 featured presets in fixed deterministic order.
+/// Returns the 25 featured presets in fixed deterministic order.
 pub fn cloud_preset_catalog() -> &'static [CloudPreset] {
     CLOUD_FEATURED_PRESETS
+}
+
+/// Returns preset ids whose `/models` endpoint returns a public catalog without checking the key.
+pub static PUBLIC_MODEL_CATALOG_PRESETS: &[&str] = &[
+    "deepinfra",
+    "requesty",
+    "ollama-cloud",
+    "aimlapi",
+    "edenai",
+    "vercel-gateway",
+];
+
+/// Returns `true` when listing models alone cannot prove API key validity for `preset_id`.
+pub fn cloud_listing_is_public(preset_id: &str) -> bool {
+    PUBLIC_MODEL_CATALOG_PRESETS.contains(&preset_id)
 }
 
 /// Looks up a featured preset by exact `preset_id` (`custom` returns `None`).

@@ -60,12 +60,23 @@ pub(crate) fn api_key_label(
 }
 
 /// Documented region selector chips `(chip label, exact base URL)` for a preset.
+const ZAI_REGIONS: &[(&str, &str)] = &[
+    ("Global", "https://api.z.ai/api/paas/v4"),
+    ("China", "https://open.bigmodel.cn/api/paas/v4"),
+];
+const SILICONFLOW_REGIONS: &[(&str, &str)] = &[
+    ("Global", "https://api.siliconflow.com/v1"),
+    ("China", "https://api.siliconflow.cn/v1"),
+];
+
 pub(crate) fn region_options(preset_id: &str) -> &'static [(&'static str, &'static str)] {
     match preset_id {
         "kimi-subscription" => KIMI_REGIONS,
         "moonshot" => MOONSHOT_REGIONS,
         "qwen" => QWEN_REGIONS,
         "minimax" => MINIMAX_REGIONS,
+        "zai" => ZAI_REGIONS,
+        "siliconflow" => SILICONFLOW_REGIONS,
         _ => &[],
     }
 }

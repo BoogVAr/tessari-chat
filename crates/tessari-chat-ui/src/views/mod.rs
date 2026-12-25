@@ -3,6 +3,8 @@
 mod chat_tree;
 mod cloud_actions;
 #[cfg(test)]
+mod cloud_catalog_window_tests;
+#[cfg(test)]
 mod cloud_manage_security_window_tests;
 #[cfg(test)]
 mod cloud_manage_window_tests;

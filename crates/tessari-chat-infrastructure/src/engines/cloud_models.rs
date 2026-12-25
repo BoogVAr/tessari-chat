@@ -366,6 +366,12 @@ pub async fn test_connection(input: &CloudFetchInput) -> Result<CloudTestOutcome
     let mut check_input = input.clone();
     check_input.timeouts.fetch = input.timeouts.check;
     match fetch_models(&check_input).await {
+        Ok(_) if tessari_chat_types::cloud_listing_is_public(&input.preset_id) => Ok(CloudTestOutcome {
+            status: CloudTestCategory::Unverified,
+            status_text: "Not verified: public model catalog".to_string(),
+            detail: "This provider serves its model list without checking the API key. Models are available to load; confirm your key with a short chat or in the provider console."
+                .to_string(),
+        }),
         Ok(res) => Ok(verified_outcome(&format!(
             "Provider listed {} model(s); the configured key was accepted.",
             res.models.len()

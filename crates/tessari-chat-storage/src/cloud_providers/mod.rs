@@ -22,4 +22,6 @@ pub(crate) fn keyspace_options() -> ::tessarikv::KeyspaceOptions {
 }
 
 #[cfg(test)]
+mod catalog_tests;
+#[cfg(test)]
 mod kimi_tests;
