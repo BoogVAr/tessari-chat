@@ -33,6 +33,12 @@ mod server_integrations_tests;
 pub mod server_state;
 #[cfg(test)]
 mod server_state_tests;
+pub mod sidebar_marquee;
+#[cfg(test)]
+mod sidebar_marquee_tests;
+pub mod sidebar_popover;
+#[cfg(test)]
+mod sidebar_popover_tests;
 pub mod tool_blocks;
 pub mod tool_diff;
 pub mod tool_icons;

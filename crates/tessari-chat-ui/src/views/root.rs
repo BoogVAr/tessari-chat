@@ -613,6 +613,7 @@ pub struct RootView {
     pub(crate) server_tool_search_synced: String,
     /// Scroll handle of the conversation column (auto-stick to the bottom).
     pub(crate) messages_scroll: gpui::ScrollHandle,
+    pub(crate) sidebar_marquee: crate::sidebar_marquee::MarqueeState,
     pub(crate) catalog_results_scroll: gpui::ScrollHandle,
     pub(crate) strata_variant_scroll: gpui::ScrollHandle,
     pub(crate) file_select_scroll: gpui::ScrollHandle,
@@ -828,6 +829,7 @@ impl RootView {
             server_search_synced: String::new(),
             server_tool_search_synced: String::new(),
             messages_scroll: gpui::ScrollHandle::default(),
+            sidebar_marquee: crate::sidebar_marquee::MarqueeState::default(),
             catalog_results_scroll: gpui::ScrollHandle::default(),
             strata_variant_scroll: gpui::ScrollHandle::default(),
             file_select_scroll: gpui::ScrollHandle::default(),

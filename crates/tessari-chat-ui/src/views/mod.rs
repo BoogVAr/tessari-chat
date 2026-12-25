@@ -51,6 +51,12 @@ mod settings_mcp_market_inputs;
 mod settings_mcp_tools_panel;
 mod settings_models_dir;
 mod sidebar;
+pub(crate) mod sidebar_marquee;
+#[cfg(test)]
+mod sidebar_marquee_window_tests;
+pub(crate) mod sidebar_popover;
+#[cfg(test)]
+mod sidebar_popover_window_tests;
 mod skills_view;
 mod stats;
 mod strata_family_view;

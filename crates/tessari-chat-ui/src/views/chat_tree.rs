@@ -212,8 +212,11 @@ fn chat_row(
     let renaming = this.state.renaming == Some(RenameSubject::Chat(chat_id));
     let indent = px(f32::from(depth) * 14.0);
 
+    let now = std::time::SystemTime::now();
+    let age_label = crate::sidebar_marquee::relative_age_label(now, chat.updated_at());
     h_flex()
         .id(SharedString::from(format!("chat-{chat_id}")))
+        .debug_selector(move || format!("chat-{chat_id}"))
         .role(Role::Button)
         .rounded(px(theme.radius_interactive))
         .px_3()
@@ -230,23 +233,41 @@ fn chat_row(
         .child(if renaming {
             rename_editor(this, theme, cx)
         } else {
+            let offset = super::sidebar_marquee::title_offset_for(this, chat_id);
             div()
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
                 .text_color(t.text_primary)
                 .text_sm()
-                .child(chat.title().to_string())
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .ml(px(-offset))
+                        .child(chat.title().to_string()),
+                )
                 .into_any_element()
         })
         .child(
             div()
+                .id(SharedString::from(format!("chat-age-{chat_id}")))
+                .debug_selector(move || format!("chat-age-{chat_id}"))
+                .flex_none()
+                .text_xs()
+                .text_color(t.text_secondary)
+                .whitespace_nowrap()
+                .child(age_label),
+        )
+        .child(
+            div()
                 .id(SharedString::from(format!("chat-rename-{chat_id}")))
+                .debug_selector(move || format!("chat-rename-{chat_id}"))
+                .flex_none()
                 .role(Role::Button)
                 .cursor_pointer()
                 .text_xs()
                 .text_color(t.text_secondary)
-                .child("✎")
+                .child("\u{270e}")
                 .on_click(cx.listener(move |this, _event, window, cx| {
                     this.begin_rename(RenameSubject::Chat(chat_id), window, cx);
                 })),
@@ -254,20 +275,28 @@ fn chat_row(
         .child(
             div()
                 .id(SharedString::from(format!("chat-del-{chat_id}")))
+                .debug_selector(move || format!("chat-del-{chat_id}"))
+                .flex_none()
                 .role(Role::Button)
                 .cursor_pointer()
                 .text_xs()
                 .text_color(t.text_secondary)
-                .child("✕")
+                .child("\u{2715}")
                 .on_click(cx.listener(move |this, _event, _window, cx| {
                     this.dispatch(Message::ConfirmDelete(DeleteSubject::Chat(chat_id)), cx);
                 })),
         )
+        .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+            super::sidebar_marquee::row_hover_changed(this, chat_id, *hovered, cx);
+        }))
         .on_click(cx.listener(move |this, _event, _window, cx| {
             // Selecting a conversation always returns to the Chats section.
             this.dispatch(Message::Nav(crate::app::NavSection::Chats), cx);
             this.dispatch(Message::SelectChat(chat_id), cx);
         }))
+        .children(super::sidebar_popover::row_popover_element(
+            this, chat_id, theme, cx,
+        ))
         .into_any_element()
 }
 
