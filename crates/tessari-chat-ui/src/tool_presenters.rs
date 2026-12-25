@@ -7,8 +7,10 @@ use serde_json::Value;
 
 use crate::tool_blocks::{CallStatus, ToolCallItem, ToolGroup};
 
+mod findings_model;
 mod table_model;
 
+pub use findings_model::{FindingRowModel, FindingsModel};
 pub use table_model::{TableCellModel, TableModel};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +64,7 @@ pub struct SourceModel {
 pub enum PresenterBody {
     None,
     Table(TableModel),
+    Findings(FindingsModel),
     Text(TextPreviewModel),
     Checklist(ChecklistModel),
     Questions(QaModel),
@@ -377,6 +380,10 @@ pub fn present_item(item: &ToolCallItem, expanded: bool) -> RowPresenter {
                 error_preview,
             };
         }
+        "NotebookEdit" => head_text_body(&item.output, if expanded { 20 } else { 1 }),
+        "ReportFindings" => {
+            return findings_model::present_report_findings(item, expanded, error_preview);
+        }
         "draw_table" => {
             let args = parse_json(&item.arguments);
             if item.status != CallStatus::Failed {
@@ -458,6 +465,10 @@ pub fn canonical_present_target(
         None
     }
 }
+
+#[cfg(test)]
+#[path = "tool_presenters_ext_tests.rs"]
+mod ext_tests;
 
 #[cfg(test)]
 #[path = "tool_presenters_table_tests.rs"]

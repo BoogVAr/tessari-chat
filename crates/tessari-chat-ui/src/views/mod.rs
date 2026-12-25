@@ -3,6 +3,8 @@
 mod chat_tree;
 mod command_palette_view;
 mod engines;
+#[cfg(test)]
+mod ext_tools_window_tests;
 mod mcp_actions;
 mod model_tab_views;
 mod models;
@@ -35,6 +37,7 @@ mod strata_family_view;
 #[cfg(test)]
 mod test_store;
 mod tool_blocks_view;
+mod tool_findings_view;
 mod tool_presenter_views;
 #[cfg(test)]
 mod tool_presenters_window_tests;

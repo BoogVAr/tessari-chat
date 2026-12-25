@@ -238,7 +238,7 @@ pub(crate) fn agent_system_prompt_for(
     parts.push(
         "Report only what tools confirmed; a failed or refused call changed nothing. Never end a turn right after a tool result: finish with a short answer on what you did and found.".to_string(),
     );
-    parts.push("Call draw_table (title optional, 1-12 columns, 1-100 rows) for tables instead of Markdown pipe tables.".to_string());
+    parts.push("Call draw_table for tables; NotebookEdit edits notebook cells by cell_id; ReportFindings reports review findings (max 32).".to_string());
     parts.push(tessari_chat_infrastructure::tools::DSH_TOOL_SECTIONS.join("\n"));
     if mode == ComposerMode::ReadOnly {
         parts.push("You are in Read only mode: inspect and answer, never modify files or run commands — write and bash tools are not available to you.".to_string());

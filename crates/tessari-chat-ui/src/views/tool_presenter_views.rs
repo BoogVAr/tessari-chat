@@ -346,6 +346,14 @@ pub(super) fn render_compact_body(
                 theme,
             ));
         }
+        PresenterBody::Findings(m) => {
+            return Some(super::tool_findings_view::render_findings_card(
+                m,
+                key,
+                format!("tool-findings-card-{key}"),
+                theme,
+            ));
+        }
         PresenterBody::None => return None,
         PresenterBody::Text(t) => {
             if t.lines.is_empty() {
@@ -419,6 +427,11 @@ pub(super) fn render_expanded_body(
         } => sources_card(items, *hidden_items, key, sel, theme, cx),
         PresenterBody::Table(m) => {
             return Some(super::tool_table_view::render_table_card(
+                m, key, sel, theme,
+            ));
+        }
+        PresenterBody::Findings(m) => {
+            return Some(super::tool_findings_view::render_findings_card(
                 m, key, sel, theme,
             ));
         }

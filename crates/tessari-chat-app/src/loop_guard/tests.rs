@@ -332,6 +332,31 @@ fn builtin_prompt_encourages_smaller_modules_for_large_writes_within_budget() {
 }
 
 #[test]
+fn notebook_and_findings_prompt_guidance_present_outside_chat_only() {
+    for mode in [
+        ComposerMode::ReadOnly,
+        ComposerMode::AskFirst,
+        ComposerMode::Auto,
+    ] {
+        let p = agent_system_prompt_for(mode, Some("/tmp/work-y")).unwrap_or_default();
+        assert!(
+            p.contains("NotebookEdit"),
+            "{mode:?} prompt mentions NotebookEdit"
+        );
+        assert!(
+            p.contains("ReportFindings"),
+            "{mode:?} prompt mentions ReportFindings"
+        );
+    }
+    let c =
+        agent_system_prompt_for(ComposerMode::ChatOnly, Some("/tmp/work-y")).unwrap_or_default();
+    assert!(
+        !c.contains("NotebookEdit") && !c.contains("ReportFindings"),
+        "Chat only prompt omits external tool guidance"
+    );
+}
+
+#[test]
 fn draw_table_prompt_guidance_present_in_non_chat_only_modes_only() {
     for mode in [
         ComposerMode::Auto,

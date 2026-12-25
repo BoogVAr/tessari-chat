@@ -7,11 +7,11 @@ fn kind_of(name: &str) -> Option<usize> {
         "bash" | "shell" | "run_command" | "pwsh" => 0,
         "read" | "read_image" | "read_file" => 1,
         "write" | "write_file" => 2,
-        "edit" | "edit_file" | "str_replace_editor" => 3,
+        "edit" | "edit_file" | "str_replace_editor" | "NotebookEdit" => 3,
         "glob" | "grep" | "find_files" | "search_in_files" => 4,
         "web_fetch" | "web_search" => 5,
         "subagent" | "subagent_fork" => 6,
-        "todo_write" | "present" => return None,
+        "todo_write" | "present" | "ReportFindings" => return None,
         _ => 7,
     })
 }
@@ -99,6 +99,8 @@ pub fn row_verb(name: &str) -> String {
         "list_subagent_models" => "Child models".to_string(),
         "workflow" => "Workflow".to_string(),
         "draw_table" => "Table".to_string(),
+        "NotebookEdit" => "Edit notebook".to_string(),
+        "ReportFindings" => "Report findings".to_string(),
         other => {
             let spaced = other.replace('_', " ");
             let mut chars = spaced.chars();
@@ -362,6 +364,20 @@ pub fn target_from_args(name: &str, arguments: &str) -> String {
                 }
             }
         }
+        "NotebookEdit" => {
+            let path = get_str(&value, "notebook_path")
+                .map(clean_excerpt)
+                .unwrap_or_else(|| "notebook".to_string());
+            match get_str(&value, "edit_mode").unwrap_or("replace") {
+                "insert" => format!("{path} (insert)"),
+                "delete" => format!("{path} (delete)"),
+                _ => path,
+            }
+        }
+        "ReportFindings" => match value.get("findings").and_then(Value::as_array) {
+            Some(f) => format!("{} findings", f.len()),
+            None => "findings".to_string(),
+        },
         other if other.starts_with("terminal_") => {
             target_or_fallback(&value, "sessionId", "terminal")
         }
