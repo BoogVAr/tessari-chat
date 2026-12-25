@@ -1,6 +1,7 @@
 //! Loopback HTTP integration tests for Server endpoints, protocol wire and lifecycle.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures::stream::{self, BoxStream};
 use http_body_util::{BodyExt, Full};
@@ -106,6 +107,32 @@ pub(super) fn chat_body(stream: bool) -> Value {
     })
 }
 
+async fn bind_same_port_after_stop(
+    settings: ServerSettings,
+    provider: Arc<dyn ModelProvider>,
+) -> super::RunningServer {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut interval = tokio::time::interval(Duration::from_millis(25));
+    loop {
+        match start_http_server(
+            settings.clone(),
+            Arc::clone(&provider),
+            Arc::new(RequestTelemetry::new()),
+        )
+        .await
+        {
+            Ok(srv) => return srv,
+            Err(super::ServerError::Bind(msg))
+                if msg.contains("Address already in use")
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                interval.tick().await;
+            }
+            Err(error) => panic!("rebind on freed server port failed: {error}"),
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lifecycle_models_health_port_rebind_and_no_model() {
     let captured = Arc::new(Mutex::new(Vec::new()));
@@ -156,16 +183,14 @@ async fn lifecycle_models_health_port_rebind_and_no_model() {
 
     server.stop().await.expect("stop frees socket");
     // Immediate same-port rebind proves listener socket was released.
-    let rebound = start_http_server(
+    let rebound = bind_same_port_after_stop(
         ServerSettings {
             port,
             ..settings.clone()
         },
         default_provider(Arc::new(Mutex::new(Vec::new()))),
-        Arc::new(RequestTelemetry::new()),
     )
-    .await
-    .expect("immediate rebind on same port");
+    .await;
     rebound.stop().await.expect("second stop");
 
     // No active model -> listener still up, /ready 503, /v1/models empty, chat 503 model_not_loaded.

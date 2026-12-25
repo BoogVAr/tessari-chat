@@ -372,6 +372,48 @@ impl LoopGuard {
     }
 }
 
+mod focus_keywords;
+
+pub(crate) const AUTO_TURN_TOOL_BUDGET: usize = 6;
+
+const FOCUS_CORE: [&str; 6] = ["read", "write", "edit", "glob", "grep", "bash"];
+
+pub(crate) fn focus_tools_for_turn(mode: ComposerMode, prompt: &str) -> Vec<ToolSpec> {
+    let pool = offered_tools_for_mode(mode);
+    if mode != ComposerMode::Auto {
+        return pool;
+    }
+    let lower = prompt.to_ascii_lowercase();
+    let mut scored: Vec<(usize, ToolSpec, u32)> = pool
+        .into_iter()
+        .enumerate()
+        .map(|(idx, spec)| {
+            let mut score: u32 = if FOCUS_CORE.contains(&spec.name.as_str()) {
+                20
+            } else {
+                4
+            };
+            if lower.contains(&spec.name.to_ascii_lowercase()) {
+                score = score.saturating_add(100);
+            }
+            for kw in focus_keywords::focus_keywords(&spec.name) {
+                if lower.contains(kw) {
+                    score = score.saturating_add(30);
+                }
+            }
+            (idx, spec, score)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+    scored
+        .into_iter()
+        .take(AUTO_TURN_TOOL_BUDGET)
+        .map(|(_, spec, _)| spec)
+        .collect()
+}
+
+#[cfg(test)]
+mod focus_tests;
 #[cfg(test)]
 mod tests;
 

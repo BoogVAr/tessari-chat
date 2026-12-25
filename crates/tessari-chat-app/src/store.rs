@@ -2635,6 +2635,7 @@ impl ChatStore for StorageStore {
                     None => (fallback.0.clone(), fallback.1.clone(), String::new()),
                 }
             };
+            let turn_prompt_for_tools = content.clone();
             if let Err(error) = chats
                 .append_message(chat_id, Role::User, content, attachments)
                 .await
@@ -2717,7 +2718,7 @@ impl ChatStore for StorageStore {
             use crate::loop_guard::{LoopGuard, LoopStop, RecoveryDecision};
             use std::sync::atomic::Ordering;
 
-            let offered_tools = crate::loop_guard::offered_tools_for_mode(mode);
+            let offered_tools = crate::loop_guard::focus_tools_for_turn(mode, &turn_prompt_for_tools);
             let declared_names: Vec<String> =
                 tessari_chat_infrastructure::tools::tool_specs()
                     .iter()
