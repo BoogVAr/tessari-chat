@@ -3552,6 +3552,10 @@ mod send_queue_window_tests;
 mod send_queue_popover_window_tests;
 
 #[cfg(test)]
+#[path = "menu_density_window_tests.rs"]
+mod menu_density_window_tests;
+
+#[cfg(test)]
 #[path = "mcp_market_window_tests.rs"]
 mod mcp_market_window_tests;
 

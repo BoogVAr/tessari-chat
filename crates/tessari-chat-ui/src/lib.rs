@@ -25,6 +25,9 @@ mod mcp_state_tests;
 pub mod mcp_tools_panel;
 #[cfg(test)]
 mod mcp_tools_panel_tests;
+pub mod menu_density;
+#[cfg(test)]
+mod menu_density_tests;
 pub mod model_tabs;
 pub mod provider_icons;
 pub mod send_queue;

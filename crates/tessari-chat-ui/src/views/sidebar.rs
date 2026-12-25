@@ -8,6 +8,10 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{h_flex, v_flex};
 
 use crate::app::Message;
+use crate::menu_density::{
+    bottom_row_height_px, card_gap_px, icon_label_gap_px, icon_slot_px, menu_container_gap_px,
+    more_row_height_px, nav_row_font_weight, outer_inset_px, right_slot_px, row_px_px,
+};
 use crate::theme::Theme;
 
 use super::RootView;
@@ -77,7 +81,11 @@ pub(super) fn sidebar(
 }
 
 fn bottom_nav_bar(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> impl IntoElement {
-    let mut col = v_flex().w_full().gap(px(theme.space_1));
+    let mut col = v_flex()
+        .id("bottom-nav-bar")
+        .debug_selector(|| "bottom-nav-bar".to_string())
+        .w_full()
+        .gap(px(menu_container_gap_px(theme)));
     for (section, label, icon) in crate::app::sidebar_primary_nav() {
         col = col.child(vertical_nav_row(this, label, icon, section, theme, cx));
     }
@@ -97,12 +105,14 @@ fn vertical_nav_row(
     let selected = this.state.nav == section;
     div()
         .id(gpui::SharedString::from(format!("bottom-nav-{label}")))
+        .debug_selector(move || format!("bottom-nav-row-{label}"))
         .role(Role::Button)
         .aria_label(label)
         .w_full()
         .rounded(px(theme.radius_interactive))
-        .px_3()
-        .py_2()
+        .px(px(row_px_px(theme)))
+        .h(px(bottom_row_height_px(theme)))
+        .font_weight(nav_row_font_weight(selected))
         .cursor_pointer()
         .text_sm()
         .bg(if selected {
@@ -113,17 +123,29 @@ fn vertical_nav_row(
         .text_color(t.text_primary)
         .child(
             h_flex()
+                .w_full()
                 .items_center()
-                .gap(px(theme.space_2))
+                .gap(px(icon_label_gap_px(theme)))
                 .child(
                     div()
-                        .text_xl()
-                        .w(px(20.0))
+                        .id(gpui::SharedString::from(format!("bottom-icon-el-{label}")))
+                        .debug_selector(move || format!("bottom-icon-{label}"))
+                        .text_sm()
+                        .w(px(icon_slot_px(theme)))
                         .flex_none()
                         .text_color(if selected { t.accent } else { t.text_secondary })
                         .child(icon),
                 )
-                .child(label),
+                .child(
+                    div()
+                        .id(gpui::SharedString::from(format!("bottom-label-el-{label}")))
+                        .debug_selector(move || format!("bottom-label-{label}"))
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(label),
+                ),
         )
         .on_click(cx.listener(move |this, _event, _window, cx| {
             this.dispatch(Message::Nav(section), cx);
@@ -139,12 +161,14 @@ fn more_block(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> gpu
             .any(|(section, _, _)| *section == this.state.nav);
     let row = div()
         .id("bottom-nav-more")
+        .debug_selector(|| "bottom-nav-more".to_string())
         .role(Role::Button)
         .aria_label("More")
         .w_full()
         .rounded(px(theme.radius_interactive))
-        .px_3()
-        .py_2()
+        .px(px(row_px_px(theme)))
+        .h(px(bottom_row_height_px(theme)))
+        .font_weight(nav_row_font_weight(active))
         .cursor_pointer()
         .text_sm()
         .bg(if active {
@@ -155,20 +179,38 @@ fn more_block(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> gpu
         .text_color(t.text_primary)
         .child(
             h_flex()
+                .w_full()
                 .items_center()
-                .gap(px(theme.space_2))
+                .gap(px(icon_label_gap_px(theme)))
                 .child(
                     div()
-                        .text_xl()
-                        .w(px(20.0))
+                        .id("more-trigger-icon-el")
+                        .debug_selector(|| "more-trigger-icon".to_string())
+                        .text_sm()
+                        .w(px(icon_slot_px(theme)))
                         .flex_none()
                         .text_color(if active { t.accent } else { t.text_secondary })
                         .child("\u{22ef}"),
                 )
-                .child(div().flex_1().child("More"))
                 .child(
                     div()
+                        .id("more-trigger-label-el")
+                        .debug_selector(|| "more-trigger-label".to_string())
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .child("More"),
+                )
+                .child(
+                    div()
+                        .id("more-trigger-chevron-el")
+                        .debug_selector(|| "more-trigger-chevron".to_string())
+                        .w(px(right_slot_px(theme)))
+                        .flex_none()
                         .text_xs()
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .text_color(t.text_secondary)
                         .child("\u{25b8}"),
                 ),
@@ -189,32 +231,36 @@ fn flyout_canvas(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> 
     let t = theme.colors;
     let mut menu_card = v_flex()
         .id("sidebar-more-menu")
+        .debug_selector(|| "sidebar-more-menu".to_string())
         .role(Role::Menu)
         .aria_label("More navigation")
         .w(px(188.0))
-        .rounded(px(theme.radius_card))
+        .rounded(px(theme.radius_interactive))
         .border_1()
         .border_color(t.border)
         .bg(t.surface_raised)
-        .p_1()
-        .gap(px(2.0))
+        .p(px(outer_inset_px(theme)))
+        .gap(px(card_gap_px(theme)))
         .on_mouse_down_out(cx.listener(|this, _event, _window, cx| {
             if this.state.sidebar_more_open {
                 this.dispatch(Message::CloseSidebarMore, cx);
             }
         }));
     for (section, label, icon) in crate::app::sidebar_more_nav() {
+        let selected = this.state.nav == section;
         menu_card = menu_card.child(
             div()
                 .id(gpui::SharedString::from(format!("more-item-{label}")))
+                .debug_selector(move || format!("more-item-{label}"))
                 .role(Role::MenuItem)
                 .aria_label(label)
                 .cursor_pointer()
                 .rounded(px(theme.radius_interactive))
-                .px_3()
-                .py_2()
+                .px(px(row_px_px(theme)))
+                .h(px(more_row_height_px(theme)))
+                .font_weight(nav_row_font_weight(selected))
                 .text_sm()
-                .bg(if this.state.nav == section {
+                .bg(if selected {
                     t.surface_hover
                 } else {
                     gpui::transparent_black()
@@ -222,10 +268,42 @@ fn flyout_canvas(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> 
                 .text_color(t.text_primary)
                 .child(
                     h_flex()
+                        .w_full()
                         .items_center()
-                        .gap(px(theme.space_2))
-                        .child(div().text_base().text_color(t.text_secondary).child(icon))
-                        .child(label),
+                        .gap(px(icon_label_gap_px(theme)))
+                        .child(
+                            div()
+                                .id(gpui::SharedString::from(format!("more-icon-el-{label}")))
+                                .debug_selector(move || format!("more-icon-{label}"))
+                                .text_sm()
+                                .w(px(icon_slot_px(theme)))
+                                .flex_none()
+                                .text_color(t.text_secondary)
+                                .child(icon),
+                        )
+                        .child(
+                            div()
+                                .id(gpui::SharedString::from(format!("more-label-el-{label}")))
+                                .debug_selector(move || format!("more-label-{label}"))
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .id(gpui::SharedString::from(format!("more-chevron-el-{label}")))
+                                .debug_selector(move || format!("more-chevron-{label}"))
+                                .w(px(right_slot_px(theme)))
+                                .flex_none()
+                                .text_xs()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(t.text_secondary)
+                                .child("\u{25b8}"),
+                        ),
                 )
                 .on_mouse_down(
                     gpui::MouseButton::Left,
