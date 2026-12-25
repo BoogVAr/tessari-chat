@@ -1,5 +1,7 @@
 //! tessari-chat constants: every magic value with its unit and reason.
 
+pub mod models_dir;
+
 /// Application display name.
 pub const APP_NAME: &str = "Tessari Chat";
 

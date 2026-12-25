@@ -38,6 +38,9 @@ mod store_mcp_market_tests;
 mod store_mcp_tests;
 #[cfg(test)]
 mod store_mcp_tool_prefs_tests;
+
+#[cfg(test)]
+mod store_models_dir_tests;
 mod subagents;
 pub(crate) mod tool_gate;
 mod workflow_bridge_util;

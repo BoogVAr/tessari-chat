@@ -97,6 +97,8 @@ pub struct AppSettings {
     /// its saved launch settings) after a restart so the context size and
     /// accelerators don't reset to defaults.
     pub last_model_path: String,
+    /// Custom models download/library folder (`""` = default `<data root>/models`; never moves DB or skills).
+    pub models_dir: String,
 }
 
 #[cfg(test)]
@@ -117,5 +119,24 @@ mod tests {
         assert_eq!(parsed.system_prompt, "Answer briefly.");
         assert_eq!(parsed.context.action, ContextFillAction::ExpandWindow);
         assert_eq!(parsed.defaults.effort, ComposerEffort::High);
+    }
+
+    #[test]
+    fn models_dir_defaults_empty_and_survives_json_roundtrip() {
+        let parsed: AppSettings = serde_json::from_str(r#"{"system_prompt":"hi"}"#)
+            .unwrap_or_else(|e| panic!("parse default settings: {e}"));
+        assert_eq!(
+            parsed.models_dir, "",
+            "missing models_dir defaults to empty (default folder)"
+        );
+        let custom = AppSettings {
+            models_dir: "/Volumes/ssd/models".to_string(),
+            ..Default::default()
+        };
+        let encoded = serde_json::to_string(&custom).unwrap_or_else(|e| panic!("encode: {e}"));
+        let decoded: AppSettings =
+            serde_json::from_str(&encoded).unwrap_or_else(|e| panic!("decode: {e}"));
+        assert_eq!(decoded.models_dir, "/Volumes/ssd/models");
+        assert_eq!(decoded, custom);
     }
 }

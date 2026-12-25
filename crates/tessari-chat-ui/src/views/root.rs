@@ -379,6 +379,14 @@ pub trait ChatStore: Send + Sync {
     > {
         Err("MCP per-tool settings unavailable".to_string())
     }
+    /// Validates and persists the models download folder override (`""` resets to default).
+    async fn models_dir_apply(&self, candidate: String) -> std::result::Result<String, String> {
+        let normalized = tessari_chat_constants::models_dir::validate_models_dir_input(&candidate)?;
+        let mut settings = self.load_app_settings().await;
+        settings.models_dir = normalized.clone();
+        self.save_app_settings(&settings).await?;
+        Ok(normalized)
+    }
     /// Runs MCP healthchecks (`All`, one `Id`, or one `Name` even when disabled).
     async fn mcp_test(
         &self,
