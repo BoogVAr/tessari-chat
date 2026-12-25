@@ -139,6 +139,37 @@ pub trait ChatStore: Send + Sync {
 
     /// Lists the installed-engines registry.
     async fn load_engines(&self) -> std::result::Result<Vec<crate::app::EngineItem>, String>;
+    /// Current local model server snapshot (status, settings, telemetry ring, snippets).
+    async fn server_snapshot(
+        &self,
+    ) -> std::result::Result<crate::server_state::ServerSnapshot, String> {
+        Ok(crate::server_state::ServerSnapshot::default())
+    }
+    /// Starts (or keeps running) the local model server with the given settings.
+    async fn server_start(
+        &self,
+        _settings: crate::server_state::ServerSettingsData,
+    ) -> std::result::Result<crate::server_state::ServerStatusData, String> {
+        Err("local model server is unavailable in this store".to_string())
+    }
+    /// Stops the local model server.
+    async fn server_stop(
+        &self,
+    ) -> std::result::Result<crate::server_state::ServerStatusData, String> {
+        Err("local model server is unavailable in this store".to_string())
+    }
+    /// Persists server settings (and applies them when running).
+    async fn server_save_settings(
+        &self,
+        _settings: crate::server_state::ServerSettingsData,
+    ) -> std::result::Result<(), String> {
+        Err("server settings persistence is unavailable in this store".to_string())
+    }
+    /// Clears the server Activity request ring and counters.
+    async fn server_clear_activity(&self) -> std::result::Result<(), String> {
+        Ok(())
+    }
+
     /// Loads the app settings row (defaults when absent).
     async fn load_app_settings(&self) -> crate::app_settings::AppSettings;
     /// Persists the app settings row.
@@ -407,6 +438,18 @@ pub struct RootView {
     pub(crate) selected_model_path: Option<String>,
     /// Online catalog search box.
     pub(crate) catalog_search_input: Entity<InputState>,
+    pub(crate) server_port_input: Entity<InputState>,
+    pub(crate) server_prefix_input: Entity<InputState>,
+    pub(crate) server_key_input: Entity<InputState>,
+    pub(crate) server_cors_input: Entity<InputState>,
+    pub(crate) server_search_input: Entity<InputState>,
+    pub(crate) server_tool_search_input: Entity<InputState>,
+    pub(crate) server_refreshing: bool,
+    pub(crate) server_seq_counter: u64,
+    pub(crate) server_polling_started: bool,
+    pub(crate) server_last_synced: [String; 4],
+    pub(crate) server_search_synced: String,
+    pub(crate) server_tool_search_synced: String,
     /// Scroll handle of the conversation column (auto-stick to the bottom).
     pub(crate) messages_scroll: gpui::ScrollHandle,
     pub(crate) catalog_results_scroll: gpui::ScrollHandle,
@@ -488,6 +531,69 @@ impl RootView {
             cx.new(|cx| InputState::new(window, cx).placeholder("Model name (e.g. qwen2.5)"));
         let catalog_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search models on Hugging Face…"));
+        let server_port_input = cx.new(|cx| InputState::new(window, cx).placeholder("48731"));
+        let server_prefix_input = cx.new(|cx| InputState::new(window, cx).placeholder("/v1"));
+        let server_key_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("API key (optional on loopback)"));
+        let server_cors_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Optional browser origin (e.g. http://localhost:3000)")
+        });
+        let server_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Client, model or request ID..."));
+        cx.subscribe(&server_port_input, |this, _i, _e: &InputEvent, cx| {
+            let v = this.server_port_input.read(cx).value().to_string();
+            this.server_last_synced[0] = v.clone();
+            this.dispatch(
+                Message::ServerDraftChanged(crate::server_state::ServerDraftField::Port, v),
+                cx,
+            );
+        })
+        .detach();
+        cx.subscribe(&server_prefix_input, |this, _i, _e: &InputEvent, cx| {
+            let v = this.server_prefix_input.read(cx).value().to_string();
+            this.server_last_synced[1] = v.clone();
+            this.dispatch(
+                Message::ServerDraftChanged(crate::server_state::ServerDraftField::Prefix, v),
+                cx,
+            );
+        })
+        .detach();
+        cx.subscribe(&server_key_input, |this, _i, _e: &InputEvent, cx| {
+            let v = this.server_key_input.read(cx).value().to_string();
+            this.server_last_synced[2] = v.clone();
+            this.dispatch(
+                Message::ServerDraftChanged(crate::server_state::ServerDraftField::ApiKey, v),
+                cx,
+            );
+        })
+        .detach();
+        cx.subscribe(&server_cors_input, |this, _i, _e: &InputEvent, cx| {
+            let v = this.server_cors_input.read(cx).value().to_string();
+            this.server_last_synced[3] = v.clone();
+            this.dispatch(
+                Message::ServerDraftChanged(crate::server_state::ServerDraftField::Cors, v),
+                cx,
+            );
+        })
+        .detach();
+        cx.subscribe(&server_search_input, |this, _i, _e: &InputEvent, cx| {
+            let v = this.server_search_input.read(cx).value().to_string();
+            this.server_search_synced = v.clone();
+            this.dispatch(Message::ServerSearchChanged(v), cx);
+        })
+        .detach();
+        let server_tool_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Find a tool..."));
+        cx.subscribe(
+            &server_tool_search_input,
+            |this, _i, _e: &InputEvent, cx| {
+                let v = this.server_tool_search_input.read(cx).value().to_string();
+                this.server_tool_search_synced = v.clone();
+                this.dispatch(Message::ServerToolSearchChanged(v), cx);
+            },
+        )
+        .detach();
         cx.subscribe(&context_custom, |this, _input, _event: &InputEvent, cx| {
             if this.state.context_custom_mode {
                 RootView::persist_launch_settings(this, cx);
@@ -527,6 +633,25 @@ impl RootView {
             remote_model_input,
             selected_model_path: None,
             catalog_search_input,
+            server_port_input,
+            server_prefix_input,
+            server_key_input,
+            server_cors_input,
+            server_search_input,
+            server_tool_search_input,
+            server_refreshing: false,
+            server_seq_counter: 0,
+            server_polling_started: false,
+            server_last_synced: vec![
+                "48731".to_string(),
+                "/v1".to_string(),
+                String::new(),
+                String::new(),
+            ]
+            .try_into()
+            .unwrap_or_else(|_| [String::new(), String::new(), String::new(), String::new()]),
+            server_search_synced: String::new(),
+            server_tool_search_synced: String::new(),
             messages_scroll: gpui::ScrollHandle::default(),
             catalog_results_scroll: gpui::ScrollHandle::default(),
             strata_variant_scroll: gpui::ScrollHandle::default(),
@@ -638,7 +763,11 @@ impl RootView {
             Message::SelectCatalogTab(tab) => Some(*tab),
             _ => None,
         };
+        let entered_server = matches!(&message, Message::Nav(crate::app::NavSection::Server));
         self.state.update(message);
+        if entered_server {
+            self.enter_server_page(cx);
+        }
         if let Some(tab) = selected_catalog_tab {
             match tab {
                 crate::model_tabs::ModelTab::Strata => {
@@ -3534,6 +3663,9 @@ impl RootView {
             crate::app::NavSection::Chats => conversation_view,
             crate::app::NavSection::Settings => {
                 super::settings::settings_panel(self, &theme, cx).into_any_element()
+            }
+            crate::app::NavSection::Server => {
+                super::server_view::server_panel(self, &theme, _window, cx).into_any_element()
             }
         };
 

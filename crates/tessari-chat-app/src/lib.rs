@@ -11,6 +11,7 @@ mod delegation_loop;
 mod error;
 mod loop_guard;
 pub mod runtime;
+mod server_bridge;
 pub mod store;
 mod subagents;
 pub(crate) mod tool_gate;

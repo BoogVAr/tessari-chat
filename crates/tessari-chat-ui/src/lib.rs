@@ -8,6 +8,9 @@ mod app;
 pub mod app_settings;
 pub mod commands;
 pub mod model_tabs;
+pub mod server_state;
+#[cfg(test)]
+mod server_state_tests;
 pub mod tool_blocks;
 pub mod tool_diff;
 pub mod tool_icons;
@@ -20,6 +23,11 @@ pub use app::{
 };
 pub use app_settings::{AppSettings, ComposerDefaults, ContextFillAction, ContextSettings};
 pub use error::{Error, Result};
+pub use server_state::{
+    ActivityFilter, ActivityRowStatus, ActivityStatsData, ConnectTab, RequestRowData,
+    ServerDraftField, ServerSettingsData, ServerSnapshot, ServerSnippetsData, ServerStatusData,
+    ServerTab,
+};
 pub use user_questions::{
     UserQuestionAnswer, UserQuestionCard, UserQuestionItem, UserQuestionOption, UserQuestionPrompt,
 };

@@ -170,6 +170,8 @@ pub struct AppState {
     pub engine_label: Option<String>,
     /// Sidebar navigation.
     pub nav: NavSection,
+    /// Local model Server page state.
+    pub server: crate::server_state::ServerPageState,
     /// Discovered models (library view).
     pub models: Vec<crate::views::ModelListItem>,
     /// Models discovered at least once.
@@ -435,6 +437,8 @@ pub enum NavSection {
     Skills,
     /// App settings: context compaction, system prompt, defaults.
     Settings,
+    /// Local model HTTP server and client integrations.
+    Server,
 }
 
 /// Which settings screen is shown in the Settings section.
@@ -711,6 +715,25 @@ pub enum Message {
     EngineLabel(String),
     /// Sidebar navigation changed.
     Nav(NavSection),
+    SelectServerTab(crate::server_state::ServerTab),
+    ServerFilterChanged(crate::server_state::ActivityFilter),
+    ServerSearchChanged(String),
+    ServerToolSearchChanged(String),
+    SelectServerRequest(u64),
+    SetServerConnectModal(bool),
+    ServerConnectTabChanged(crate::server_state::ConnectTab),
+    ToggleServerAdvanced,
+    ServerDraftChanged(crate::server_state::ServerDraftField, String),
+    ServerLanDraftToggled,
+    ServerAutoStartDraftToggled,
+    ServerSnapshotLoaded {
+        seq: u64,
+        snapshot: Box<crate::server_state::ServerSnapshot>,
+    },
+    ServerBusyChanged(bool),
+    ServerActionError(Option<String>),
+    ServerActionNotice(Option<String>),
+    ServerSaveCompleted,
     /// Models discovered.
     ModelsLoaded(Vec<crate::views::ModelListItem>),
     /// A model load started.
@@ -914,6 +937,44 @@ impl AppState {
             Message::Nav(nav) => {
                 self.nav = nav;
                 self.sidebar_more_open = false;
+            }
+            Message::SelectServerTab(tab) => self.server.tab = tab,
+            Message::ServerFilterChanged(filter) => self.server.filter = filter,
+            Message::ServerSearchChanged(q) => self.server.query = q,
+            Message::ServerToolSearchChanged(q) => self.server.tool_query = q,
+            Message::SelectServerRequest(seq) => self.server.selected_seq = Some(seq),
+            Message::SetServerConnectModal(open) => self.server.connect_modal_open = open,
+            Message::ServerConnectTabChanged(tab) => self.server.connect_tab = tab,
+            Message::ToggleServerAdvanced => {
+                self.server.advanced_open = !self.server.advanced_open;
+            }
+            Message::ServerDraftChanged(field, value) => {
+                self.server.update_draft_field(field, value);
+            }
+            Message::ServerLanDraftToggled => {
+                self.server.draft_share_lan = !self.server.draft_share_lan;
+                self.server.dirty_config = true;
+            }
+            Message::ServerAutoStartDraftToggled => {
+                self.server.draft_auto_start = !self.server.draft_auto_start;
+                self.server.dirty_config = true;
+            }
+            Message::ServerSnapshotLoaded { seq, snapshot } => {
+                self.server.apply_snapshot(seq, snapshot);
+            }
+            Message::ServerBusyChanged(busy) => self.server.busy = busy,
+            Message::ServerActionError(err) => {
+                self.server.error = err;
+                self.server.notice = None;
+            }
+            Message::ServerActionNotice(n) => {
+                self.server.notice = n;
+                self.server.error = None;
+            }
+            Message::ServerSaveCompleted => {
+                self.server.dirty_config = false;
+                self.server.error = None;
+                self.server.notice = Some("Server settings saved".to_string());
             }
             Message::ModelsLoaded(models) => {
                 self.models = models;
@@ -1390,11 +1451,12 @@ pub fn sidebar_primary_nav() -> [(NavSection, &'static str, &'static str); 4] {
 }
 
 /// Sections moved under the bottom bar `More` popup menu.
-pub fn sidebar_more_nav() -> [(NavSection, &'static str, &'static str); 3] {
+pub fn sidebar_more_nav() -> [(NavSection, &'static str, &'static str); 4] {
     [
         (NavSection::Chats, "Chats", "\u{25a4}"),
         (NavSection::Engines, "Engines", "\u{25a3}"),
         (NavSection::Skills, "Skills", "\u{2692}"),
+        (NavSection::Server, "Server", "\u{25a5}"),
     ]
 }
 
@@ -1901,7 +1963,16 @@ mod tests {
         let more = sidebar_more_nav();
         assert_eq!(
             more.map(|(s, _, _)| s),
-            [NavSection::Chats, NavSection::Engines, NavSection::Skills]
+            [
+                NavSection::Chats,
+                NavSection::Engines,
+                NavSection::Skills,
+                NavSection::Server
+            ]
+        );
+        assert_eq!(
+            more.map(|(_, label, _)| label),
+            ["Chats", "Engines", "Skills", "Server"]
         );
 
         let mut state = AppState::default();
@@ -1915,6 +1986,11 @@ mod tests {
         state.update(Message::Nav(NavSection::Skills));
         assert!(!state.sidebar_more_open);
         assert_eq!(state.nav, NavSection::Skills);
+        state.update(Message::ToggleSidebarMore);
+        assert!(state.sidebar_more_open);
+        state.update(Message::Nav(NavSection::Server));
+        assert_eq!(state.nav, NavSection::Server);
+        assert!(!state.sidebar_more_open);
         state.update(Message::ToggleSidebarMore);
         state.update(Message::CloseSidebarMore);
         assert!(!state.sidebar_more_open);

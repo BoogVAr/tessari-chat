@@ -9,6 +9,13 @@ mod monitor;
 mod root;
 mod search;
 mod search_options;
+mod server_actions;
+mod server_activity;
+mod server_config;
+mod server_connect;
+mod server_view;
+#[cfg(test)]
+mod server_window_tests;
 mod settings;
 mod sidebar;
 mod skills_view;

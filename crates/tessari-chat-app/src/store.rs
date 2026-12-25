@@ -548,6 +548,7 @@ pub struct StorageStore {
     engine: Arc<dyn Engine>,
     engine_id: EngineId,
     active: Arc<tokio::sync::RwLock<ActiveEngine>>,
+    server_manager: Arc<tessari_chat_infrastructure::server::ServerManager>,
     discovery: tessari_chat_infrastructure::models_discovery::ModelDiscovery,
     /// Set by `cancel_reply`: the in-flight stream worker sees it between
     /// engine events, drops the engine stream (cancelling the request) and
@@ -725,17 +726,22 @@ impl StorageStore {
             .unwrap_or_else(|| PathBuf::from("events.log"));
         let slot_engine = engine.clone();
         let slot_id = engine_id.clone();
+        let active = Arc::new(tokio::sync::RwLock::new(ActiveEngine {
+            engine: Some(slot_engine),
+            id: slot_id,
+            label: label.clone(),
+        }));
+        let server_manager = Arc::new(tessari_chat_infrastructure::server::ServerManager::new(
+            crate::server_bridge::provider_from_active(Arc::clone(&active)),
+        ));
         Self {
             services,
             engines_root,
             skill_dirs,
             engine,
             engine_id,
-            active: Arc::new(tokio::sync::RwLock::new(ActiveEngine {
-                engine: Some(slot_engine),
-                id: slot_id,
-                label,
-            })),
+            active,
+            server_manager,
             discovery,
             reply_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             tool_approval: Arc::new(tokio::sync::Mutex::new(None)),
@@ -813,9 +819,24 @@ impl StorageStore {
         .await)
     }
 
+    /// Starts the local model server at launch when `server_settings.auto_start` is set.
+    pub async fn autostart_server(&self) -> std::result::Result<(), String> {
+        let settings_service = self.services.settings.clone();
+        let mgr = self.server_manager.clone();
+        bridge(async move {
+            let cfg = crate::server_bridge::load_settings(&settings_service).await;
+            if cfg.auto_start {
+                mgr.start(cfg).await.map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
     /// Graceful shutdown: unloads the active engine so its server process
     /// (llama.cpp / MLX sidecar child) is terminated before the app exits.
     pub async fn shutdown(&self) -> std::result::Result<(), String> {
+        let _ = self.server_manager.stop().await;
         crate::subagents::shared_subagents().cancel_all();
         tessari_chat_infrastructure::tools::shutdown_all_terminals_and_jobs();
         <Self as ChatStore>::unload_model(self).await
@@ -1080,6 +1101,78 @@ impl StorageStore {
 
 #[async_trait::async_trait]
 impl ChatStore for StorageStore {
+    async fn server_snapshot(
+        &self,
+    ) -> std::result::Result<tessari_chat_ui::ServerSnapshot, String> {
+        let mgr = self.server_manager.clone();
+        let settings_service = self.services.settings.clone();
+        let active = self.active.clone();
+        bridge(async move {
+            let cfg = crate::server_bridge::load_settings(&settings_service).await;
+            let context_window = {
+                let slot = active.read().await;
+                slot.engine.as_ref().and_then(|e| e.context_window())
+            };
+            Ok(crate::server_bridge::build_snapshot(&mgr, &cfg, context_window).await)
+        })
+        .await
+    }
+
+    async fn server_start(
+        &self,
+        settings: tessari_chat_ui::ServerSettingsData,
+    ) -> std::result::Result<tessari_chat_ui::ServerStatusData, String> {
+        let cfg = crate::server_bridge::to_infra_settings(settings);
+        cfg.validate().map_err(|e| e.to_string())?;
+        let mgr = self.server_manager.clone();
+        let settings_service = self.services.settings.clone();
+        bridge(async move {
+            settings_service
+                .set("server_settings", &cfg)
+                .await
+                .map_err(|e| e.to_string())?;
+            mgr.start(cfg)
+                .await
+                .map(crate::server_bridge::to_ui_status)
+                .map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    async fn server_stop(&self) -> std::result::Result<tessari_chat_ui::ServerStatusData, String> {
+        let mgr = self.server_manager.clone();
+        bridge(async move {
+            mgr.stop().await.map_err(|e| e.to_string())?;
+            Ok(crate::server_bridge::to_ui_status(mgr.status().await))
+        })
+        .await
+    }
+
+    async fn server_save_settings(
+        &self,
+        settings: tessari_chat_ui::ServerSettingsData,
+    ) -> std::result::Result<(), String> {
+        let cfg = crate::server_bridge::to_infra_settings(settings);
+        cfg.validate().map_err(|e| e.to_string())?;
+        let mgr = self.server_manager.clone();
+        let settings_service = self.services.settings.clone();
+        bridge(async move {
+            settings_service
+                .set("server_settings", &cfg)
+                .await
+                .map_err(|e| e.to_string())?;
+            if mgr.status().await.running {
+                mgr.start(cfg).await.map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn server_clear_activity(&self) -> std::result::Result<(), String> {
+        self.server_manager.telemetry().clear();
+        Ok(())
+    }
     async fn load_chats(&self) -> std::result::Result<Vec<Chat>, String> {
         self.services
             .chats

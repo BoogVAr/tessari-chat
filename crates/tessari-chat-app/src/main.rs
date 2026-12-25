@@ -297,6 +297,15 @@ fn main() -> Result<()> {
             .with_folder("/opt/work/llms/strata/models"),
     ));
 
+    {
+        let auto_store = store.clone();
+        let _autostart_handle = tessari_chat_app::tokio_runtime().spawn(async move {
+            if let Err(err) = auto_store.autostart_server().await {
+                eprintln!("server auto-start failed: {err}");
+            }
+        });
+    }
+
     gpui_platform::application().run(move |cx: &mut gpui::App| {
         gpui_component::init(cx);
         // The component library boots its theme in LIGHT mode; the app is
