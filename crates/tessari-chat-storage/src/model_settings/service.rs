@@ -174,6 +174,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn turbo_kv_strings_round_trip_service() {
+        let service = service();
+        let mut rec = record("/models/turbo.gguf");
+        rec.cache_k = "turbo3".to_string();
+        rec.cache_v = "turbo4".to_string();
+        service.save(&rec).await.expect("save turbo settings");
+        let got = service
+            .get("/models/turbo.gguf")
+            .await
+            .expect("get ok")
+            .expect("row present");
+        assert_eq!(got.cache_k, "turbo3");
+        assert_eq!(got.cache_v, "turbo4");
+    }
+
+    #[tokio::test]
     async fn prune_drops_rows_with_missing_files() {
         let service = service();
         let mut present = record("/tmp");

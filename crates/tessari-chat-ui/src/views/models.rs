@@ -743,9 +743,10 @@ pub(super) fn active_model_panel(
         h_flex()
             .gap(px(theme.space_2))
             .items_center()
+            .flex_wrap()
             .child(caption(
                 "KV",
-                "Conversation memory (KV cache) format: Q8/Q4 store it smaller at a small quality cost. Flash = faster attention for long contexts. Full RAM = whole model resident in RAM, no SSD paging.",
+                "Conversation memory (KV cache) format: Q8/Q4 store it smaller at a small quality cost; turbo3/turbo4 use the TurboQuant engine. Flash = faster attention; Full RAM = whole model resident in RAM.",
                 theme,
             ))
             .child(accelerator_chip(
@@ -774,6 +775,24 @@ pub(super) fn active_model_panel(
                 theme,
                 cx,
                 |this| this.kv_cache = CacheType::Q4_0,
+            ))
+            .child(accelerator_chip(
+                this,
+                "kv-turbo3",
+                "turbo3",
+                this.kv_cache == CacheType::Turbo3,
+                theme,
+                cx,
+                |this| this.kv_cache = CacheType::Turbo3,
+            ))
+            .child(accelerator_chip(
+                this,
+                "kv-turbo4",
+                "turbo4",
+                this.kv_cache == CacheType::Turbo4,
+                theme,
+                cx,
+                |this| this.kv_cache = CacheType::Turbo4,
             ))
             .child(accelerator_chip(
                 this,
@@ -1413,6 +1432,7 @@ fn accelerator_chip(
     let t = theme.colors;
     div()
         .id(id)
+        .debug_selector(move || id.to_string())
         .role(Role::Button)
         .rounded(px(theme.radius_interactive))
         .px_2p5()
@@ -1432,3 +1452,7 @@ fn accelerator_chip(
             cx.notify();
         }))
 }
+
+#[cfg(test)]
+#[path = "models_kv_window_tests.rs"]
+mod kv_window_tests;

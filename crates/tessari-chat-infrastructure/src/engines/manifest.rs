@@ -19,6 +19,11 @@ use super::install::{
 use crate::Error;
 use tessari_chat_constants::SMOKE_RUN_TIMEOUT_SECS;
 
+use super::manifest_turboquant::turboquant_asset_name_for;
+pub use super::manifest_turboquant::{
+    llama_candidate_provider_ids, parse_sha256_digest, pick_turboquant_release, GhAsset, GhRelease,
+};
+
 /// Raw conf-repo base carrying the backend manifests.
 const CONF_RAW_BASE: &str =
     "https://raw.githubusercontent.com/AtomicBot-ai/atomic-chat-conf/main/backends";
@@ -39,6 +44,9 @@ pub struct ManifestRelease {
     /// True when the archive must be extracted whole (strata-poly ships
     /// runtime `metal/` resources next to its binary).
     pub whole_archive: bool,
+    /// True when sha256 came from GitHub's immutable release digest: mismatch
+    /// must abort and delete the archive rather than warn and continue.
+    pub strict_checksum: bool,
 }
 
 /// The TurboQuant provider id in our engines registry.
@@ -195,9 +203,33 @@ async fn fetch_manifest<T: for<'de> Deserialize<'de>>(name: &str) -> Result<T, E
         .map_err(|error| Error::Http(format!("manifest {name} parse: {error}")))
 }
 
-/// Resolves the newest TurboQuant build for this platform: the public
-/// AtomicBot-ai fork of llama.cpp with the TurboQuant KV backend.
+/// Resolves the newest TurboQuant build for this platform from the fork's
+/// GitHub releases (max numeric `b<N>` base + semver tie-break, sha256 from
+/// GitHub `digest`). Falls back to `turboquant-manifest.json` ONLY when the
+/// GitHub API request fails or yields no matching non-draft platform release.
 pub async fn turboquant_release() -> Result<ManifestRelease, Error> {
+    if let Ok(response) = reqwest::Client::new()
+        .get(
+            "https://api.github.com/repos/AtomicBot-ai/atomic-llama-cpp-turboquant/releases?per_page=20",
+        )
+        .header(reqwest::header::USER_AGENT, "tessari-chat")
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+    {
+        if response.status().is_success() {
+            if let Ok(releases) = response.json::<Vec<GhRelease>>().await {
+                let asset_name = turboquant_asset_name_for(turboquant_platform());
+                if let Some(release) = pick_turboquant_release(&releases, &asset_name) {
+                    return Ok(release);
+                }
+            }
+        }
+    }
+    legacy_turboquant_release().await
+}
+
+async fn legacy_turboquant_release() -> Result<ManifestRelease, Error> {
     let manifest: TurboquantManifest = fetch_manifest("turboquant-manifest.json").await?;
     let platform = turboquant_platform();
     let backend = manifest
@@ -215,6 +247,7 @@ pub async fn turboquant_release() -> Result<ManifestRelease, Error> {
         sha256: None,
         executable: server_binary_name().to_string(),
         whole_archive: false,
+        strict_checksum: false,
     })
 }
 
@@ -239,6 +272,7 @@ pub async fn prism_release() -> Result<ManifestRelease, Error> {
                 sha256: asset.sha256.clone(),
                 executable: server_binary_name().to_string(),
                 whole_archive: false,
+                strict_checksum: false,
             });
         }
     }
@@ -272,6 +306,7 @@ pub async fn atomic_engine_release() -> Result<ManifestRelease, Error> {
                     .clone()
                     .unwrap_or_else(|| "strata-poly".to_string()),
                 whole_archive: true,
+                strict_checksum: false,
             });
         }
     }
@@ -320,19 +355,12 @@ pub async fn install_manifest_engine(
 
     let archive_path = downloads.join(&release.asset_name);
     download_file(&release.asset_url, &archive_path).await?;
-    // A manifest checksum mismatch is a warning, not a failure: measured on
-    // 2026-12-23 against the live Prism manifest, whose sha256 is stale while
-    // the downloaded binary is the genuine tagged build (commit matches the
-    // manifest). The smoke run below is the executable-integrity control;
-    // the checksum mismatch is recorded in the version evidence.
+    // Non-strict legacy manifests (Prism) keep warn-and-continue on stale sha256
+    // (measured 2026-12-23); strict GitHub-digest releases abort and delete the
+    // bad archive before any extraction.
     let mut checksum_note = String::new();
-    if let Some(expected) = &release.sha256 {
-        match verify_sha256(&archive_path, expected) {
-            Ok(()) => {}
-            Err(mismatch) => {
-                checksum_note = format!("; manifest checksum stale ({mismatch})");
-            }
-        }
+    if let Some(note) = check_download_checksum(&archive_path, release)? {
+        checksum_note = note;
     }
 
     let version_line = if release.whole_archive {
@@ -380,6 +408,31 @@ pub async fn install_manifest_engine(
 }
 
 /// Verifies the downloaded archive against the manifest's SHA-256.
+/// Returns a warning note for non-strict mismatch; strict mismatch removes file.
+pub fn check_download_checksum(
+    archive_path: &Path,
+    release: &ManifestRelease,
+) -> Result<Option<String>, Error> {
+    let Some(expected) = &release.sha256 else {
+        return Ok(None);
+    };
+    match verify_sha256(archive_path, expected) {
+        Ok(()) => Ok(None),
+        Err(mismatch) => {
+            if release.strict_checksum {
+                std::fs::remove_file(archive_path).map_err(|io_err| {
+                    Error::Io(format!(
+                        "{mismatch}; failed to delete bad archive: {io_err}"
+                    ))
+                })?;
+                Err(Error::Io(format!("{mismatch}; unverified archive deleted")))
+            } else {
+                Ok(Some(format!("; manifest checksum stale ({mismatch})")))
+            }
+        }
+    }
+}
+
 fn verify_sha256(path: &Path, expected: &str) -> Result<(), Error> {
     use sha2::Digest as _;
     let bytes = std::fs::read(path)

@@ -4,6 +4,7 @@ mod echo;
 mod install;
 mod llamacpp;
 pub mod manifest;
+mod manifest_turboquant;
 mod mlx;
 mod openai;
 pub mod paths;

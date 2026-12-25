@@ -291,6 +291,38 @@ mod tests {
     }
 
     #[test]
+    fn server_args_encode_turbo_kv_flags() {
+        use tessari_chat_core::engines::CacheType;
+        let model = std::env::temp_dir().join(format!("tessari-turbo-{}.gguf", std::process::id()));
+        std::fs::write(&model, b"gguf").unwrap();
+        for (kv, expected) in [(CacheType::Turbo3, "turbo3"), (CacheType::Turbo4, "turbo4")] {
+            let mut engine = LlamaCppEngine::new(
+                tessari_chat_types::EngineId::new("tq"),
+                "/bin/llama-server",
+                &model,
+                47996,
+            )
+            .unwrap();
+            let mut p = MemoryPlacement::balanced();
+            p.cache_type_k = kv;
+            p.cache_type_v = kv;
+            p.flash_attention = true;
+            engine.placement = p;
+            let args = engine.server_args();
+            let flag_val = |name: &str| {
+                args.iter()
+                    .position(|arg| arg == name)
+                    .and_then(|i| args.get(i + 1))
+                    .map(String::as_str)
+            };
+            assert_eq!(flag_val("--cache-type-k"), Some(expected));
+            assert_eq!(flag_val("--cache-type-v"), Some(expected));
+            assert!(args.iter().any(|a| a == "--flash-attn"));
+        }
+        std::fs::remove_file(&model).ok();
+    }
+
+    #[test]
     fn server_args_encode_drafter() {
         let model = std::env::temp_dir().join(format!("tessari-draft-{}.gguf", std::process::id()));
         std::fs::write(&model, b"gguf").unwrap();

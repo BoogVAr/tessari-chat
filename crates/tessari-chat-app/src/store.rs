@@ -1029,6 +1029,14 @@ fn cache_flag(cache_type: tessari_chat_core::engines::CacheType) -> &'static str
     cache_type.as_flag_value()
 }
 
+fn turbo_kv_failure_hint(turbo_kv: bool) -> &'static str {
+    if turbo_kv {
+        " - TurboQuant engine is required for turbo3/turbo4 KV cache (check turboquant install or network)"
+    } else {
+        ""
+    }
+}
+
 fn settings_from_record(
     record: tessari_chat_storage::model_settings::ModelSettingsRecord,
 ) -> Option<tessari_chat_ui::ModelLoadSettings> {
@@ -1049,6 +1057,8 @@ fn settings_from_record(
     let cache = |value: &str| match value {
         "q8_0" => Some(tessari_chat_core::engines::CacheType::Q8_0),
         "q4_0" => Some(tessari_chat_core::engines::CacheType::Q4_0),
+        "turbo3" => Some(tessari_chat_core::engines::CacheType::Turbo3),
+        "turbo4" => Some(tessari_chat_core::engines::CacheType::Turbo4),
         "f16" => Some(tessari_chat_core::engines::CacheType::F16),
         _ => None,
     };
@@ -2071,8 +2081,13 @@ impl ChatStore for StorageStore {
                         .flatten()
                         .unwrap_or_default()
                         .gguf_engine;
+                    let turbo_kv = accelerators.kv_cache.is_turbo();
+                    let provider_ids =
+                        tessari_chat_infrastructure::engines::manifest::llama_candidate_provider_ids(
+                            turbo_kv, &preferred,
+                        );
                     let mut candidates: Vec<PathBuf> = Vec::new();
-                    for id in [preferred.as_str(), "llama.cpp", "turboquant", "prism"] {
+                    for id in &provider_ids {
                         if id.is_empty() {
                             continue;
                         }
@@ -2082,12 +2097,49 @@ impl ChatStore for StorageStore {
                             }
                         }
                     }
-                    if let Some(fallback) = llama_server_binary() {
-                        if !candidates.contains(&fallback) {
-                            candidates.push(fallback);
+                    if !turbo_kv {
+                        if let Some(fallback) = llama_server_binary() {
+                            if !candidates.contains(&fallback) {
+                                candidates.push(fallback);
+                            }
                         }
                     }
-                    if candidates.is_empty() {
+                    // Turbo KV needs the TurboQuant binary up front: stock and
+                    // Prism builds reject turbo3/turbo4 after a slow start.
+                    if turbo_kv && candidates.is_empty() {
+                        record_event(
+                            &event_log,
+                            &log_file,
+                            "load",
+                            "auto-installing turboquant: turbo KV cache chip requested",
+                        );
+                        let release =
+                            tessari_chat_infrastructure::engines::manifest::turboquant_release()
+                                .await
+                                .map_err(|error| error.to_string())?;
+                        let installed =
+                            tessari_chat_infrastructure::engines::manifest::install_manifest_engine(
+                                "turboquant", &release, &engines_root,
+                            )
+                            .await
+                            .map_err(|error| error.to_string())?;
+                        engines_service
+                            .register(
+                                "turboquant".to_string(),
+                                tessari_chat_storage::engines::EngineKind::Language,
+                                installed.tag.clone(),
+                                installed.install_path.to_string_lossy().into_owned(),
+                                release.asset_url.clone(),
+                            )
+                            .await
+                            .map_err(|error| error.to_string())?;
+                        candidates.push(
+                            installed.install_path.join("bin").join(
+                                tessari_chat_infrastructure::engines::server_binary_name(),
+                            ),
+                        );
+                    }
+                    if candidates.is_empty() && !turbo_kv {
                         // Nothing installed anywhere: the newest known
                         // prebuilt stock llama.cpp is installed automatically.
                         let release =
@@ -2214,7 +2266,7 @@ impl ChatStore for StorageStore {
                     // the signature of tensor types only Prism loads (Bonsai).
                     // Prism is small: install it and try once, so an unknown
                     // quant "just works" without a trip to the Engines page.
-                    if engine.is_none() && last_error.contains("failed to load model") {
+                    if engine.is_none() && !turbo_kv && last_error.contains("failed to load model") {
                         let prism_tried = candidates
                             .iter()
                             .any(|binary| binary.to_string_lossy().contains("prism"));
@@ -2268,7 +2320,9 @@ impl ChatStore for StorageStore {
                         }
                     }
                     let Some(engine) = engine else {
-                        let hint = if last_error.contains("failed to load model") {
+                        let hint = if turbo_kv {
+                            turbo_kv_failure_hint(true)
+                        } else if last_error.contains("failed to load model") {
                             " — this build cannot read the model's tensor types; install Prism (Engines page) for Bonsai models"
                         } else {
                             ""
@@ -3662,6 +3716,45 @@ mod load_routing_tests {
                 "off".to_string()
             ])
         );
+    }
+
+    #[test]
+    fn turbo_kv_settings_round_trip_strings_and_hint() {
+        use tessari_chat_core::engines::CacheType;
+        let base = tessari_chat_storage::model_settings::ModelSettingsRecord {
+            model_path: "/tmp/model.gguf".to_string(),
+            preset: "balanced".to_string(),
+            context_k: 16,
+            gpu_layers: "all".to_string(),
+            threads: 0,
+            mlock: false,
+            draft_model_path: None,
+            draft_max_tokens: 3,
+            cache_k: "turbo3".to_string(),
+            cache_v: "turbo3".to_string(),
+            flash_attn: false,
+            ssd_spill: true,
+            moe_cache_mib: 0,
+            experts_in_ram: false,
+            drafting: "mtp".to_string(),
+        };
+        let s3 = super::settings_from_record(base.clone()).expect("turbo3 record accepted");
+        assert_eq!(s3.kv_cache, CacheType::Turbo3);
+        assert_eq!(super::cache_flag(s3.kv_cache), "turbo3");
+
+        let mut t4 = base.clone();
+        t4.cache_k = "turbo4".to_string();
+        t4.cache_v = "turbo4".to_string();
+        let s4 = super::settings_from_record(t4).expect("turbo4 record accepted");
+        assert_eq!(s4.kv_cache, CacheType::Turbo4);
+        assert_eq!(super::cache_flag(s4.kv_cache), "turbo4");
+
+        let mut unknown = base;
+        unknown.cache_k = "turbo9".to_string();
+        assert!(super::settings_from_record(unknown).is_none());
+
+        assert!(super::turbo_kv_failure_hint(true).contains("TurboQuant"));
+        assert!(super::turbo_kv_failure_hint(false).is_empty());
     }
 
     #[test]

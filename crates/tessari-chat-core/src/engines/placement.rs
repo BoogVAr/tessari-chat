@@ -34,6 +34,10 @@ pub enum CacheType {
     Q8_0,
     /// 4-bit quantized cache.
     Q4_0,
+    /// TurboQuant 3-bit conversation cache (TurboQuant fork only).
+    Turbo3,
+    /// TurboQuant 4-bit conversation cache (TurboQuant fork only).
+    Turbo4,
 }
 
 impl CacheType {
@@ -43,17 +47,30 @@ impl CacheType {
             CacheType::F16 => "f16",
             CacheType::Q8_0 => "q8_0",
             CacheType::Q4_0 => "q4_0",
+            CacheType::Turbo3 => "turbo3",
+            CacheType::Turbo4 => "turbo4",
         }
     }
 
-    /// Strata `--kv` conversation-memory format (Strata names the same
-    /// trade-off differently: int8 is its default, fp16 is full precision).
+    /// Strata `--kv` conversation-memory format (Strata has no turbo KV:
+    /// Turbo3/Turbo4 map to `q4_0` for Strata sidecars).
     pub fn as_strata_kv(&self) -> &'static str {
         match self {
             CacheType::F16 => "fp16",
             CacheType::Q8_0 => "int8",
             CacheType::Q4_0 => "q4_0",
+            CacheType::Turbo3 | CacheType::Turbo4 => "q4_0",
         }
+    }
+
+    /// True for TurboQuant-specific KV formats only a fork engine supports.
+    pub fn is_turbo(&self) -> bool {
+        matches!(self, CacheType::Turbo3 | CacheType::Turbo4)
+    }
+
+    /// False when stock llama.cpp rejects the KV format with Unsupported cache type.
+    pub fn is_stock_llamacpp_supported(&self) -> bool {
+        !self.is_turbo()
     }
 }
 
@@ -146,6 +163,21 @@ mod tests {
         assert_eq!(CacheType::F16.as_flag_value(), "f16");
         assert_eq!(CacheType::Q8_0.as_flag_value(), "q8_0");
         assert_eq!(CacheType::Q4_0.as_flag_value(), "q4_0");
+    }
+
+    #[test]
+    fn turbo_cache_types_map_flags_and_strata_and_stock_support() {
+        assert_eq!(CacheType::Turbo3.as_flag_value(), "turbo3");
+        assert_eq!(CacheType::Turbo4.as_flag_value(), "turbo4");
+        assert_eq!(CacheType::Turbo3.as_strata_kv(), "q4_0");
+        assert_eq!(CacheType::Turbo4.as_strata_kv(), "q4_0");
+        assert!(CacheType::Turbo3.is_turbo());
+        assert!(CacheType::Turbo4.is_turbo());
+        assert!(!CacheType::Turbo3.is_stock_llamacpp_supported());
+        assert!(!CacheType::Turbo4.is_stock_llamacpp_supported());
+        assert!(!CacheType::F16.is_turbo());
+        assert!(CacheType::F16.is_stock_llamacpp_supported());
+        assert!(CacheType::Q8_0.is_stock_llamacpp_supported());
     }
 
     #[test]
