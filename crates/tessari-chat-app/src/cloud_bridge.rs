@@ -2,12 +2,16 @@
 
 use std::collections::BTreeMap;
 
+use tessari_chat_infrastructure::engines::{
+    CloudFetchError, CloudFetchInput, CloudTestCategory, CloudTestOutcome, CloudTimeouts,
+};
 use tessari_chat_storage::cloud_providers::{CloudProviderRecord, CloudProviderView};
 use tessari_chat_types::{
     cloud_preset, is_loopback_base_url, CloudProviderDraft, CLOUD_SECRET_MASK,
 };
 use tessari_chat_ui::cloud_state::{
-    CloudProviderFormDraft, CloudProviderRowData, CLOUD_UI_SECRET_MASK,
+    CloudProviderFormDraft, CloudProviderRowData, CloudTestResultData, CloudTestStatus,
+    CLOUD_UI_SECRET_MASK,
 };
 
 fn parse_header_lines(text: &str) -> std::result::Result<Vec<(String, String)>, String> {
@@ -164,4 +168,77 @@ pub(crate) fn rows_from_views(
         .into_iter()
         .map(|v| row_from_view(v, active_label))
         .collect()
+}
+
+/// Builds validated fetch/test input from the current form plus stored record on edit.
+pub(crate) fn fetch_input_from_form(
+    form: &CloudProviderFormDraft,
+    existing: Option<&CloudProviderRecord>,
+    own_ports: Vec<u16>,
+) -> std::result::Result<CloudFetchInput, String> {
+    let draft = form_to_draft(form, existing)?;
+    let protocol_family = cloud_preset(&draft.preset_id)
+        .map(|p| p.protocol_family)
+        .unwrap_or(draft.protocol_family);
+    Ok(CloudFetchInput {
+        base_url: draft.base_url,
+        api_key: draft.api_key,
+        preset_id: draft.preset_id,
+        protocol_family,
+        supports_model_listing: draft.supports_model_listing,
+        custom_headers: draft.custom_headers,
+        own_server_ports: own_ports,
+        timeouts: CloudTimeouts::default(),
+    })
+}
+
+/// Builds fetch input from a stored DB record (raw key never leaves the bridge).
+pub(crate) fn fetch_input_from_record(
+    record: &CloudProviderRecord,
+    own_ports: Vec<u16>,
+) -> CloudFetchInput {
+    let protocol_family = cloud_preset(&record.preset_id)
+        .map(|p| p.protocol_family)
+        .unwrap_or(record.protocol_family);
+    CloudFetchInput {
+        base_url: record.base_url.clone(),
+        api_key: record.api_key.clone(),
+        preset_id: record.preset_id.clone(),
+        protocol_family,
+        supports_model_listing: record.supports_model_listing,
+        custom_headers: record.custom_headers.clone(),
+        own_server_ports: own_ports,
+        timeouts: CloudTimeouts::default(),
+    }
+}
+
+/// Collects this app's own `Server` ports (saved setting and live bound port).
+pub(crate) fn own_server_ports_from(saved_port: u16, running: bool, bound_port: u16) -> Vec<u16> {
+    let mut ports = Vec::new();
+    if saved_port > 0 {
+        ports.push(saved_port);
+    }
+    if running && bound_port > 0 && !ports.contains(&bound_port) {
+        ports.push(bound_port);
+    }
+    ports
+}
+
+/// Maps infrastructure Test outcome to UI non-color DTO (all strings pre-redacted).
+pub(crate) fn test_result_from_outcome(out: CloudTestOutcome) -> CloudTestResultData {
+    let status = match out.status {
+        CloudTestCategory::Verified => CloudTestStatus::Verified,
+        CloudTestCategory::InvalidKey => CloudTestStatus::InvalidKey,
+        CloudTestCategory::Unverified => CloudTestStatus::Unverified,
+    };
+    CloudTestResultData {
+        status,
+        status_text: out.status_text,
+        detail: out.detail,
+    }
+}
+
+/// Formats a redacted fetch error with stable category prefix (never contains raw key).
+pub(crate) fn error_string_from_fetch(err: &CloudFetchError) -> String {
+    format!("{}: {}", err.category(), err)
 }

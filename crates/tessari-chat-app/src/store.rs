@@ -3823,6 +3823,102 @@ impl ChatStore for StorageStore {
         })
         .await
     }
+
+    async fn cloud_test_connection(
+        &self,
+        form: tessari_chat_ui::cloud_state::CloudProviderFormDraft,
+    ) -> std::result::Result<tessari_chat_ui::cloud_state::CloudTestResultData, String> {
+        let svc = self.services.cloud_providers.clone();
+        let settings_svc = self.services.settings.clone();
+        let mgr = self.server_manager.clone();
+        bridge(async move {
+            let saved = crate::server_bridge::load_settings(&settings_svc).await;
+            let st = mgr.status().await;
+            let ports = crate::cloud_bridge::own_server_ports_from(saved.port, st.running, st.port);
+            let existing = match &form.editing_id {
+                Some(id) => Some(
+                    svc.get_record(id)
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .ok_or_else(|| "cloud provider no longer exists".to_string())?,
+                ),
+                None => None,
+            };
+            let input =
+                crate::cloud_bridge::fetch_input_from_form(&form, existing.as_ref(), ports)?;
+            match tessari_chat_infrastructure::engines::test_connection(&input).await {
+                Ok(out) => Ok(crate::cloud_bridge::test_result_from_outcome(out)),
+                Err(e) => Err(crate::cloud_bridge::error_string_from_fetch(&e)),
+            }
+        })
+        .await
+    }
+
+    async fn cloud_fetch_models(
+        &self,
+        id: String,
+    ) -> std::result::Result<tessari_chat_ui::cloud_state::CloudFetchResultData, String> {
+        let svc = self.services.cloud_providers.clone();
+        let active = self.active.clone();
+        let settings_svc = self.services.settings.clone();
+        let mgr = self.server_manager.clone();
+        bridge(async move {
+            let record = svc
+                .get_record(&id)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "cloud provider no longer exists".to_string())?;
+            let saved = crate::server_bridge::load_settings(&settings_svc).await;
+            let st = mgr.status().await;
+            let ports = crate::cloud_bridge::own_server_ports_from(saved.port, st.running, st.port);
+            let input = crate::cloud_bridge::fetch_input_from_record(&record, ports);
+            match tessari_chat_infrastructure::engines::fetch_models(&input).await {
+                Ok(res) if !res.models.is_empty() => {
+                    let view = svc
+                        .replace_models_cache(&id, res.models)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let count = view.models_cache.len();
+                    let views = svc.list().await.map_err(|e| e.to_string())?;
+                    let label = active.read().await.label.clone();
+                    let rows = crate::cloud_bridge::rows_from_views(
+                        views,
+                        if label.is_empty() { None } else { Some(&label) },
+                    );
+                    let status_text = if res.pagination_truncated {
+                        format!(
+                            "Fetched {count} models (page limit reached; further pages omitted)"
+                        )
+                    } else {
+                        format!("Fetched {count} models")
+                    };
+                    Ok(tessari_chat_ui::cloud_state::CloudFetchResultData {
+                        rows,
+                        model_count: count,
+                        pagination_truncated: res.pagination_truncated,
+                        status_text,
+                    })
+                }
+                Ok(res) => {
+                    let views = svc.list().await.map_err(|e| e.to_string())?;
+                    let label = active.read().await.label.clone();
+                    let rows = crate::cloud_bridge::rows_from_views(
+                        views,
+                        if label.is_empty() { None } else { Some(&label) },
+                    );
+                    Ok(tessari_chat_ui::cloud_state::CloudFetchResultData {
+                        rows,
+                        model_count: record.models_cache.len(),
+                        pagination_truncated: res.pagination_truncated,
+                        status_text: "Provider returned 0 models; kept existing model list"
+                            .to_string(),
+                    })
+                }
+                Err(e) => Err(crate::cloud_bridge::error_string_from_fetch(&e)),
+            }
+        })
+        .await
+    }
 }
 
 fn request_model_name(active_label: &str, fallback: &str) -> String {

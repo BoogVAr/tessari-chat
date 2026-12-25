@@ -1,5 +1,8 @@
 //! Engine adapters: remote OpenAI-compatible clients and managed sidecars.
 
+mod cloud_http;
+mod cloud_models;
+mod cloud_models_parse;
 mod echo;
 mod install;
 mod llamacpp;
@@ -23,6 +26,21 @@ pub mod strata_python;
 mod strata_vision;
 mod wire_history;
 
+#[cfg(test)]
+mod cloud_models_loopback_tests;
+#[cfg(test)]
+mod cloud_models_tests;
+#[cfg(test)]
+pub(crate) mod loopback_testkit;
+
+pub use cloud_http::{
+    build_chat_headers_anthropic, build_chat_headers_openai, build_fetch_headers,
+    build_key_check_headers, ensure_not_own_server, key_check_url, models_urls, redact_secret,
+    redacted_excerpt, validate_http_base_url, CloudFetchError, CloudTestCategory, CloudTestOutcome,
+    CloudTimeouts, ANTHROPIC_VERSION,
+};
+pub use cloud_models::{fetch_models, test_connection, CloudFetchInput, CloudFetchResult};
+pub use cloud_models_parse::extract_models;
 pub use echo::EchoEngine;
 pub use install::{
     install_llamacpp, latest_release, list_releases, remove_install, server_binary_name,
