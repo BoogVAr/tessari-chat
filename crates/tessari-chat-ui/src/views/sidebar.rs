@@ -11,7 +11,9 @@ use crate::app::Message;
 use crate::menu_density::{
     bottom_row_height_px, card_gap_px, icon_label_gap_px, icon_slot_px, menu_container_gap_px,
     more_row_height_px, nav_row_font_weight, outer_inset_px, right_slot_px, row_px_px,
+    slot_inner_box_height_px,
 };
+
 use crate::theme::Theme;
 
 use super::RootView;
@@ -112,6 +114,8 @@ fn vertical_nav_row(
         .rounded(px(theme.radius_interactive))
         .px(px(row_px_px(theme)))
         .h(px(bottom_row_height_px(theme)))
+        .flex()
+        .items_center()
         .font_weight(nav_row_font_weight(selected))
         .cursor_pointer()
         .text_sm()
@@ -124,12 +128,14 @@ fn vertical_nav_row(
         .child(
             h_flex()
                 .w_full()
-                .items_center()
                 .gap(px(icon_label_gap_px(theme)))
                 .child(
                     div()
                         .id(gpui::SharedString::from(format!("bottom-icon-el-{label}")))
+                        .flex()
+                        .items_center()
                         .debug_selector(move || format!("bottom-icon-{label}"))
+                        .h(px(slot_inner_box_height_px(theme)))
                         .text_sm()
                         .w(px(icon_slot_px(theme)))
                         .flex_none()
@@ -139,7 +145,10 @@ fn vertical_nav_row(
                 .child(
                     div()
                         .id(gpui::SharedString::from(format!("bottom-label-el-{label}")))
+                        .flex()
+                        .items_center()
                         .debug_selector(move || format!("bottom-label-{label}"))
+                        .h(px(slot_inner_box_height_px(theme)))
                         .flex_1()
                         .min_w_0()
                         .whitespace_nowrap()
@@ -168,6 +177,8 @@ fn more_block(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> gpu
         .rounded(px(theme.radius_interactive))
         .px(px(row_px_px(theme)))
         .h(px(bottom_row_height_px(theme)))
+        .flex()
+        .items_center()
         .font_weight(nav_row_font_weight(active))
         .cursor_pointer()
         .text_sm()
@@ -180,12 +191,14 @@ fn more_block(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> gpu
         .child(
             h_flex()
                 .w_full()
-                .items_center()
                 .gap(px(icon_label_gap_px(theme)))
                 .child(
                     div()
                         .id("more-trigger-icon-el")
+                        .flex()
+                        .items_center()
                         .debug_selector(|| "more-trigger-icon".to_string())
+                        .h(px(slot_inner_box_height_px(theme)))
                         .text_sm()
                         .w(px(icon_slot_px(theme)))
                         .flex_none()
@@ -195,7 +208,10 @@ fn more_block(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> gpu
                 .child(
                     div()
                         .id("more-trigger-label-el")
+                        .flex()
+                        .items_center()
                         .debug_selector(|| "more-trigger-label".to_string())
+                        .h(px(slot_inner_box_height_px(theme)))
                         .flex_1()
                         .min_w_0()
                         .whitespace_nowrap()
@@ -205,9 +221,9 @@ fn more_block(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> gpu
                     div()
                         .id("more-trigger-chevron-el")
                         .debug_selector(|| "more-trigger-chevron".to_string())
+                        .h(px(slot_inner_box_height_px(theme)))
                         .w(px(right_slot_px(theme)))
                         .flex_none()
-                        .text_xs()
                         .flex()
                         .items_center()
                         .justify_center()
@@ -227,7 +243,7 @@ fn more_block(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> gpu
 }
 
 fn flyout_canvas(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> gpui::AnyElement {
-    use gpui::{point, px as gp_px, Anchor, AvailableSpace, Edges};
+    use gpui::{point, px as gp_px, Anchor, AvailableSpace};
     let t = theme.colors;
     let mut menu_card = v_flex()
         .id("sidebar-more-menu")
@@ -258,6 +274,8 @@ fn flyout_canvas(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> 
                 .rounded(px(theme.radius_interactive))
                 .px(px(row_px_px(theme)))
                 .h(px(more_row_height_px(theme)))
+                .flex()
+                .items_center()
                 .font_weight(nav_row_font_weight(selected))
                 .text_sm()
                 .bg(if selected {
@@ -269,12 +287,14 @@ fn flyout_canvas(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> 
                 .child(
                     h_flex()
                         .w_full()
-                        .items_center()
                         .gap(px(icon_label_gap_px(theme)))
                         .child(
                             div()
                                 .id(gpui::SharedString::from(format!("more-icon-el-{label}")))
+                                .flex()
+                                .items_center()
                                 .debug_selector(move || format!("more-icon-{label}"))
+                                .h(px(slot_inner_box_height_px(theme)))
                                 .text_sm()
                                 .w(px(icon_slot_px(theme)))
                                 .flex_none()
@@ -284,7 +304,10 @@ fn flyout_canvas(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> 
                         .child(
                             div()
                                 .id(gpui::SharedString::from(format!("more-label-el-{label}")))
+                                .flex()
+                                .items_center()
                                 .debug_selector(move || format!("more-label-{label}"))
+                                .h(px(slot_inner_box_height_px(theme)))
                                 .flex_1()
                                 .min_w_0()
                                 .whitespace_nowrap()
@@ -294,7 +317,11 @@ fn flyout_canvas(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> 
                         .child(
                             div()
                                 .id(gpui::SharedString::from(format!("more-chevron-el-{label}")))
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .debug_selector(move || format!("more-chevron-{label}"))
+                                .h(px(slot_inner_box_height_px(theme)))
                                 .w(px(right_slot_px(theme)))
                                 .flex_none()
                                 .text_xs()
@@ -320,17 +347,9 @@ fn flyout_canvas(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> 
         move |item, window, cx| {
             let mut submenu = gpui::deferred(
                 gpui::anchored()
-                    .attach(
-                        item.extend(Edges {
-                            top: gp_px(2.0),
-                            bottom: gp_px(2.0),
-                            left: gp_px(6.0),
-                            right: gp_px(6.0),
-                        }),
-                        Anchor::TopRight,
-                    )
-                    .anchor(Anchor::TopLeft)
-                    .offset(point(gp_px(4.0), gp_px(0.0)))
+                    .attach(item, Anchor::RightCenter)
+                    .anchor(Anchor::LeftCenter)
+                    .offset(point(gp_px(8.0), gp_px(0.0)))
                     .snap_to_window_with_margin(gp_px(8.0))
                     .child(card_any),
             )

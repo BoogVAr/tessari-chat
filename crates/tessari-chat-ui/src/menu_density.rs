@@ -39,6 +39,11 @@ pub fn menu_container_gap_px(t: &Theme) -> f32 {
     t.space_1
 }
 
+/// Inner text slot height in pixels (`space_4 + space_1` = 20px, definite so Taffy does not stretch it).
+pub fn slot_inner_box_height_px(t: &Theme) -> f32 {
+    t.space_4 + t.space_1
+}
+
 /// Fixed icon slot width in pixels (`Theme.space_4` = 16px).
 pub fn icon_slot_px(t: &Theme) -> f32 {
     t.space_4
@@ -54,9 +59,9 @@ pub fn bottom_row_height_px(t: &Theme) -> f32 {
     2.0 * row_py_px(t) + 2.0 * t.space_3
 }
 
-/// Exact `More` item row height in pixels (`2*space_1 + space_3 + space_2` = 28px).
+/// Exact `More` item row height in pixels (matches the 32px bottom row height on `Theme` tokens).
 pub fn more_row_height_px(t: &Theme) -> f32 {
-    2.0 * row_py_px(t) + t.space_3 + t.space_2
+    bottom_row_height_px(t)
 }
 
 /// Minimum allowed row height floor in pixels (`2*space_3 + space_1` = 28px).

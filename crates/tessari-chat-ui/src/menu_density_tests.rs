@@ -35,7 +35,11 @@ fn menu_density_exact_token_formulas_and_baseline_compaction() {
         "right chevron slot space_3 12px"
     );
     assert_eq!(bottom_row_height_px(&t), 32.0, "bottom row 32px exact");
-    assert_eq!(more_row_height_px(&t), 28.0, "More item row 28px exact");
+    assert_eq!(
+        more_row_height_px(&t),
+        32.0,
+        "More item row 32px centered row exact"
+    );
     assert_eq!(min_row_height_floor_px(&t), 28.0);
     assert!(
         bottom_row_height_px(&t) < 48.0,
@@ -46,10 +50,18 @@ fn menu_density_exact_token_formulas_and_baseline_compaction() {
         "More rows strictly more compact than 42px"
     );
     assert!(expected_bottom_nav_height_px(&t) < 256.0 && expected_bottom_nav_height_px(&t) < 200.0);
-    assert!(expected_more_card_height_px(&t) > 150.0 && expected_more_card_height_px(&t) < 180.0);
+    assert_eq!(
+        expected_more_card_height_px(&t),
+        186.0,
+        "5-item card height 186px exact"
+    );
     assert_eq!(
         expected_bottom_nav_height_px(&t),
         5.0 * bottom_row_height_px(&t) + 4.0 * menu_container_gap_px(&t)
+    );
+    assert_eq!(
+        expected_more_card_height_px(&t),
+        5.0 * more_row_height_px(&t) + 4.0 * card_gap_px(&t) + 2.0 * outer_inset_px(&t) + 2.0
     );
 }
 

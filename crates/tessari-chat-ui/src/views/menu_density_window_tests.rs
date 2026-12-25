@@ -65,7 +65,7 @@ fn ensure_more_closed(view: &Entity<RootView>, vtc: &mut VisualTestContext) {
 }
 
 #[gpui::test]
-fn mc2_window_more_open_4_items_compact_geometry_non_overlap_and_viewport(cx: &mut TestAppContext) {
+fn mc3_window_more_open_5_items_centered_geometry_and_viewport(cx: &mut TestAppContext) {
     let (view, vtc) = mount(cx);
     let t = Theme::dark();
     click_selector(vtc, "bottom-nav-more");
@@ -91,12 +91,17 @@ fn mc2_window_more_open_4_items_compact_geometry_non_overlap_and_viewport(cx: &m
     );
     let pop_h = f32::from(pop.size.height);
     assert!(
-        (150.0..180.0).contains(&pop_h),
-        "5-item More card height {pop_h} in expected 5-row envelope"
+        (f32::from(pop.size.height) - expected_more_card_height_px(&t)).abs() < 1.0,
+        "5-item More card height {pop_h} == helper {} (expected 186px)",
+        expected_more_card_height_px(&t)
     );
+    let trig_b = bounds_for(vtc, "bottom-nav-more");
+    let trig_cy = f32::from(trig_b.origin.y) + f32::from(trig_b.size.height) / 2.0;
+    let pop_cy = f32::from(pop.origin.y) + f32::from(pop.size.height) / 2.0;
     assert!(
-        pop_h < expected_more_card_height_px(&t) + 4.0,
-        "near helper card estimate"
+        (pop_cy - trig_cy).abs() <= 2.0,
+        "flyout center_y {pop_cy} must match More trigger center_y {trig_cy} (delta={})",
+        (pop_cy - trig_cy).abs()
     );
 
     // Popup inside viewport (1280x1000).
@@ -150,6 +155,18 @@ fn mc2_window_more_open_4_items_compact_geometry_non_overlap_and_viewport(cx: &m
             "fixed right chevron slot width 12px"
         );
 
+        let row_cy = f32::from(row.origin.y) + f32::from(row.size.height) / 2.0;
+        let ic_cy = f32::from(ic.origin.y) + f32::from(ic.size.height) / 2.0;
+        let lb_cy = f32::from(lb.origin.y) + f32::from(lb.size.height) / 2.0;
+        let ch_cy = f32::from(ch.origin.y) + f32::from(ch.size.height) / 2.0;
+        assert!(
+            (ic_cy - row_cy).abs() <= 1.5 && (lb_cy - row_cy).abs() <= 1.5 && (ch_cy - row_cy).abs() <= 1.5,
+            "More item {label} vertical centers vs row center {row_cy}: icon delta={} label delta={} chevron delta={}",
+            (ic_cy - row_cy).abs(),
+            (lb_cy - row_cy).abs(),
+            (ch_cy - row_cy).abs()
+        );
+
         let icon_right = f32::from(ic.origin.x) + f32::from(ic.size.width);
         let label_x = f32::from(lb.origin.x);
         let label_right = label_x + f32::from(lb.size.width);
@@ -175,11 +192,36 @@ fn mc2_window_more_open_4_items_compact_geometry_non_overlap_and_viewport(cx: &m
             first_cols = Some(cols);
         }
     }
-    let _ = &view;
+
+    for label in ["Library", "Search", "Monitor", "Settings"] {
+        let row = bounds_for(vtc, &format!("bottom-nav-row-{label}"));
+        let row_cy = f32::from(row.origin.y) + f32::from(row.size.height) / 2.0;
+        let ic = bounds_for(vtc, &format!("bottom-icon-{label}"));
+        let lb = bounds_for(vtc, &format!("bottom-label-{label}"));
+        let ic_cy = f32::from(ic.origin.y) + f32::from(ic.size.height) / 2.0;
+        let lb_cy = f32::from(lb.origin.y) + f32::from(lb.size.height) / 2.0;
+        assert!(
+            (ic_cy - row_cy).abs() <= 1.5 && (lb_cy - row_cy).abs() <= 1.5,
+            "bottom row {label} vertical centers vs row {row_cy}: icon delta={} label delta={}",
+            (ic_cy - row_cy).abs(),
+            (lb_cy - row_cy).abs()
+        );
+    }
+    let tr_cy = f32::from(trig_b.origin.y) + f32::from(trig_b.size.height) / 2.0;
+    let ti = bounds_for(vtc, "more-trigger-icon");
+    let tl = bounds_for(vtc, "more-trigger-label");
+    let ti_cy = f32::from(ti.origin.y) + f32::from(ti.size.height) / 2.0;
+    let tl_cy = f32::from(tl.origin.y) + f32::from(tl.size.height) / 2.0;
+    assert!(
+        (ti_cy - tr_cy).abs() <= 1.5 && (tl_cy - tr_cy).abs() <= 1.5,
+        "More trigger centers vs row {tr_cy}: icon delta={} label delta={}",
+        (ti_cy - tr_cy).abs(),
+        (tl_cy - tr_cy).abs()
+    );
 }
 
 #[gpui::test]
-fn mc2_window_all_four_more_items_click_navigates_exactly_and_closes(cx: &mut TestAppContext) {
+fn mc3_window_all_five_more_items_click_navigates_exactly_and_closes(cx: &mut TestAppContext) {
     let (view, vtc) = mount(cx);
     for (section, label, _icon) in crate::app::sidebar_more_nav() {
         ensure_more_closed(&view, vtc);
