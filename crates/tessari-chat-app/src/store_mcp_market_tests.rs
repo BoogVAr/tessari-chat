@@ -38,6 +38,7 @@ async fn make_store() -> (StorageStore, Storage) {
         model_settings: storage.model_settings(),
         settings: storage.settings(),
         mcp_servers: storage.mcp_servers(),
+        cloud_providers: storage.cloud_providers(),
     };
     let n = N.fetch_add(1, Ordering::Relaxed);
     let root = std::env::temp_dir().join(format!(
@@ -244,6 +245,7 @@ fn market_mcp_loaded_server_enable_disable_toggle_closes_session_and_keeps_secre
             model_settings: storage.model_settings(),
             settings: storage.settings(),
             mcp_servers: storage.mcp_servers(),
+            cloud_providers: storage.cloud_providers(),
         };
         let root = py.dir.join("engines");
         let store = StorageStore::new(

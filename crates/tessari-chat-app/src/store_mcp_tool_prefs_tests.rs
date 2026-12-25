@@ -39,6 +39,7 @@ async fn make_store_for_dir(root: std::path::PathBuf) -> (StorageStore, Storage)
         model_settings: storage.model_settings(),
         settings: storage.settings(),
         mcp_servers: storage.mcp_servers(),
+        cloud_providers: storage.cloud_providers(),
     };
     let store = StorageStore::new(
         services,

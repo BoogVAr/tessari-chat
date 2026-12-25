@@ -1,0 +1,225 @@
+//! Shared cloud provider value types used by storage, infrastructure, app and UI.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+/// Mask string used in UI DTOs in place of secret values.
+pub const CLOUD_SECRET_MASK: &str = "****";
+/// Reserved preset id for a user-configured custom endpoint.
+pub const CUSTOM_PRESET_ID: &str = "custom";
+
+/// Upstream chat wire protocol family of a cloud provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProtocolFamily {
+    /// OpenAI-compatible `POST {base}/chat/completions` streaming wire.
+    #[default]
+    OpenaiChatCompletions,
+    /// Anthropic `POST {base}/messages` wire (`.../v1/messages` on Anthropic).
+    AnthropicMessages,
+}
+
+impl ProtocolFamily {
+    /// Kebab-case wire identifier.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenaiChatCompletions => "openai-chat-completions",
+            Self::AnthropicMessages => "anthropic-messages",
+        }
+    }
+}
+
+impl fmt::Display for ProtocolFamily {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Atomic `key_check` descriptor used by Test connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyCheck {
+    /// Relative path beginning with `/` joined to `base_url` (for example `/key`).
+    Path(&'static str),
+    /// Absolute https URL constrained to related hosts of `base_url`.
+    Url(&'static str),
+}
+
+/// Official documented model seed when live listing is disabled or optional.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CuratedModelSeed {
+    /// Model id on the wire.
+    pub id: &'static str,
+    /// Display label.
+    pub label: &'static str,
+    /// Verified context window in tokens (`None` when not a single fixed figure).
+    pub context_length: Option<u32>,
+}
+
+/// Static cloud provider preset definition from the C1 source-verified catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudPreset {
+    /// Preset identifier (`provider` in Atomic registry or `official_doc` id).
+    pub id: &'static str,
+    /// Full disambiguated display name used in cards and headings.
+    pub display_name: &'static str,
+    /// Compact chip label in preset selector.
+    pub short_label: &'static str,
+    /// Default API base URL from C1 matrix (trailing slash stripped).
+    pub default_base_url: &'static str,
+    /// Documented region alternatives for this same protocol family.
+    pub alt_base_urls: &'static [&'static str],
+    /// Non-color region and key-scope hint shown under `Base URL`.
+    pub region_hint: &'static str,
+    /// Chat protocol family.
+    pub protocol_family: ProtocolFamily,
+    /// Whether live model listing is supported as default refresh path.
+    pub supports_model_listing: bool,
+    /// Optional dedicated key-check endpoint (`openrouter` `/key`).
+    pub key_check: Option<KeyCheck>,
+    /// Official curated model seeds used when list is empty at create.
+    pub curated_models: &'static [CuratedModelSeed],
+}
+
+/// One cached model option (never carries invented price or context values).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CloudModelOption {
+    /// Model identifier sent on the wire.
+    pub id: String,
+    /// Human-readable label (`name`/`display_name` or `id`).
+    pub label: String,
+    /// Context window in tokens when supplied by the source, else `None`.
+    pub context_length: Option<u32>,
+    /// Owning organization field when supplied by the source.
+    pub owned_by: Option<String>,
+}
+
+/// Domain input for creating or updating a cloud provider row.
+/// `Debug` is manually redacted so an in-progress form draft never logs a raw key.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CloudProviderDraft {
+    /// Preset identifier or `CUSTOM_PRESET_ID`.
+    pub preset_id: String,
+    /// Display name (trimmed non-empty, max 80 chars).
+    pub display_name: String,
+    /// Effective base URL (user override or preset default), trailing `/` stripped.
+    pub base_url: String,
+    /// Raw API key input; blank or `****` on update preserves stored key.
+    pub api_key: String,
+    /// Whether config is enabled for cloud launch selection.
+    pub enabled: bool,
+    /// Wire family (used from draft only when `preset_id == custom`).
+    pub protocol_family: ProtocolFamily,
+    /// Model-listing flag (used from draft only when `preset_id == custom`).
+    pub supports_model_listing: bool,
+    /// User extra custom HTTP headers (`custom_header` entries).
+    pub custom_headers: BTreeMap<String, String>,
+    /// Non-secret extra setting map (`settings` entries other than `api-key`/`base-url`).
+    pub settings_extra: BTreeMap<String, String>,
+    /// Optional explicit seed models on create (empty uses preset curated seeds).
+    pub models_cache: Vec<CloudModelOption>,
+    /// Explicit fetch timestamp when seeding from an existing fetch.
+    pub models_fetched_at_ms: Option<u64>,
+}
+
+impl Default for CloudProviderDraft {
+    fn default() -> Self {
+        Self {
+            preset_id: "openrouter".to_string(),
+            display_name: "OpenRouter".to_string(),
+            base_url: "https://openrouter.ai/api/v1".to_string(),
+            api_key: String::new(),
+            enabled: true,
+            protocol_family: ProtocolFamily::OpenaiChatCompletions,
+            supports_model_listing: true,
+            custom_headers: BTreeMap::new(),
+            settings_extra: BTreeMap::new(),
+            models_cache: Vec::new(),
+            models_fetched_at_ms: None,
+        }
+    }
+}
+
+impl CloudProviderDraft {
+    /// Builds a draft pre-filled with the preset defaults (key left blank).
+    pub fn for_preset(preset_id: &str) -> Self {
+        match crate::cloud_preset(preset_id) {
+            Some(p) => Self {
+                preset_id: p.id.to_string(),
+                display_name: p.display_name.to_string(),
+                base_url: p.default_base_url.to_string(),
+                protocol_family: p.protocol_family,
+                supports_model_listing: p.supports_model_listing,
+                ..Self::default()
+            },
+            None => Self {
+                preset_id: preset_id.to_string(),
+                display_name: String::new(),
+                ..Self::default()
+            },
+        }
+    }
+}
+
+impl fmt::Debug for CloudProviderDraft {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CloudProviderDraft")
+            .field("preset_id", &self.preset_id)
+            .field("display_name", &self.display_name)
+            .field("base_url", &self.base_url)
+            .field(
+                "api_key",
+                &if self.api_key.is_empty() {
+                    ""
+                } else {
+                    CLOUD_SECRET_MASK
+                },
+            )
+            .field("enabled", &self.enabled)
+            .field("protocol_family", &self.protocol_family)
+            .field("supports_model_listing", &self.supports_model_listing)
+            .field(
+                "custom_header_keys",
+                &self.custom_headers.keys().collect::<Vec<_>>(),
+            )
+            .field(
+                "settings_extra_keys",
+                &self.settings_extra.keys().collect::<Vec<_>>(),
+            )
+            .field("models_count", &self.models_cache.len())
+            .finish()
+    }
+}
+
+/// Returns true when the base URL host is loopback (`localhost` or loopback IP).
+pub fn is_loopback_base_url(base_url: &str) -> bool {
+    let Some((_, after_scheme)) = base_url.trim().split_once("://") else {
+        return false;
+    };
+    let auth_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..auth_end];
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((h, _)) => h,
+            None => rest,
+        }
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, _)) => h,
+            None => authority,
+        }
+    };
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost" {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.is_loopback(),
+        Err(_) => false,
+    }
+}

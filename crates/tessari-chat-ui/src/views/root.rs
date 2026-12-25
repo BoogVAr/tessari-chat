@@ -409,6 +409,49 @@ pub trait ChatStore: Send + Sync {
         name: String,
         content: String,
     ) -> std::result::Result<Chat, String>;
+
+    /// Lists saved cloud provider configs as masked rows (never raw keys).
+    async fn cloud_list(
+        &self,
+    ) -> std::result::Result<Vec<crate::cloud_state::CloudProviderRowData>, String> {
+        Ok(Vec::new())
+    }
+    /// Creates or updates one cloud provider config in DB without network calls.
+    async fn cloud_save(
+        &self,
+        _form: crate::cloud_state::CloudProviderFormDraft,
+    ) -> std::result::Result<Vec<crate::cloud_state::CloudProviderRowData>, String> {
+        Err("cloud provider storage is unavailable in this store".to_string())
+    }
+    /// Deletes one cloud provider config by id and returns refreshed masked rows.
+    async fn cloud_delete(
+        &self,
+        _id: String,
+    ) -> std::result::Result<Vec<crate::cloud_state::CloudProviderRowData>, String> {
+        Err("cloud provider storage is unavailable in this store".to_string())
+    }
+    /// Tests connection of current form draft (stored key used when key input blank or mask).
+    async fn cloud_test_connection(
+        &self,
+        _form: crate::cloud_state::CloudProviderFormDraft,
+    ) -> std::result::Result<crate::cloud_state::CloudTestResultData, String> {
+        Err("cloud connection testing is unavailable in this store".to_string())
+    }
+    /// Fetches live models for a saved config id and updates models_cache only on non-empty success.
+    async fn cloud_fetch_models(
+        &self,
+        _id: String,
+    ) -> std::result::Result<crate::cloud_state::CloudFetchResultData, String> {
+        Err("cloud model fetch is unavailable in this store".to_string())
+    }
+    /// Activates one saved cloud model into the active engine slot used by chat and Server.
+    async fn cloud_connect(
+        &self,
+        _id: String,
+        _model_id: String,
+    ) -> std::result::Result<String, String> {
+        Err("cloud model activation is unavailable in this store".to_string())
+    }
 }
 
 /// Events of a streaming reply.

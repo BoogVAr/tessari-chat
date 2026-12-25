@@ -210,6 +210,7 @@ async fn make_harness(base_url: &str, label: &str) -> Harness {
         model_settings: storage.model_settings(),
         settings: storage.settings(),
         mcp_servers: storage.mcp_servers(),
+        cloud_providers: storage.cloud_providers(),
     };
     let root_dir =
         std::env::temp_dir().join(format!("tessari-loop-e2e-{label}-{}", std::process::id()));

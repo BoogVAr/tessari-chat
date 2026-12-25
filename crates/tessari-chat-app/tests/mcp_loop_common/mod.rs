@@ -304,6 +304,7 @@ pub async fn make_env(scripted: Vec<String>, extra_disabled_server: bool) -> Env
         model_settings: storage.model_settings(),
         settings: storage.settings(),
         mcp_servers: storage.mcp_servers(),
+        cloud_providers: storage.cloud_providers(),
     };
     let engine = OpenAiCompatibleEngine::new(
         EngineId::new("openai-mcp-e2e"),

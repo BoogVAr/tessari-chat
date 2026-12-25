@@ -7,6 +7,9 @@ mod b6_support;
 #[cfg(test)]
 mod b6_workflow_tests;
 mod child_agent;
+pub(crate) mod cloud_bridge;
+#[cfg(test)]
+mod cloud_bridge_tests;
 mod delegation_loop;
 mod error;
 mod loop_guard;

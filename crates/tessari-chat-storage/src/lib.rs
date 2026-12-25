@@ -4,6 +4,7 @@ mod error;
 mod storage;
 
 pub mod chats;
+pub mod cloud_providers;
 pub mod engines;
 pub mod mcp_servers;
 pub mod model_settings;

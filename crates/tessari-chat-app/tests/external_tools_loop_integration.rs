@@ -186,6 +186,7 @@ async fn run_loop(
         model_settings: storage.model_settings(),
         settings: storage.settings(),
         mcp_servers: storage.mcp_servers(),
+        cloud_providers: storage.cloud_providers(),
     };
     let root_dir = std::env::temp_dir().join(format!(
         "tessari-ext-tools-e2e-{label}-{}",

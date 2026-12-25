@@ -33,6 +33,7 @@ fn build_store(storage: &Storage, base: &Path) -> StorageStore {
         model_settings: storage.model_settings(),
         settings: storage.settings(),
         mcp_servers: storage.mcp_servers(),
+        cloud_providers: storage.cloud_providers(),
     };
     StorageStore::new(
         services,
@@ -191,6 +192,7 @@ fn download_roots_and_library_scan_follow_models_root_override_without_moving_fi
             model_settings: storage.model_settings(),
             settings: storage.settings(),
             mcp_servers: storage.mcp_servers(),
+            cloud_providers: storage.cloud_providers(),
         };
         let store = StorageStore::new(
             services,

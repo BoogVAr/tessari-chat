@@ -6,6 +6,7 @@ pub mod views;
 
 mod app;
 pub mod app_settings;
+pub mod cloud_state;
 pub mod commands;
 pub mod mcp_kv;
 #[cfg(test)]

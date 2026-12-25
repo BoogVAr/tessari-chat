@@ -539,6 +539,8 @@ pub struct StorageServices {
     pub settings: tessari_chat_storage::settings::SettingsService,
     /// MCP servers configuration service.
     pub mcp_servers: tessari_chat_storage::mcp_servers::McpServersService,
+    /// Cloud providers configuration service.
+    pub cloud_providers: tessari_chat_storage::cloud_providers::CloudProvidersService,
 }
 
 pub struct StorageStore {
@@ -3751,6 +3753,75 @@ impl ChatStore for StorageStore {
             }
         });
         Box::pin(receiver)
+    }
+
+    async fn cloud_list(
+        &self,
+    ) -> std::result::Result<Vec<tessari_chat_ui::cloud_state::CloudProviderRowData>, String> {
+        let svc = self.services.cloud_providers.clone();
+        let active = self.active.clone();
+        bridge(async move {
+            let views = svc.list().await.map_err(|e| e.to_string())?;
+            let label = active.read().await.label.clone();
+            Ok(crate::cloud_bridge::rows_from_views(
+                views,
+                if label.is_empty() { None } else { Some(&label) },
+            ))
+        })
+        .await
+    }
+
+    async fn cloud_save(
+        &self,
+        form: tessari_chat_ui::cloud_state::CloudProviderFormDraft,
+    ) -> std::result::Result<Vec<tessari_chat_ui::cloud_state::CloudProviderRowData>, String> {
+        let svc = self.services.cloud_providers.clone();
+        let active = self.active.clone();
+        bridge(async move {
+            let existing = match &form.editing_id {
+                Some(id) => Some(
+                    svc.get_record(id)
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .ok_or_else(|| "cloud provider no longer exists".to_string())?,
+                ),
+                None => None,
+            };
+            let draft = crate::cloud_bridge::form_to_draft(&form, existing.as_ref())?;
+            match &form.editing_id {
+                Some(id) => {
+                    svc.update(id, draft).await.map_err(|e| e.to_string())?;
+                }
+                None => {
+                    svc.create(draft).await.map_err(|e| e.to_string())?;
+                }
+            }
+            let views = svc.list().await.map_err(|e| e.to_string())?;
+            let label = active.read().await.label.clone();
+            Ok(crate::cloud_bridge::rows_from_views(
+                views,
+                if label.is_empty() { None } else { Some(&label) },
+            ))
+        })
+        .await
+    }
+
+    async fn cloud_delete(
+        &self,
+        id: String,
+    ) -> std::result::Result<Vec<tessari_chat_ui::cloud_state::CloudProviderRowData>, String> {
+        let svc = self.services.cloud_providers.clone();
+        let active = self.active.clone();
+        bridge(async move {
+            svc.delete(&id).await.map_err(|e| e.to_string())?;
+            let views = svc.list().await.map_err(|e| e.to_string())?;
+            let label = active.read().await.label.clone();
+            Ok(crate::cloud_bridge::rows_from_views(
+                views,
+                if label.is_empty() { None } else { Some(&label) },
+            ))
+        })
+        .await
     }
 }
 

@@ -1,0 +1,167 @@
+//! Bridge conversions between cloud provider storage views/records and UI DTOs.
+
+use std::collections::BTreeMap;
+
+use tessari_chat_storage::cloud_providers::{CloudProviderRecord, CloudProviderView};
+use tessari_chat_types::{
+    cloud_preset, is_loopback_base_url, CloudProviderDraft, CLOUD_SECRET_MASK,
+};
+use tessari_chat_ui::cloud_state::{
+    CloudProviderFormDraft, CloudProviderRowData, CLOUD_UI_SECRET_MASK,
+};
+
+fn parse_header_lines(text: &str) -> std::result::Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        match t.split_once(':') {
+            Some((k, v)) => {
+                let name = k.trim();
+                if name.is_empty() {
+                    return Err(
+                        "Custom header lines must have a non-empty name before ':'".to_string()
+                    );
+                }
+                out.push((name.to_string(), v.trim().to_string()));
+            }
+            None => return Err("Custom headers must use Name: Value lines".to_string()),
+        }
+    }
+    Ok(out)
+}
+
+fn parse_kv_lines(text: &str) -> std::result::Result<BTreeMap<String, String>, String> {
+    let mut map = BTreeMap::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        match t.split_once('=') {
+            Some((k, v)) if !k.trim().is_empty() => {
+                map.insert(k.trim().to_string(), v.trim().to_string());
+            }
+            _ => return Err("Extra settings must use key=value lines".to_string()),
+        }
+    }
+    Ok(map)
+}
+
+/// Converts an ephemeral UI form plus optional stored record into a domain draft.
+pub(crate) fn form_to_draft(
+    form: &CloudProviderFormDraft,
+    existing: Option<&CloudProviderRecord>,
+) -> std::result::Result<CloudProviderDraft, String> {
+    form.validate()?;
+    let input_key = form.api_key.trim();
+    let api_key = if !input_key.is_empty() && input_key != CLOUD_UI_SECRET_MASK {
+        input_key.to_string()
+    } else {
+        existing.map(|r| r.api_key.clone()).unwrap_or_default()
+    };
+
+    let mut custom_headers = BTreeMap::new();
+    for (name, val) in parse_header_lines(&form.custom_headers_text)? {
+        if val.is_empty() || val == CLOUD_UI_SECRET_MASK || val == CLOUD_SECRET_MASK {
+            if let Some(prev) = existing.and_then(|r| r.custom_headers.get(&name)) {
+                custom_headers.insert(name, prev.clone());
+            } else {
+                return Err(format!(
+                    "Custom header '{name}' needs a non-empty value when adding it"
+                ));
+            }
+        } else {
+            custom_headers.insert(name, val);
+        }
+    }
+
+    let settings_extra = parse_kv_lines(&form.settings_extra_text)?;
+    let base_url = if form.base_url.trim().is_empty() {
+        cloud_preset(&form.preset_id)
+            .map(|p| p.default_base_url.to_string())
+            .unwrap_or_default()
+    } else {
+        form.base_url.trim().to_string()
+    };
+    let display_name = if form.display_name.trim().is_empty() {
+        cloud_preset(&form.preset_id)
+            .map(|p| p.display_name.to_string())
+            .unwrap_or_else(|| form.display_name.trim().to_string())
+    } else {
+        form.display_name.trim().to_string()
+    };
+
+    Ok(CloudProviderDraft {
+        preset_id: form.preset_id.clone(),
+        display_name,
+        base_url,
+        api_key,
+        enabled: form.enabled,
+        protocol_family: form.protocol_family,
+        supports_model_listing: form.supports_model_listing,
+        custom_headers,
+        settings_extra,
+        models_cache: Vec::new(),
+        models_fetched_at_ms: None,
+    })
+}
+
+fn row_from_view(view: CloudProviderView, active_label: Option<&str>) -> CloudProviderRowData {
+    let is_active = active_label
+        .map(|l| l.starts_with(&format!("{} / ", view.display_name)))
+        .unwrap_or(false);
+    let status_text = if is_active {
+        format!("Connected - {} models", view.models_cache.len())
+    } else if !view.has_api_key {
+        "Not configured".to_string()
+    } else {
+        "Configured - not verified".to_string()
+    };
+    let cleartext_warning = if view.base_url.to_ascii_lowercase().starts_with("http://")
+        && !is_loopback_base_url(&view.base_url)
+    {
+        Some(
+            "Cleartext HTTP warning: Base URL uses http:// on a non-loopback host. Your API key and prompts travel unencrypted on the network. Prefer https:// when the provider offers it."
+                .to_string(),
+        )
+    } else {
+        None
+    };
+    let region_hint = cloud_preset(&view.preset_id)
+        .map(|p| p.region_hint.to_string())
+        .unwrap_or_else(|| {
+            "Custom endpoint: API requests go only to your configured Base URL.".to_string()
+        });
+    CloudProviderRowData {
+        id: view.id,
+        preset_id: view.preset_id,
+        display_name: view.display_name,
+        base_url: view.base_url,
+        enabled: view.enabled,
+        protocol_family: view.protocol_family,
+        supports_model_listing: view.supports_model_listing,
+        models: view.models_cache,
+        models_fetched_at_ms: view.models_fetched_at_ms,
+        has_api_key: view.has_api_key,
+        api_key_mask: view.api_key_mask,
+        custom_headers: view.custom_headers,
+        settings_extra: view.settings_extra,
+        status_text,
+        cleartext_warning,
+        region_hint,
+    }
+}
+
+/// Converts masked service views into masked UI rows.
+pub(crate) fn rows_from_views(
+    views: Vec<CloudProviderView>,
+    active_label: Option<&str>,
+) -> Vec<CloudProviderRowData> {
+    views
+        .into_iter()
+        .map(|v| row_from_view(v, active_label))
+        .collect()
+}

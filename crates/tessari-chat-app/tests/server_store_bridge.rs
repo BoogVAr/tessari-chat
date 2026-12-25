@@ -44,6 +44,7 @@ fn services(storage: &Storage) -> StorageServices {
         model_settings: storage.model_settings(),
         settings: storage.settings(),
         mcp_servers: storage.mcp_servers(),
+        cloud_providers: storage.cloud_providers(),
     }
 }
 
