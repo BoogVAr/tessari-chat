@@ -66,6 +66,7 @@ pub(super) fn sync_server_inputs(
 impl RootView {
     pub(crate) fn enter_server_page(&mut self, cx: &mut Context<Self>) {
         self.refresh_server_snapshot(cx);
+        self.refresh_server_integrations(cx);
         if self.server_polling_started {
             return;
         }
@@ -92,6 +93,24 @@ impl RootView {
     pub(crate) fn next_server_seq(&mut self) -> u64 {
         self.server_seq_counter = self.server_seq_counter.saturating_add(1);
         self.server_seq_counter
+    }
+
+    pub(crate) fn refresh_server_integrations(&mut self, cx: &mut Context<Self>) {
+        if self.server_tools_loading {
+            return;
+        }
+        self.server_tools_loading = true;
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let result = store.server_integrations().await;
+            let _ = this.update(&mut *cx, |v, cx| {
+                v.server_tools_loading = false;
+                if let Ok(list) = result {
+                    v.dispatch(Message::ServerIntegrationsLoaded(list), cx);
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn refresh_server_snapshot(&mut self, cx: &mut Context<Self>) {
@@ -237,6 +256,100 @@ pub(super) fn clear_server_activity(this: &mut RootView, cx: &mut Context<RootVi
                     cx,
                 );
             }
+        });
+    })
+    .detach();
+}
+
+pub(super) fn connect_reviewed_tool(
+    this: &mut RootView,
+    allow_override: bool,
+    cx: &mut Context<RootView>,
+) {
+    if this.state.server.busy {
+        return;
+    }
+    let Some(tool_id) = this.state.server.review_tool_id.clone() else {
+        return;
+    };
+    this.dispatch(Message::ServerBusyChanged(true), cx);
+    this.dispatch(Message::ServerReviewError(None), cx);
+    this.dispatch(Message::ServerReviewConflict(None), cx);
+    let store = this.store.clone();
+    let seq = this.next_server_seq();
+    cx.spawn(async move |this, cx| {
+        let result = store.server_connect_tool(tool_id, allow_override).await;
+        let _ = this.update(&mut *cx, |v, cx| {
+            v.dispatch(Message::ServerBusyChanged(false), cx);
+            match result {
+                Ok(outcome) => {
+                    if let Some(conflict) = outcome.conflict {
+                        v.dispatch(Message::ServerReviewConflict(Some(conflict)), cx);
+                    } else if outcome.connected {
+                        v.dispatch(Message::ServerCloseToolModals, cx);
+                        v.dispatch(Message::ServerActionNotice(Some(outcome.message)), cx);
+                        if let Some(snap) = outcome.snapshot {
+                            v.dispatch(
+                                Message::ServerSnapshotLoaded {
+                                    seq,
+                                    snapshot: snap,
+                                },
+                                cx,
+                            );
+                        }
+                        v.refresh_server_integrations(cx);
+                    } else {
+                        v.refresh_server_integrations(cx);
+                    }
+                }
+                Err(e) => v.dispatch(Message::ServerReviewError(Some(e)), cx),
+            }
+        });
+    })
+    .detach();
+}
+
+pub(super) fn disconnect_reviewed_tool(
+    this: &mut RootView,
+    tool_id: String,
+    cx: &mut Context<RootView>,
+) {
+    if this.state.server.busy {
+        return;
+    }
+    this.dispatch(Message::ServerBusyChanged(true), cx);
+    let store = this.store.clone();
+    cx.spawn(async move |this, cx| {
+        let result = store.server_disconnect_tool(tool_id).await;
+        let snap = store.server_snapshot().await;
+        let seq = this
+            .read_with(cx, |v, _| v.server_seq_counter.saturating_add(1))
+            .unwrap_or(1);
+        let _ = this.update(&mut *cx, |v, cx| {
+            v.server_seq_counter = seq;
+            v.dispatch(Message::ServerBusyChanged(false), cx);
+            match result {
+                Ok(()) => {
+                    v.dispatch(Message::ServerReviewConflict(None), cx);
+                    v.dispatch(
+                        Message::ServerActionNotice(Some(
+                            "Disconnected and restored previous settings".to_string(),
+                        )),
+                        cx,
+                    );
+                }
+                Err(e) => v.dispatch(Message::ServerReviewError(Some(e)), cx),
+            }
+            if let Ok(s) = snap {
+                v.dispatch(
+                    Message::ServerSnapshotLoaded {
+                        seq,
+                        snapshot: Box::new(s),
+                    },
+                    cx,
+                );
+            }
+            v.refresh_server_integrations(cx);
         });
     })
     .detach();

@@ -183,18 +183,5 @@ pub(super) fn agents_tools_tab(
     theme: &Theme,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
-    card(theme, "server-agents-card")
-        .child(card_title("Agents & tools", theme))
-        .child(caption("Find a tool...", theme))
-        .child(input_box(&this.server_tool_search_input, theme))
-        .child(caption(
-            "One-click Claude Code and Codex CLI connectors and manual setup guides are wired in the integrations slice. You can connect any OpenAI- or Anthropic-compatible client right now with Connect an app.",
-            theme,
-        ))
-        .child(
-            text_button("server-agents-connect-btn", "Connect an app", true, theme)
-                .on_click(cx.listener(|this, _e, _w, cx| {
-                    this.dispatch(crate::app::Message::SetServerConnectModal(true), cx);
-                })),
-        )
+    super::server_tools_view::agents_tools_tab(this, theme, cx)
 }

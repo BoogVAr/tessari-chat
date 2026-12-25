@@ -13,6 +13,9 @@ mod server_actions;
 mod server_activity;
 mod server_config;
 mod server_connect;
+mod server_tools_view;
+#[cfg(test)]
+mod server_tools_window_tests;
 mod server_view;
 #[cfg(test)]
 mod server_window_tests;

@@ -8,6 +8,9 @@ mod app;
 pub mod app_settings;
 pub mod commands;
 pub mod model_tabs;
+pub mod server_integrations_state;
+#[cfg(test)]
+mod server_integrations_tests;
 pub mod server_state;
 #[cfg(test)]
 mod server_state_tests;
@@ -23,6 +26,7 @@ pub use app::{
 };
 pub use app_settings::{AppSettings, ComposerDefaults, ContextFillAction, ContextSettings};
 pub use error::{Error, Result};
+pub use server_integrations_state::{IntegrationToolDto, ToolConnectOutcome};
 pub use server_state::{
     ActivityFilter, ActivityRowStatus, ActivityStatsData, ConnectTab, RequestRowData,
     ServerDraftField, ServerSettingsData, ServerSnapshot, ServerSnippetsData, ServerStatusData,

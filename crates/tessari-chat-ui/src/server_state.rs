@@ -227,6 +227,11 @@ pub struct ServerPageState {
     pub dirty_config: bool,
     pub refresh_seq: u64,
     pub snapshot: ServerSnapshot,
+    pub integrations: Vec<crate::server_integrations_state::IntegrationToolDto>,
+    pub review_tool_id: Option<String>,
+    pub guide_tool_id: Option<String>,
+    pub review_conflict: Option<String>,
+    pub review_error: Option<String>,
 }
 
 impl Default for ServerPageState {
@@ -252,6 +257,11 @@ impl Default for ServerPageState {
             dirty_config: false,
             refresh_seq: 0,
             snapshot: ServerSnapshot::default(),
+            integrations: Vec::new(),
+            review_tool_id: None,
+            guide_tool_id: None,
+            review_conflict: None,
+            review_error: None,
         }
     }
 }
@@ -386,5 +396,46 @@ impl ServerPageState {
         self.draft_cors = self.snapshot.settings.cors_origin.clone();
         self.draft_share_lan = self.snapshot.settings.share_lan;
         self.draft_auto_start = self.snapshot.settings.auto_start;
+    }
+}
+
+impl ServerPageState {
+    pub fn filtered_integrations(
+        &self,
+    ) -> Vec<&crate::server_integrations_state::IntegrationToolDto> {
+        let q = self.tool_query.trim().to_ascii_lowercase();
+        self.integrations
+            .iter()
+            .filter(|t| {
+                q.is_empty()
+                    || t.name.to_ascii_lowercase().contains(&q)
+                    || t.tagline.to_ascii_lowercase().contains(&q)
+            })
+            .collect()
+    }
+
+    pub fn open_tool_card(&mut self, tool_id: &str) {
+        self.review_conflict = None;
+        self.review_error = None;
+        let configurable = self
+            .integrations
+            .iter()
+            .find(|t| t.id == tool_id)
+            .map(|t| t.configurable)
+            .unwrap_or(false);
+        if configurable {
+            self.review_tool_id = Some(tool_id.to_string());
+            self.guide_tool_id = None;
+        } else {
+            self.guide_tool_id = Some(tool_id.to_string());
+            self.review_tool_id = None;
+        }
+    }
+
+    pub fn context_warning(&self, min_context: u64) -> bool {
+        self.snapshot
+            .context_window
+            .map(|cw| cw < min_context)
+            .unwrap_or(false)
     }
 }

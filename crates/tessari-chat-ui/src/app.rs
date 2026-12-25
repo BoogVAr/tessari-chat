@@ -734,6 +734,11 @@ pub enum Message {
     ServerActionError(Option<String>),
     ServerActionNotice(Option<String>),
     ServerSaveCompleted,
+    ServerIntegrationsLoaded(Vec<crate::server_integrations_state::IntegrationToolDto>),
+    ServerToolCardClicked(String),
+    ServerCloseToolModals,
+    ServerReviewConflict(Option<String>),
+    ServerReviewError(Option<String>),
     /// Models discovered.
     ModelsLoaded(Vec<crate::views::ModelListItem>),
     /// A model load started.
@@ -975,6 +980,22 @@ impl AppState {
                 self.server.dirty_config = false;
                 self.server.error = None;
                 self.server.notice = Some("Server settings saved".to_string());
+            }
+            Message::ServerIntegrationsLoaded(list) => self.server.integrations = list,
+            Message::ServerToolCardClicked(id) => self.server.open_tool_card(&id),
+            Message::ServerCloseToolModals => {
+                self.server.review_tool_id = None;
+                self.server.guide_tool_id = None;
+                self.server.review_conflict = None;
+                self.server.review_error = None;
+            }
+            Message::ServerReviewConflict(c) => {
+                self.server.review_conflict = c;
+                self.server.review_error = None;
+            }
+            Message::ServerReviewError(e) => {
+                self.server.review_error = e;
+                self.server.review_conflict = None;
             }
             Message::ModelsLoaded(models) => {
                 self.models = models;

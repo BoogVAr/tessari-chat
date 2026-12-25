@@ -170,6 +170,28 @@ pub trait ChatStore: Send + Sync {
         Ok(())
     }
 
+    /// Catalog of integrations with live binary-detection and connected state.
+    async fn server_integrations(
+        &self,
+    ) -> std::result::Result<Vec<crate::server_integrations_state::IntegrationToolDto>, String>
+    {
+        Ok(Vec::new())
+    }
+
+    /// Connects a one-click integration (Claude Code or Codex CLI) after starting listener.
+    async fn server_connect_tool(
+        &self,
+        _tool_id: String,
+        _allow_foreign_override: bool,
+    ) -> std::result::Result<crate::server_integrations_state::ToolConnectOutcome, String> {
+        Err("tool connectors are unavailable in this store".to_string())
+    }
+
+    /// Disconnects a one-click integration, restoring sidecar-backed values.
+    async fn server_disconnect_tool(&self, _tool_id: String) -> std::result::Result<(), String> {
+        Err("tool connectors are unavailable in this store".to_string())
+    }
+
     /// Loads the app settings row (defaults when absent).
     async fn load_app_settings(&self) -> crate::app_settings::AppSettings;
     /// Persists the app settings row.
@@ -447,6 +469,7 @@ pub struct RootView {
     pub(crate) server_refreshing: bool,
     pub(crate) server_seq_counter: u64,
     pub(crate) server_polling_started: bool,
+    pub(crate) server_tools_loading: bool,
     pub(crate) server_last_synced: [String; 4],
     pub(crate) server_search_synced: String,
     pub(crate) server_tool_search_synced: String,
@@ -642,6 +665,7 @@ impl RootView {
             server_refreshing: false,
             server_seq_counter: 0,
             server_polling_started: false,
+            server_tools_loading: false,
             server_last_synced: vec![
                 "48731".to_string(),
                 "/v1".to_string(),

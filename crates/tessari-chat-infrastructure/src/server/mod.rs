@@ -3,11 +3,15 @@
 mod anthropic;
 mod anthropic_sse;
 mod chat_bridge;
+mod claude_connect;
+mod codex_connect;
 mod config;
 mod error;
 mod http;
 mod http_chat;
 mod http_guards;
+mod integrations;
+mod integrations_backup;
 mod manager;
 mod model_provider;
 mod openai;
@@ -25,6 +29,10 @@ mod tests_http_sec;
 #[cfg(test)]
 mod tests_http_tools;
 #[cfg(test)]
+mod tests_integrations_claude;
+#[cfg(test)]
+mod tests_integrations_codex;
+#[cfg(test)]
 mod tests_pure;
 #[cfg(test)]
 mod tests_pure2;
@@ -35,9 +43,19 @@ pub use anthropic::{
 };
 pub use anthropic_sse::AnthropicSseState;
 pub use chat_bridge::{collect_engine_stream, CollectedReply};
+pub use claude_connect::{
+    claude_config_dir, claude_connect, claude_disconnect, claude_is_connected,
+};
+pub use codex_connect::{
+    codex_connect, codex_disconnect, codex_home, codex_is_connected, render_profile,
+};
 pub use config::{is_allowed_cors_origin, is_valid_host_header, ServerSettings};
 pub use error::{ServerError, ServerResult};
 pub use http::RunningServer;
+pub use integrations::{
+    build_catalog, detect_bin_in_dirs, detect_bin_on_system, is_configurable_tool, min_context_for,
+    CatalogContext, IntegrationInfo,
+};
 pub use manager::{ServerManager, ServerStatusInfo};
 pub use model_provider::{LoadedModel, ModelProvider};
 pub use openai::{build_openai_completion, parse_openai_chat, OpenAiSseState, ParsedChatRequest};

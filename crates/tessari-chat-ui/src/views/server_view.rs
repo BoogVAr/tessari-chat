@@ -212,6 +212,9 @@ pub(super) fn server_panel(
     if this.state.server.connect_modal_open {
         page = page.child(super::server_connect::connect_modal(this, theme, cx));
     }
+    if let Some(modal) = super::server_tools_view::tool_modals(this, theme, cx) {
+        page = page.child(modal);
+    }
     page.into_any_element()
 }
 

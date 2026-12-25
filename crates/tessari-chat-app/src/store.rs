@@ -1173,6 +1173,56 @@ impl ChatStore for StorageStore {
         self.server_manager.telemetry().clear();
         Ok(())
     }
+
+    async fn server_integrations(
+        &self,
+    ) -> std::result::Result<Vec<tessari_chat_ui::IntegrationToolDto>, String> {
+        let (claude_dir, codex_dir) = crate::server_bridge::runtime_client_dirs();
+        let mgr = self.server_manager.clone();
+        let settings_service = self.services.settings.clone();
+        bridge(async move {
+            crate::server_bridge::integrations_with_dirs(
+                &mgr,
+                &settings_service,
+                claude_dir,
+                codex_dir,
+            )
+            .await
+        })
+        .await
+    }
+
+    async fn server_connect_tool(
+        &self,
+        tool_id: String,
+        allow_foreign_override: bool,
+    ) -> std::result::Result<tessari_chat_ui::ToolConnectOutcome, String> {
+        let (claude_dir, codex_dir) = crate::server_bridge::runtime_client_dirs();
+        let mgr = self.server_manager.clone();
+        let settings_service = self.services.settings.clone();
+        let active = self.active.clone();
+        bridge(async move {
+            crate::server_bridge::connect_tool_with_dirs(
+                &mgr,
+                &settings_service,
+                &active,
+                claude_dir,
+                codex_dir,
+                &tool_id,
+                allow_foreign_override,
+            )
+            .await
+        })
+        .await
+    }
+
+    async fn server_disconnect_tool(&self, tool_id: String) -> std::result::Result<(), String> {
+        let (claude_dir, codex_dir) = crate::server_bridge::runtime_client_dirs();
+        bridge(async move {
+            crate::server_bridge::disconnect_tool_with_dirs(claude_dir, codex_dir, &tool_id).await
+        })
+        .await
+    }
     async fn load_chats(&self) -> std::result::Result<Vec<Chat>, String> {
         self.services
             .chats
@@ -3648,3 +3698,7 @@ mod load_routing_tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "server_tools_tests.rs"]
+mod server_tools_tests;
