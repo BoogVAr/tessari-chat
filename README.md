@@ -162,6 +162,8 @@ Both Model Search and Library (downloaded models) have the three tabs **`All`**,
 
 ### Models download folder (`Settings` -> `Models`)
 
+Russian user guide: [docs/chat-and-engines-guide.md, section 9](docs/chat-and-engines-guide.md#9-папка-загрузки-моделей-settings---models).
+
 The left rail of `Settings` has five items (`Context`, `System prompt`, `Defaults`, `Models`, `MCP`); the sidebar `More` flyout stays at 4 items (`Chats`, `Engines`, `Skills`, `Server`). The `Models` screen (`views/settings_models_dir.rs`) changes **only the folder used for downloading and scanning Tessari models** — it never changes or moves the app data root, the TessariKV database, skills or engines.
 
 - **Current folder and setting storage:** the status line shows explicit non-color text `Default folder: <path>` (when `models_dir` is unset/empty, resolving to `<data root>/models` = `~/.tessari.ai/tessari-chat/models` by default) or `Custom folder: <path>`. The override is stored as `AppSettings.models_dir` in the `app_settings` JSON value via `SettingsService` in TessariKV (`""` means default), persisted across app restarts and mirrored into an in-memory cache on the store so synchronous download paths never block the UI thread on DB I/O.
