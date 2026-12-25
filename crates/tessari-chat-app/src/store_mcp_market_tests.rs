@@ -66,16 +66,32 @@ fn entry_by_id(id: &str) -> &'static tessari_chat_ui::mcp_market::McpCatalogEntr
 }
 
 #[test]
-fn market_catalog_add_saves_disabled_without_spawning_and_preserves_mask_and_duplicates() {
+fn market_catalog_draft_persists_masked_without_spawning_and_refuses_duplicates() {
+    // User-facing Market Add enables immediately (covered on loopback HTTP in store_mcp_restart_tests).
+    // This storage-only test proves draft.enabled is true on every catalog entry, then persists with
+    // enabled=false so npx/uvx binaries never spawn during pure persistence checks.
+    fn storage_only(
+        draft: tessari_chat_ui::mcp_state::McpFormDraft,
+    ) -> tessari_chat_ui::mcp_state::McpFormDraft {
+        let mut d = draft;
+        assert!(
+            d.enabled,
+            "Market catalog draft must be enabled for one-click activation"
+        );
+        d.enabled = false;
+        d
+    }
+
     let _global_shutdown_guard =
         futures::executor::block_on(crate::b6_support::global_shutdown_test_serial().lock());
     futures::executor::block_on(async {
         let (store, storage) = make_store().await;
 
-        // 1. Memory one-click Add via store bridge saves enabled=false and never spawns a child.
+        // 1. Catalog draft enables by default; disabled storage save spawns nothing.
         let mem = entry_by_id("memory");
-        let d_mem =
+        let d_mem_raw =
             catalog_entry_draft(mem, &BTreeMap::new()).unwrap_or_else(|e| panic!("draft: {e}"));
+        let d_mem = storage_only(d_mem_raw);
         let rows = store
             .mcp_save(d_mem.clone())
             .await
@@ -105,9 +121,9 @@ fn market_catalog_add_saves_disabled_without_spawning_and_preserves_mask_and_dup
             "BRAVE_API_KEY".to_string(),
             "brave-raw-secret-777".to_string(),
         );
-        let d_brave =
-            catalog_entry_draft(brave, &vals).unwrap_or_else(|e| panic!("brave draft: {e}"));
-        assert!(!d_brave.enabled);
+        let d_brave = storage_only(
+            catalog_entry_draft(brave, &vals).unwrap_or_else(|e| panic!("brave draft: {e}")),
+        );
         let rows2 = store
             .mcp_save(d_brave)
             .await
@@ -129,17 +145,18 @@ fn market_catalog_add_saves_disabled_without_spawning_and_preserves_mask_and_dup
             .await
             .unwrap_or_else(|e| panic!("get_record: {e}"))
             .unwrap_or_else(|| panic!("brave record present"));
-        assert!(!rec.enabled, "DB record disabled on catalog Add");
+        assert!(!rec.enabled);
         assert_eq!(
             rec.env.get("BRAVE_API_KEY").map(String::as_str),
             Some("brave-raw-secret-777"),
             "DB stores real secret, never mask placeholder"
         );
 
-        // 4. GitHub OAuth remote draft valid, saved disabled without opening browser or tokens.
+        // 4. GitHub OAuth remote draft valid, persisted without opening browser or tokens.
         let gh = entry_by_id("github");
-        let d_gh =
-            catalog_entry_draft(gh, &BTreeMap::new()).unwrap_or_else(|e| panic!("gh draft: {e}"));
+        let d_gh = storage_only(
+            catalog_entry_draft(gh, &BTreeMap::new()).unwrap_or_else(|e| panic!("gh draft: {e}")),
+        );
         let rows3 = store
             .mcp_save(d_gh)
             .await
@@ -154,7 +171,9 @@ fn market_catalog_add_saves_disabled_without_spawning_and_preserves_mask_and_dup
         let fs = entry_by_id("filesystem");
         let mut fvals = BTreeMap::new();
         fvals.insert(MCP_PATH_ARG_KEY.to_string(), "/tmp".to_string());
-        let d_fs = catalog_entry_draft(fs, &fvals).unwrap_or_else(|e| panic!("fs draft: {e}"));
+        let d_fs = storage_only(
+            catalog_entry_draft(fs, &fvals).unwrap_or_else(|e| panic!("fs draft: {e}")),
+        );
         let rows4 = store
             .mcp_save(d_fs)
             .await
@@ -172,7 +191,7 @@ fn market_catalog_add_saves_disabled_without_spawning_and_preserves_mask_and_dup
         );
         assert!(!fs_row.enabled);
 
-        // All 14 catalog entries produce valid enabled=false drafts that persist in DB.
+        // All 15 catalog entries produce valid enabled-by-default drafts that persist safely.
         let count_before = rows4.len();
         let mut saved_all = count_before;
         for e in MCP_CATALOG {
@@ -186,9 +205,9 @@ fn market_catalog_add_saves_disabled_without_spawning_and_preserves_mask_and_dup
             if e.path_arg_label.is_some() {
                 vals.insert(MCP_PATH_ARG_KEY.to_string(), "/tmp".to_string());
             }
-            let d =
-                catalog_entry_draft(e, &vals).unwrap_or_else(|er| panic!("draft {}: {er}", e.id));
-            assert!(!d.enabled, "{} draft must be disabled", e.id);
+            let d = storage_only(
+                catalog_entry_draft(e, &vals).unwrap_or_else(|er| panic!("draft {}: {er}", e.id)),
+            );
             let r = store
                 .mcp_save(d)
                 .await
@@ -198,7 +217,7 @@ fn market_catalog_add_saves_disabled_without_spawning_and_preserves_mask_and_dup
                 .iter()
                 .find(|x| x.name == e.name)
                 .unwrap_or_else(|| panic!("row {} missing", e.id));
-            assert!(!row.enabled, "{} saved disabled", e.id);
+            assert!(!row.enabled, "{} saved disabled without spawning", e.id);
         }
         assert_eq!(
             saved_all, 15,
@@ -206,11 +225,11 @@ fn market_catalog_add_saves_disabled_without_spawning_and_preserves_mask_and_dup
         );
         assert_eq!(MCP_CATALOG.len(), 15);
 
-        // No MCP server reached Connected and no tools snapshot exists from Add.
+        // With zero enabled saves above, no MCP server reached Connected and no tools snapshot exists.
         let snap = store.mcp_manager().connected_tools_snapshot().await;
         assert!(
             snap.is_empty(),
-            "catalog Add must never connect/spawn any server"
+            "storage-only disabled saves must never connect/spawn any server"
         );
         let _ = store.shutdown().await;
     });

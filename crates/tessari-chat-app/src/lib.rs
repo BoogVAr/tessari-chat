@@ -54,6 +54,8 @@ pub mod store;
 #[cfg(test)]
 mod store_mcp_market_tests;
 #[cfg(test)]
+mod store_mcp_restart_tests;
+#[cfg(test)]
 mod store_mcp_tests;
 #[cfg(test)]
 mod store_mcp_tool_prefs_tests;

@@ -10,7 +10,7 @@ use tessari_chat_ui::mcp_state::{
 };
 use tessari_chat_ui::mcp_state::{summarize_mcp_rows, McpTestReport, McpTestTarget};
 
-use crate::mcp_manager::McpServerHealth;
+use crate::mcp_manager::{McpHealthState, McpServerHealth};
 
 pub(crate) fn to_ui_rows(
     views: Vec<McpServerView>,
@@ -22,6 +22,10 @@ pub(crate) fn to_ui_rows(
             let h = health.get(&v.id);
             let (status_label, status_line) = if v.enabled {
                 match h {
+                    Some(h) if h.state == McpHealthState::Disabled => (
+                        "Enabled (not connected)".to_string(),
+                        "Enabled in settings; session not connected".to_string(),
+                    ),
                     Some(h) => (h.label().to_string(), h.status_line()),
                     None => ("Connecting".to_string(), "Enabled (not tested)".to_string()),
                 }

@@ -1392,6 +1392,15 @@ impl ChatStore for StorageStore {
         bridge(async move { crate::mcp_bridge::load_ui_rows(&svc, &mgr).await }).await
     }
 
+    async fn connect_enabled_mcp(&self) -> std::result::Result<(), String> {
+        let mgr = self.mcp_manager.clone();
+        bridge(async move {
+            mgr.connect_enabled().await.map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+    }
+
     async fn mcp_save(
         &self,
         form: tessari_chat_ui::McpFormDraft,
@@ -1409,14 +1418,20 @@ impl ChatStore for StorageStore {
                 None => None,
             };
             let draft = crate::mcp_bridge::form_to_server_draft(&form, existing.as_ref())?;
-            match &form.editing_id {
+            let enable_after = draft.enabled;
+            let target_id = match &form.editing_id {
                 Some(id) => {
                     svc.update(id, draft).await.map_err(|e| e.to_string())?;
-                    let _ = mgr.close_server_session(id).await;
+                    id.clone()
                 }
-                None => {
-                    svc.create(draft).await.map_err(|e| e.to_string())?;
-                }
+                None => svc.create(draft).await.map_err(|e| e.to_string())?.id,
+            };
+            if enable_after {
+                mgr.healthcheck(&target_id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            } else {
+                let _ = mgr.close_server_session(&target_id).await;
             }
             crate::mcp_bridge::load_ui_rows(&svc, &mgr).await
         })

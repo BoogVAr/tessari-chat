@@ -350,6 +350,10 @@ impl ChatStore for QueueWindowStore {
         self.inner.mcp_list().await
     }
 
+    async fn connect_enabled_mcp(&self) -> std::result::Result<(), String> {
+        self.inner.connect_enabled_mcp().await
+    }
+
     async fn mcp_save(
         &self,
         form: crate::mcp_state::McpFormDraft,

@@ -105,7 +105,7 @@ fn mcp_catalog_has_15_verified_entries_with_exact_primary_contracts() {
     );
     let fs_draft =
         catalog_entry_draft(fs, &valid_values_for(fs)).unwrap_or_else(|e| panic!("fs draft: {e}"));
-    assert!(!fs_draft.enabled);
+    assert!(fs_draft.enabled);
     assert_eq!(
         fs_draft.args_text.lines().collect::<Vec<_>>(),
         vec![
@@ -139,7 +139,7 @@ fn mcp_catalog_has_15_verified_entries_with_exact_primary_contracts() {
         "brave-test-secret-XYZ".to_string(),
     );
     let b_draft = catalog_entry_draft(brave, &bvals).unwrap_or_else(|e| panic!("brave draft: {e}"));
-    assert!(!b_draft.enabled);
+    assert!(b_draft.enabled);
     assert_eq!(b_draft.env_text, "BRAVE_API_KEY=brave-test-secret-XYZ");
     assert!(!b_draft.env_text.contains("****"));
 
@@ -149,7 +149,7 @@ fn mcp_catalog_has_15_verified_entries_with_exact_primary_contracts() {
     assert_eq!(gh.auth_mode, McpAuthMode::OAuth);
     assert!(gh.env_secrets.is_empty());
     let gh_draft = catalog_entry_draft(gh, &BTreeMap::new()).unwrap_or_else(|e| panic!("gh: {e}"));
-    assert!(!gh_draft.enabled && gh_draft.auth_mode == McpAuthMode::OAuth);
+    assert!(gh_draft.enabled && gh_draft.auth_mode == McpAuthMode::OAuth);
     assert!(gh_draft.client_id.is_empty() && gh_draft.command.is_empty());
 
     // 8 primary-verified popular remote vendor servers (notion and peers).
@@ -178,8 +178,8 @@ fn mcp_catalog_has_15_verified_entries_with_exact_primary_contracts() {
         let d = catalog_entry_draft(e, &valid_values_for(e))
             .unwrap_or_else(|err| panic!("draft {} failed: {err}", e.id));
         assert!(
-            !d.enabled,
-            "catalog draft must always start disabled ({})",
+            d.enabled,
+            "catalog draft enables immediately on one-click Market Add ({})",
             e.id
         );
         assert_eq!(d.protocol, "auto");
@@ -398,4 +398,39 @@ fn mcp_catalog_excludes_atomic_internal_servers_external_only() {
             "no Atomic-hosted MCP url"
         );
     }
+}
+
+#[test]
+fn mcp_market_add_draft_enables_immediately_and_copy_matches_one_click() {
+    let docs = find_entry("cloudflare-docs");
+    let docs_draft = catalog_entry_draft(docs, &BTreeMap::new())
+        .unwrap_or_else(|e| panic!("docs draft failed: {e}"));
+    assert!(
+        docs_draft.enabled,
+        "Market Add for no-auth server must save enabled=true for immediate activation"
+    );
+    let fs = find_entry("filesystem");
+    let fs_draft = catalog_entry_draft(fs, &valid_values_for(fs))
+        .unwrap_or_else(|e| panic!("fs draft failed: {e}"));
+    assert!(
+        fs_draft.enabled,
+        "Market Add with valid fields must save enabled=true"
+    );
+
+    let intro = crate::mcp_market::MCP_MARKET_INTRO_TEXT;
+    assert!(
+        intro.contains("Add saves and enables"),
+        "Market intro must state Add saves and enables immediately: {intro}"
+    );
+
+    let mut state = McpMarketState::default();
+    state.apply(McpMarketMsg::AddSucceeded(
+        "cloudflare-docs".to_string(),
+        Vec::new(),
+    ));
+    let notice = state.notice.unwrap_or_default();
+    assert!(
+        notice.contains("Added and enabled") && !notice.contains("Click Enable"),
+        "notice must confirm immediate activation without second click, got: {notice}"
+    );
 }

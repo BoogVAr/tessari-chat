@@ -233,3 +233,47 @@ fn mcp_bridge_to_ui_rows_never_leaks_secrets_and_marks_status_text() {
     assert!(rows[0].env.values().all(|v| v == "****"));
     assert!(rows[0].has_client_secret);
 }
+
+#[test]
+fn mcp_bridge_to_ui_rows_enabled_never_reports_disabled_health() {
+    let rec = sample_record();
+    let view = tessari_chat_storage::mcp_servers::McpServerView {
+        id: rec.id.clone(),
+        name: rec.name.clone(),
+        transport: rec.transport,
+        command: rec.command.clone(),
+        args: rec.args.clone(),
+        cwd: None,
+        env: BTreeMap::new(),
+        url: rec.url.clone(),
+        headers: BTreeMap::new(),
+        enabled: true,
+        auth_mode: rec.auth_mode,
+        oauth_config: rec.oauth_config.clone(),
+        protocol: rec.protocol.clone(),
+        timeout_ms: rec.timeout_ms,
+        schema_version: 1,
+        created_at_ms: 10,
+        updated_at_ms: 20,
+        has_oauth_tokens: false,
+    };
+    let mut health = BTreeMap::new();
+    health.insert(
+        rec.id.clone(),
+        McpServerHealth {
+            server_id: rec.id.clone(),
+            server_name: rec.name.clone(),
+            state: McpHealthState::Disabled,
+            tool_count: 0,
+            latency_ms: 0,
+            detail: "closed".to_string(),
+            updated_at_ms: 1,
+        },
+    );
+    let rows = to_ui_rows(vec![view], &health);
+    assert!(rows[0].enabled, "DB enabled flag is preserved on the row");
+    assert_eq!(
+        rows[0].status_label, "Enabled (not connected)",
+        "enabled=true must never be labeled Disabled by stale closed-session health"
+    );
+}

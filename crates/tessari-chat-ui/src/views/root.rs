@@ -410,7 +410,11 @@ pub trait ChatStore: Send + Sync {
     ) -> std::result::Result<Vec<crate::mcp_state::McpServerRowData>, String> {
         Ok(Vec::new())
     }
-    /// Creates or updates an MCP server from a form draft without spawning a process.
+    /// Connects all DB-enabled MCP servers (no-op default for in-memory fakes).
+    async fn connect_enabled_mcp(&self) -> std::result::Result<(), String> {
+        Ok(())
+    }
+    /// Creates or updates an MCP server from a form draft; enabled servers connect right away.
     async fn mcp_save(
         &self,
         _form: crate::mcp_state::McpFormDraft,
@@ -964,6 +968,7 @@ impl RootView {
         view.reload_projects(cx);
         view.refresh_skills(cx);
         view.refresh_engines(cx);
+        view.refresh_mcp(cx);
         let store = view.store.clone();
         cx.spawn(async move |this, cx| {
             let label = store.engine_label().await;
@@ -974,6 +979,19 @@ impl RootView {
             let _ = this.update(&mut *cx, |this, cx| {
                 this.dispatch(Message::ContextWindow(window), cx)
             });
+        })
+        .detach();
+        let connect_store = view.store.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = connect_store.connect_enabled_mcp().await;
+            if let Ok(rows) = connect_store.mcp_list().await {
+                let _ = this.update(&mut *cx, |v, cx| {
+                    v.dispatch(
+                        Message::McpPage(crate::mcp_state::McpPageMsg::Loaded(rows)),
+                        cx,
+                    );
+                });
+            }
         })
         .detach();
         view
@@ -1002,6 +1020,14 @@ impl RootView {
                 self.refresh_strata_status(cx);
             }
             Message::Nav(crate::app::NavSection::Monitor) => self.refresh_event_log(cx),
+            Message::Nav(crate::app::NavSection::Settings)
+                if self.state.settings_screen == crate::app::SettingsScreen::Mcp =>
+            {
+                self.refresh_mcp(cx);
+            }
+            Message::SetSettingsScreen(screen) if *screen == crate::app::SettingsScreen::Mcp => {
+                self.refresh_mcp(cx);
+            }
             // Models arrived: restore the last selected model (and through
             // it the saved launch settings) so a restart doesn't reset the
             // context size and accelerators to defaults.
@@ -3649,6 +3675,10 @@ mod root_chatfix_tests;
 #[cfg(test)]
 #[path = "mcp_window_tests.rs"]
 mod mcp_window_tests;
+
+#[cfg(test)]
+#[path = "mcp_restart_window_tests.rs"]
+mod mcp_restart_window_tests;
 
 #[cfg(test)]
 #[path = "skill_toggle_window_tests.rs"]

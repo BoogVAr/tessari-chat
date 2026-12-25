@@ -6,7 +6,6 @@ use gpui_component::input::InputState;
 use super::*;
 use crate::app::{Message, NavSection, SettingsScreen};
 use crate::mcp_market::{McpPageTab, MCP_CATALOG, MCP_PATH_ARG_KEY};
-use crate::mcp_state::McpTestTarget;
 use crate::views::test_store::FakeStore;
 
 fn draw_now(vtc: &mut VisualTestContext) {
@@ -146,7 +145,7 @@ fn mcp_market_search_filters_via_keystrokes_and_no_results_clear(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn mcp_market_add_memory_disabled_added_and_duplicate_guard_zero_store_calls(
+fn mcp_market_add_memory_activates_added_and_duplicate_guard_zero_store_calls(
     cx: &mut TestAppContext,
 ) {
     let (view, vtc, store) = mount_mcp_market(cx);
@@ -154,28 +153,19 @@ fn mcp_market_add_memory_disabled_added_and_duplicate_guard_zero_store_calls(
 
     click_selector(vtc, "mcp-market-add-memory");
     assert_eq!(saved_forms_count(&store), 1, "one click Add saves once");
-    let saved_disabled = view.read_with(vtc, |_v, _| true)
-        && store
-            .mcp_saved_forms
-            .lock()
-            .map(|s| s.first().map(|f| !f.enabled).unwrap_or(false))
-            .unwrap_or(false);
+    let saved_active = store
+        .mcp_saved_forms
+        .lock()
+        .map(|s| s.first().map(|f| f.enabled).unwrap_or(false))
+        .unwrap_or(false);
     assert!(
-        saved_disabled,
-        "catalog Add always saves with enabled=false"
+        saved_active,
+        "Market Add saves with enabled=true on first click"
     );
     let rows = store.mcp_rows.lock().map(|r| r.clone()).unwrap_or_default();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].name, "memory");
-    assert!(!rows[0].enabled, "saved row disabled until user enables");
-    assert!(
-        store
-            .mcp_test_calls
-            .lock()
-            .map(|c| c.is_empty())
-            .unwrap_or(false),
-        "Add never healthchecks/spawns server"
-    );
+    assert!(rows[0].enabled, "saved row active immediately after Add");
     assert!(vtc.debug_bounds("mcp-market-added-memory").is_some());
 
     // Local duplicate guard: invoking Add again for already-added catalog id makes 0 store calls.
@@ -266,7 +256,7 @@ fn mcp_market_brave_secret_required_masked_and_never_echoed(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn mcp_market_filesystem_path_required_and_enable_connects(cx: &mut TestAppContext) {
+fn mcp_market_filesystem_path_required_and_add_activates(cx: &mut TestAppContext) {
     let (view, vtc, store) = mount_mcp_market(cx);
     click_selector(vtc, "mcp-tab-Market");
 
@@ -293,41 +283,25 @@ fn mcp_market_filesystem_path_required_and_enable_connects(cx: &mut TestAppConte
         .ok()
         .and_then(|s| s.last().cloned())
         .unwrap_or_else(|| panic!("saved draft present"));
-    assert!(!last.enabled);
+    assert!(last.enabled, "valid path Add activates immediately");
     assert_eq!(
         last.args_text.lines().collect::<Vec<_>>(),
         vec!["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
-    );
-
-    // Explicit one-click Enable connects and healthchecks.
-    assert!(
-        store
-            .mcp_test_calls
-            .lock()
-            .map(|c| c.is_empty())
-            .unwrap_or(true),
-        "no test calls before Enable"
-    );
-    click_selector(vtc, "mcp-market-enable-filesystem");
-    let rows = store.mcp_rows.lock().map(|r| r.clone()).unwrap_or_default();
-    let fs_row = rows
-        .iter()
-        .find(|r| r.name == "filesystem")
-        .unwrap_or_else(|| panic!("filesystem row in FakeStore"));
-    assert!(fs_row.enabled, "Enable flips enabled=true in store");
-    let ids = store
-        .mcp_test_calls
-        .lock()
-        .map(|c| c.clone())
-        .unwrap_or_default();
-    assert!(
-        ids.contains(&McpTestTarget::Id(fs_row.id.clone())),
-        "Enable runs healthcheck for the enabled server, got {ids:?}"
     );
     assert_eq!(
         view.read_with(vtc, |v, _| v.state.mcp.market.tab),
         McpPageTab::Market
     );
+
+    // After one-click active Add, the same button is Disable and turns the server off cleanly.
+    click_selector(vtc, "mcp-market-enable-filesystem");
+    let rows_after_disable = store.mcp_rows.lock().map(|r| r.clone()).unwrap_or_default();
+    let fs_after = rows_after_disable
+        .iter()
+        .find(|r| r.name == "filesystem")
+        .unwrap_or_else(|| panic!("filesystem row still present after Disable"));
+    assert!(!fs_after.enabled, "Disable flips enabled=false");
+    assert_eq!(fs_after.status_label, "Disabled");
 }
 
 #[gpui::test]

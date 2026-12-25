@@ -10,7 +10,7 @@ pub const MCP_PATH_ARG_KEY: &str = "__allowed_dir";
 pub const MCP_MARKET_NO_RESULTS_TEXT: &str =
     "No marketplace servers match this search. Clear the search to browse popular MCP servers.";
 pub const MCP_MARKET_INTRO_TEXT: &str =
-    "Curated popular MCP servers. Add saves the config disabled without starting any process; packages download via npx or uvx only when you click Enable and connect.";
+    "Curated popular MCP servers. Add saves and enables the server right away and starts connecting; packages download via npx or uvx during that connection. OAuth servers still need Sign in for authorization.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum McpPageTab {
@@ -389,9 +389,7 @@ impl McpMarketState {
                     .find(|e| e.id == entry_id)
                     .map(|e| e.name)
                     .unwrap_or(entry_id.as_str());
-                self.notice = Some(format!(
-                    "Added '{name}' (disabled). Click Enable to connect."
-                ));
+                self.notice = Some(format!("Added and enabled '{name}'"));
                 self.error = None;
             }
             McpMarketMsg::AddFailed(err) => self.error = Some(err),
@@ -476,7 +474,7 @@ pub fn catalog_entry_draft(
         env_text: env_lines.join("\n"),
         url: entry.url.unwrap_or("").to_string(),
         headers_text: String::new(),
-        enabled: false,
+        enabled: true,
         auth_mode: entry.auth_mode,
         client_id: String::new(),
         client_secret: String::new(),

@@ -20,6 +20,9 @@ impl RootView {
     }
 
     pub(crate) fn refresh_mcp(&mut self, cx: &mut Context<Self>) {
+        if self.state.mcp.loading {
+            return;
+        }
         self.dispatch(Message::McpPage(McpPageMsg::Loading), cx);
         let store = self.store.clone();
         cx.spawn(async move |this, cx| {
