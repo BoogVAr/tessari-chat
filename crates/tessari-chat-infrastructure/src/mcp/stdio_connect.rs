@@ -451,7 +451,7 @@ impl StdioClient {
     }
 }
 
-async fn never_cancelled(mut rx: watch::Receiver<bool>) {
+pub(super) async fn never_cancelled(mut rx: watch::Receiver<bool>) {
     loop {
         if *rx.borrow_and_update() {
             return;

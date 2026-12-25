@@ -62,6 +62,12 @@ pub enum McpError {
         /// Configured maximum bytes.
         limit: usize,
     },
+    /// HTTP transport-level failure (redirect refused, unexpected status/content-type, connection error).
+    #[error("MCP transport error: {reason}")]
+    Transport {
+        /// Non-secret transport reason (redacted of secret values).
+        reason: String,
+    },
     /// Invalid caller parameter or URL/resource encoding input.
     #[error("invalid parameter: {reason}")]
     InvalidParameter {
