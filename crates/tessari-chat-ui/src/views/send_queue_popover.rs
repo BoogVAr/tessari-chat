@@ -1,0 +1,327 @@
+//! Right-edge collapsible send queue card above the chat composer.
+
+use gpui::{
+    div, px, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Role,
+    SharedString, StatefulInteractiveElement, Styled,
+};
+use gpui_component::{h_flex, v_flex};
+
+use crate::send_queue::{
+    popover_max_height_px, popover_max_width_px, queue_action_aria, queue_action_selector,
+    queue_count_label, send_up_to_tooltip, QueueActionKind, QueuedItem,
+};
+
+use super::root::RootView;
+
+#[derive(Clone, Copy)]
+struct BtnStyle {
+    bg: gpui::Hsla,
+    fg: gpui::Hsla,
+    radius: f32,
+    tooltip: Option<&'static str>,
+}
+
+fn action_button(
+    dom_id: String,
+    selector: String,
+    label: &str,
+    aria: String,
+    style: BtnStyle,
+) -> gpui::Stateful<gpui::Div> {
+    let b = div()
+        .id(SharedString::from(dom_id))
+        .debug_selector(move || selector.clone())
+        .role(Role::Button)
+        .aria_label(aria)
+        .cursor_pointer()
+        .flex_none()
+        .h(px(22.0))
+        .px_2()
+        .rounded(px(style.radius))
+        .bg(style.bg)
+        .text_color(style.fg)
+        .text_xs()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(label.to_string());
+    match style.tooltip {
+        Some(tip) => b.tooltip(move |_, cx| {
+            cx.new(|_| gpui_component::tooltip::Tooltip::new(tip))
+                .into()
+        }),
+        None => b,
+    }
+}
+
+fn item_row(
+    item: &QueuedItem,
+    position: usize,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> gpui::AnyElement {
+    let t = theme.colors;
+    let id = item.id;
+    let preview: String = item
+        .text
+        .chars()
+        .take(44)
+        .map(|ch| if ch.is_whitespace() { ' ' } else { ch })
+        .collect();
+    let human_pos = position.saturating_add(1);
+    let neutral = BtnStyle {
+        bg: t.surface_raised,
+        fg: t.text_primary,
+        radius: theme.radius_interactive,
+        tooltip: None,
+    };
+
+    let now_btn = action_button(
+        format!("queue-now-{id}"),
+        queue_action_selector(QueueActionKind::SendNow, id),
+        "Now",
+        queue_action_aria(QueueActionKind::SendNow, human_pos),
+        BtnStyle {
+            bg: t.accent,
+            fg: t.text_on_accent,
+            ..neutral
+        },
+    )
+    .on_click(cx.listener(move |this, _ev, _w, cx| {
+        this.queue_item_action(QueueActionKind::SendNow, id, cx);
+    }));
+
+    let up_btn = action_button(
+        format!("queue-up-{id}"),
+        queue_action_selector(QueueActionKind::SendUpTo, id),
+        "Up to",
+        queue_action_aria(QueueActionKind::SendUpTo, human_pos),
+        BtnStyle {
+            tooltip: Some(send_up_to_tooltip()),
+            ..neutral
+        },
+    )
+    .on_click(cx.listener(move |this, _ev, _w, cx| {
+        this.queue_item_action(QueueActionKind::SendUpTo, id, cx);
+    }));
+
+    let all_btn = action_button(
+        format!("queue-all-{id}"),
+        queue_action_selector(QueueActionKind::SendAll, id),
+        "All",
+        queue_action_aria(QueueActionKind::SendAll, human_pos),
+        BtnStyle { ..neutral },
+    )
+    .on_click(cx.listener(move |this, _ev, _w, cx| {
+        this.queue_item_action(QueueActionKind::SendAll, id, cx);
+    }));
+
+    let del_btn = action_button(
+        format!("queue-del-{id}"),
+        queue_action_selector(QueueActionKind::Delete, id),
+        "Del",
+        queue_action_aria(QueueActionKind::Delete, human_pos),
+        BtnStyle {
+            fg: t.text_secondary,
+            ..neutral
+        },
+    )
+    .on_click(cx.listener(move |this, _ev, _w, cx| {
+        this.queue_item_action(QueueActionKind::Delete, id, cx);
+    }));
+
+    v_flex()
+        .id(SharedString::from(format!("queue-row-el-{id}")))
+        .debug_selector(move || format!("queue-row-{id}"))
+        .w_full()
+        .gap(px(theme.space_1))
+        .py_1()
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_xs()
+                .text_color(t.text_primary)
+                .child(format!("{human_pos}. {preview}")),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .gap(px(theme.space_1))
+                .child(now_btn)
+                .child(up_btn)
+                .child(all_btn)
+                .child(del_btn),
+        )
+        .into_any_element()
+}
+
+fn render_pill(
+    count: usize,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> gpui::AnyElement {
+    let t = theme.colors;
+    let toggle_aria = queue_action_aria(QueueActionKind::Expand, count);
+    div()
+        .w_full()
+        .flex()
+        .justify_end()
+        .child(
+            h_flex()
+                .id("send-queue-pill-el")
+                .debug_selector(|| "send-queue-pill".to_string())
+                .items_center()
+                .gap(px(theme.space_2))
+                .px_2()
+                .py_1()
+                .rounded(px(theme.radius_interactive))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.surface_raised)
+                .child(
+                    div()
+                        .id("send-queue-pill-count-el")
+                        .debug_selector(|| "send-queue-pill-count".to_string())
+                        .text_xs()
+                        .text_color(t.text_primary)
+                        .child(queue_count_label(count)),
+                )
+                .child(
+                    action_button(
+                        "queue-expand-btn".to_string(),
+                        "queue-expand-toggle".to_string(),
+                        "[+]",
+                        toggle_aria,
+                        BtnStyle {
+                            bg: t.surface_raised,
+                            fg: t.text_primary,
+                            radius: theme.radius_interactive,
+                            tooltip: None,
+                        },
+                    )
+                    .on_click(cx.listener(|this, _ev, _w, cx| {
+                        this.queue_toggle_collapse(cx);
+                    })),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_card(
+    items: &[QueuedItem],
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> gpui::AnyElement {
+    let t = theme.colors;
+    let count = items.len();
+    let rows: Vec<gpui::AnyElement> = items
+        .iter()
+        .enumerate()
+        .map(|(i, it)| item_row(it, i, theme, cx))
+        .collect();
+    let base_style = BtnStyle {
+        bg: t.surface_raised,
+        fg: t.text_primary,
+        radius: theme.radius_interactive,
+        tooltip: None,
+    };
+
+    let header_all = action_button(
+        "queue-header-all-btn".to_string(),
+        "queue-header-send-all".to_string(),
+        "Send all",
+        queue_action_aria(QueueActionKind::SendAll, count),
+        base_style,
+    )
+    .on_click(cx.listener(|this, _ev, _w, cx| {
+        if let Some(cid) = this.state.current.or(this.active_turn_chat) {
+            this.queue_action_for_chat(QueueActionKind::SendAll, 0, cid, cx);
+        }
+    }));
+
+    let collapse_btn = action_button(
+        "queue-collapse-btn".to_string(),
+        "queue-collapse-toggle".to_string(),
+        "[-]",
+        queue_action_aria(QueueActionKind::Collapse, count),
+        BtnStyle {
+            fg: t.text_secondary,
+            ..base_style
+        },
+    )
+    .on_click(cx.listener(|this, _ev, _w, cx| {
+        this.queue_toggle_collapse(cx);
+    }));
+
+    div()
+        .w_full()
+        .flex()
+        .justify_end()
+        .child(
+            v_flex()
+                .id("send-queue-popover-el")
+                .debug_selector(|| "send-queue-popover".to_string())
+                .w(px(popover_max_width_px()))
+                .flex_none()
+                .rounded(px(theme.radius_card))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.surface_raised)
+                .p(px(theme.space_2))
+                .gap(px(theme.space_1))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(theme.space_2))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(t.text_primary)
+                                .child(queue_count_label(count)),
+                        )
+                        .child(
+                            h_flex()
+                                .gap(px(theme.space_1))
+                                .child(header_all)
+                                .child(collapse_btn),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .id("send-queue-list")
+                        .w_full()
+                        .max_h(px(popover_max_height_px()))
+                        .overflow_y_scroll()
+                        .gap(px(theme.space_1))
+                        .children(rows),
+                ),
+        )
+        .into_any_element()
+}
+
+pub(crate) fn render_send_queue_area(
+    this: &RootView,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<RootView>,
+) -> Option<gpui::AnyElement> {
+    let chat_id = this
+        .state
+        .current
+        .or_else(|| this.state.chats.first().map(|c| c.id()))
+        .or(this.active_turn_chat)?;
+    let items = this.send_queue.items(chat_id);
+    if items.is_empty() {
+        return None;
+    }
+    if this.send_queue.collapsed() {
+        Some(render_pill(items.len(), theme, cx))
+    } else {
+        Some(render_card(&items, theme, cx))
+    }
+}

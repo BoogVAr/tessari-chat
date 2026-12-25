@@ -32,6 +32,7 @@ mod page_tabs;
 mod root;
 mod search;
 mod search_options;
+pub(crate) mod send_queue_popover;
 mod server_actions;
 mod server_activity;
 mod server_config;
@@ -74,3 +75,6 @@ mod widgets;
 pub use models::{Accelerators, LoadPreset, ModelListItem};
 pub use root::{ChatStore, DownloadEvent, RootView, StreamEvent};
 pub use widgets::{icon_lead, icon_trail};
+
+#[cfg(test)]
+pub(crate) mod queue_window_store;

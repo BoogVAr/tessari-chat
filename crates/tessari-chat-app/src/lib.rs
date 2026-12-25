@@ -37,7 +37,6 @@ mod mcp_manager_http_fixture;
 #[cfg(test)]
 mod mcp_manager_oauth_tests;
 #[cfg(test)]
-#[cfg(test)]
 mod mcp_manager_tests;
 pub mod mcp_tool_prefs;
 #[cfg(test)]
@@ -46,6 +45,8 @@ pub mod mcp_tools;
 #[cfg(test)]
 mod mcp_tools_tests;
 pub mod runtime;
+#[cfg(test)]
+mod send_queue_stream_tests;
 mod server_bridge;
 #[cfg(test)]
 mod skill_gate_tests;

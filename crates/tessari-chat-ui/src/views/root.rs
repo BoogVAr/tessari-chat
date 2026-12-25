@@ -15,6 +15,7 @@ use tessari_chat_core::chats::{Chat, ChatProject};
 use tessari_chat_types::{ChatId, ProjectId};
 
 use crate::app::{AppState, ComposerMenu, DeleteSubject, Message, RenameSubject};
+use crate::send_queue::{QueueActionKind, QueueEffect, QueuedItem, SendQueue};
 
 use super::engines::engines_panel;
 use super::models::{active_model_panel, library_panel, Accelerators, LoadPreset, ModelListItem};
@@ -547,6 +548,13 @@ pub enum DownloadEvent {
 }
 
 /// Root view: owns the ephemeral UI state and drives the layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnCancelKind {
+    Normal,
+    UserStop,
+    SendNow,
+}
+
 pub struct RootView {
     pub(crate) state: AppState,
     pub(crate) store: Arc<dyn ChatStore>,
@@ -646,6 +654,14 @@ pub struct RootView {
     /// Skill instructions to inject into the NEXT stream only (the
     /// `/{skill} args` composer command sets it before re-sending).
     pending_skill: Option<(String, String)>,
+    /// In-memory per-`ChatId` send queue (session lifetime).
+    pub(crate) send_queue: SendQueue,
+    /// Chat of the currently streaming turn when known (`None` while idle).
+    pub(crate) active_turn_chat: Option<ChatId>,
+    /// Why the active turn is being cancelled (explicit Stop vs `Send now`).
+    turn_cancel_kind: TurnCancelKind,
+    /// Monotonic turn generation so a stale pump never clobbers a newer one.
+    reply_gen: u64,
     /// In-flight download forwarding tasks, keyed by `repo/file`; dropping a
     /// task cancels the download (the store stream aborts on drop).
     download_tasks: std::collections::HashMap<String, gpui::Task<()>>,
@@ -850,6 +866,10 @@ impl RootView {
             user_question_inputs: Vec::new(),
             user_question_inputs_for: None,
             pending_skill: None,
+            send_queue: SendQueue::new(),
+            active_turn_chat: None,
+            turn_cancel_kind: TurnCancelKind::Normal,
+            reply_gen: 0,
             download_tasks: std::collections::HashMap::new(),
         };
         view.reload_chats(cx);
@@ -948,8 +968,25 @@ impl RootView {
             Message::SelectCatalogTab(tab) => Some(*tab),
             _ => None,
         };
+        let selected_chat = match &message {
+            Message::SelectChat(id) => Some(*id),
+            _ => None,
+        };
         let entered_server = matches!(&message, Message::Nav(crate::app::NavSection::Server));
         self.state.update(message);
+        if let Some(selected_id) = selected_chat {
+            let slot_busy = self.state.streaming.is_some() || self.active_turn_chat.is_some();
+            if !slot_busy {
+                if let Some(QueueEffect::Start(item)) = self
+                    .send_queue
+                    .kick_if_idle(selected_id, false)
+                    .into_iter()
+                    .next()
+                {
+                    self.launch_queued(item, cx);
+                }
+            }
+        }
         if entered_server {
             self.enter_server_page(cx);
         }
@@ -2158,9 +2195,14 @@ impl RootView {
                                 // Load for this request: instructions ride the
                                 // stream, args go as the user message.
                                 let _ = this.update(&mut *cx, |this, cx| {
-                                    this.pending_skill = Some((canonical, text));
                                     this.dispatch(Message::DraftChanged(args.clone()), cx);
-                                    this.begin_reply(cx);
+                                    this.enqueue_or_begin(
+                                        chat_id,
+                                        args.clone(),
+                                        Vec::new(),
+                                        Some((canonical, text)),
+                                        cx,
+                                    );
                                 });
                                 return;
                             }
@@ -2199,30 +2241,59 @@ impl RootView {
                 return;
             }
         }
-        // Normal message: clear the input (the command arms clear their own).
+        // Normal message: clear the input (queued or sent, input clears the same way).
+        let attachments = std::mem::take(&mut self.state.draft_attachments);
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.begin_reply(cx);
+        self.dispatch(Message::DraftChanged(String::new()), cx);
+        self.enqueue_or_begin(chat_id, draft, attachments, None, cx);
     }
 
-    /// Everything `send_draft` does after the input is cleared: shows the
-    /// pending bubble and drives the reply stream. Kept window-free so the
-    /// `/{skill}` command can re-enter it from an async context.
-    fn begin_reply(&mut self, cx: &mut Context<Self>) {
-        let draft = self.state.draft.trim().to_string();
-        let chat_id = self
-            .state
-            .current
-            .or_else(|| self.state.chats.first().map(|chat| chat.id()));
+    /// Enqueues into the target chat's FIFO when a turn is busy, else sends now.
+    fn enqueue_or_begin(
+        &mut self,
+        chat_id: Option<ChatId>,
+        text: String,
+        attachments: Vec<String>,
+        skill: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        let busy = self.state.streaming.is_some() || self.active_turn_chat.is_some();
+        if busy {
+            if let Some(target) = chat_id.or(self.active_turn_chat) {
+                self.send_queue.enqueue(target, text, attachments, skill);
+                cx.notify();
+                return;
+            }
+        }
+        self.begin_reply_for(chat_id, text, attachments, skill, cx);
+    }
+
+    /// Starts one turn for an explicit `chat_id` and text (never re-reads current draft).
+    fn begin_reply_for(
+        &mut self,
+        chat_id: Option<ChatId>,
+        draft: String,
+        attachments: Vec<String>,
+        skill: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
         let store = self.store.clone();
         let mode = self.state.mode;
         let effort = self.state.effort;
-        self.dispatch(Message::DraftChanged(String::new()), cx);
+        self.turn_cancel_kind = TurnCancelKind::Normal;
+        if let Some(id) = chat_id {
+            self.active_turn_chat = Some(id);
+        }
         self.stick_to_bottom = true;
-        // Show the user's message immediately; storage confirms it later.
-        let attachments = std::mem::take(&mut self.state.draft_attachments);
+        let viewing_target = self.state.current == chat_id;
         self.state.pending_attachments = attachments.clone();
-        self.dispatch(Message::PendingUser(Some(draft.clone())), cx);
+        if viewing_target {
+            self.dispatch(Message::PendingUser(Some(draft.clone())), cx);
+        }
+        let skill = skill.or_else(|| self.pending_skill.take());
+        self.reply_gen = self.reply_gen.saturating_add(1);
+        let gen = self.reply_gen;
         cx.spawn(async move |this, cx| {
             let chat_id = match chat_id {
                 Some(id) => id,
@@ -2236,84 +2307,184 @@ impl RootView {
                     }
                 },
             };
-            {
-                let store = store.clone();
-                let draft = draft.clone();
-                let _ = this.update(&mut *cx, |this, cx| {
-                    this.dispatch(Message::ReplyStarted, cx)
-                });
-                let skill = this
-                    .update(&mut *cx, |this, _cx| this.pending_skill.take())
-                    .ok()
-                    .flatten();
-                let mut stream =
-                    store.stream_reply(chat_id, draft, attachments, mode, effort, skill);
-                use futures::StreamExt;
-                while let Some(event) = stream.next().await {
-                    let message = match event {
-                        Ok(StreamEvent::Token(delta)) => Message::ReplyToken { delta },
-                        Ok(StreamEvent::Reasoning(delta)) => Message::ReplyReasoning { delta },
-                        Ok(StreamEvent::ToolApproval {
-                            id,
-                            name,
-                            arguments,
-                        }) => Message::ToolApproval {
-                            id,
-                            name,
-                            arguments,
-                        },
-                        Ok(StreamEvent::TodoList(tasks)) => Message::TodoList(tasks),
-                        Ok(StreamEvent::UserQuestion(prompt)) => {
-                            Message::UserQuestionReceived(prompt)
-                        }
-                        Ok(StreamEvent::Usage {
-                            prompt_tokens,
-                            completion_tokens,
-                            reasoning_tokens,
-                        }) => Message::ReplyUsage {
-                            prompt_tokens,
-                            completion_tokens,
-                            reasoning_tokens,
-                        },
-                        Ok(StreamEvent::Chat(chat)) => Message::ChatUpserted(chat),
-                        Ok(StreamEvent::ToolCall { name, target }) => {
-                            Message::ReplyTool { name, target }
-                        }
-                        Ok(StreamEvent::ToolDraft {
-                            index,
-                            name,
-                            target,
-                            bytes,
-                            lines,
-                            tail,
-                        }) => Message::ReplyToolDraft {
-                            index,
-                            name,
-                            target,
-                            bytes,
-                            lines,
-                            tail,
-                        },
-                        Ok(StreamEvent::SupportedEfforts(levels)) => {
-                            Message::SupportedEfforts(levels)
-                        }
-                        Ok(StreamEvent::ContextFill { used_pct, action }) => {
-                            Message::ContextFill { used_pct, action }
-                        }
-                        Err(error) => Message::Error(error),
-                    };
-                    let done = matches!(message, Message::ReplyFinished);
-                    let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
-                    if done {
-                        break;
+            let store = store.clone();
+            let _ = this.update(&mut *cx, |this, cx| {
+                this.active_turn_chat = Some(chat_id);
+                this.dispatch(Message::ReplyStarted, cx)
+            });
+            let mut stream = store.stream_reply(chat_id, draft, attachments, mode, effort, skill);
+            use futures::StreamExt;
+            let mut saw_error = false;
+            while let Some(event) = stream.next().await {
+                let message = match event {
+                    Ok(StreamEvent::Token(delta)) => Message::ReplyToken { delta },
+                    Ok(StreamEvent::Reasoning(delta)) => Message::ReplyReasoning { delta },
+                    Ok(StreamEvent::ToolApproval {
+                        id,
+                        name,
+                        arguments,
+                    }) => Message::ToolApproval {
+                        id,
+                        name,
+                        arguments,
+                    },
+                    Ok(StreamEvent::TodoList(tasks)) => Message::TodoList(tasks),
+                    Ok(StreamEvent::UserQuestion(prompt)) => Message::UserQuestionReceived(prompt),
+                    Ok(StreamEvent::Usage {
+                        prompt_tokens,
+                        completion_tokens,
+                        reasoning_tokens,
+                    }) => Message::ReplyUsage {
+                        prompt_tokens,
+                        completion_tokens,
+                        reasoning_tokens,
+                    },
+                    Ok(StreamEvent::Chat(chat)) => Message::ChatUpserted(chat),
+                    Ok(StreamEvent::ToolCall { name, target }) => {
+                        Message::ReplyTool { name, target }
                     }
-                }
-                let _ = this.update(&mut *cx, |this, cx| {
-                    this.dispatch(Message::ReplyFinished, cx)
-                });
+                    Ok(StreamEvent::ToolDraft {
+                        index,
+                        name,
+                        target,
+                        bytes,
+                        lines,
+                        tail,
+                    }) => Message::ReplyToolDraft {
+                        index,
+                        name,
+                        target,
+                        bytes,
+                        lines,
+                        tail,
+                    },
+                    Ok(StreamEvent::SupportedEfforts(levels)) => Message::SupportedEfforts(levels),
+                    Ok(StreamEvent::ContextFill { used_pct, action }) => {
+                        Message::ContextFill { used_pct, action }
+                    }
+                    Err(error) => {
+                        saw_error = true;
+                        Message::Error(error)
+                    }
+                };
+                let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
             }
+            let _ = this.update(&mut *cx, |this, cx| {
+                this.finish_turn_quiesced(gen, chat_id, saw_error, cx)
+            });
         })
         .detach();
+    }
+
+    pub(crate) fn queue_toggle_collapse(&mut self, cx: &mut Context<Self>) {
+        let next = !self.send_queue.collapsed();
+        self.send_queue.set_collapsed(next);
+        cx.notify();
+    }
+
+    pub(crate) fn queue_item_action(
+        &mut self,
+        kind: QueueActionKind,
+        item_id: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(cid) = self
+            .state
+            .current
+            .or_else(|| self.state.chats.first().map(|c| c.id()))
+        {
+            self.queue_action_for_chat(kind, item_id, cid, cx);
+        }
+    }
+
+    pub(crate) fn queue_action_for_chat(
+        &mut self,
+        kind: QueueActionKind,
+        item_id: u64,
+        chat_id: ChatId,
+        cx: &mut Context<Self>,
+    ) {
+        let busy = self.state.streaming.is_some() || self.active_turn_chat.is_some();
+        let effs = match kind {
+            QueueActionKind::Delete => {
+                self.send_queue.delete(chat_id, item_id);
+                Vec::new()
+            }
+            QueueActionKind::SendAll => self.send_queue.send_all(chat_id, busy),
+            QueueActionKind::SendUpTo => self.send_queue.send_up_to(chat_id, item_id, busy),
+            QueueActionKind::SendNow => {
+                let out = self.send_queue.send_now(chat_id, item_id, busy);
+                if out.contains(&QueueEffect::CancelActive) {
+                    self.store.cancel_reply();
+                    self.turn_cancel_kind = TurnCancelKind::SendNow;
+                    self.dispatch(Message::ReplyFinished, cx);
+                    if self.active_turn_chat.is_none() {
+                        if let Some(QueueEffect::Start(item)) =
+                            self.send_queue.on_turn_quiesced(chat_id, true)
+                        {
+                            self.launch_queued(item, cx);
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
+                out
+            }
+            QueueActionKind::Collapse | QueueActionKind::Expand => {
+                self.queue_toggle_collapse(cx);
+                return;
+            }
+        };
+        for eff in effs {
+            if let QueueEffect::Start(item) = eff {
+                self.launch_queued(item, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn launch_queued(&mut self, item: QueuedItem, cx: &mut Context<Self>) {
+        self.begin_reply_for(
+            Some(item.chat_id),
+            item.text,
+            item.attachments,
+            item.skill,
+            cx,
+        );
+    }
+
+    /// Runs ONLY at stream channel close (worker quiescence), never on early UI flags.
+    fn finish_turn_quiesced(
+        &mut self,
+        gen: u64,
+        chat_id: ChatId,
+        saw_error: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.dispatch(Message::ReplyFinished, cx);
+        if self.reply_gen != gen {
+            return;
+        }
+        self.active_turn_chat = None;
+        let kind = std::mem::replace(&mut self.turn_cancel_kind, TurnCancelKind::Normal);
+        if saw_error && kind != TurnCancelKind::SendNow {
+            self.send_queue.pause_for_error(chat_id);
+        }
+        let advance = kind != TurnCancelKind::UserStop;
+        if let Some(QueueEffect::Start(item)) = self.send_queue.on_turn_quiesced(chat_id, advance) {
+            self.launch_queued(item, cx);
+            return;
+        }
+        let viewing = self.state.current;
+        if let Some(cur) = viewing {
+            if cur != chat_id {
+                if let Some(QueueEffect::Start(item)) =
+                    self.send_queue.kick_if_idle(cur, false).into_iter().next()
+                {
+                    self.launch_queued(item, cx);
+                }
+            }
+        }
     }
 }
 
@@ -2326,6 +2497,7 @@ fn composer_bar(
     let current_chat = this.state.current_chat().cloned();
     v_flex()
         .id("composer-card")
+        .debug_selector(|| "composer-card".to_string())
         .relative()
         .on_drop(
             cx.listener(|this, event: &gpui::ExternalPaths, _window, cx| {
@@ -2451,11 +2623,18 @@ fn composer_bar(
                 .items_center()
                 .gap(px(theme.space_2))
                 .child(
-                    Textarea::new(&this.composer)
-                        .appearance(false)
-                        .text_color(t.text_primary)
-                        .h(px(64.0))
-                        .flex_1(),
+                    div()
+                        .id("composer-input-box")
+                        .debug_selector(|| "composer-input".to_string())
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            Textarea::new(&this.composer)
+                                .appearance(false)
+                                .text_color(t.text_primary)
+                                .h(px(64.0))
+                                .w_full(),
+                        ),
                 )
                 .child(if this.state.streaming.is_some() {
                     round_action_button(
@@ -2469,6 +2648,7 @@ fn composer_bar(
                         // Truly interrupts the engine request; the worker
                         // persists whatever text already arrived.
                         this.store.cancel_reply();
+                        this.turn_cancel_kind = TurnCancelKind::UserStop;
                         this.dispatch(Message::ReplyFinished, cx);
                     }))
                     .into_any_element()
@@ -2501,6 +2681,7 @@ fn round_action_button(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .debug_selector(move || id.to_string())
         .role(gpui::Role::Button)
         .cursor_pointer()
         .flex_none()
@@ -3363,6 +3544,14 @@ mod skill_toggle_window_tests;
 mod skill_card_window_tests;
 
 #[cfg(test)]
+#[path = "send_queue_window_tests.rs"]
+mod send_queue_window_tests;
+
+#[cfg(test)]
+#[path = "send_queue_popover_window_tests.rs"]
+mod send_queue_popover_window_tests;
+
+#[cfg(test)]
 #[path = "mcp_market_window_tests.rs"]
 mod mcp_market_window_tests;
 
@@ -3876,7 +4065,13 @@ impl RootView {
                 }).into_iter().flatten())
                 .child(self.context_notice_bar(&theme, cx))
                 .children(super::user_question_card::render_user_question_card(self, &theme, cx))
-                .child(composer_bar(self, &theme, cx))
+                .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(theme.space_1))
+                    .children(super::send_queue_popover::render_send_queue_area(self, &theme, cx))
+                    .child(composer_bar(self, &theme, cx)),
+            )
                 .into_any_element(),
             None => v_flex()
                 .flex_1()
@@ -3901,7 +4096,13 @@ impl RootView {
                 // The same composer as in a chat: effort/mode chips,
                 // attachments and send — the first window is a ready chat
                 // window, not a bare stub (user directive).
-                .child(composer_bar(self, &theme, cx))
+                .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(theme.space_1))
+                    .children(super::send_queue_popover::render_send_queue_area(self, &theme, cx))
+                    .child(composer_bar(self, &theme, cx)),
+            )
                 .into_any_element(),
         };
         let conversation: gpui::AnyElement = match self.state.nav {

@@ -1,0 +1,435 @@
+//! Pure per-`ChatId` FIFO send queue and popover action state machine.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use tessari_chat_types::ChatId;
+
+/// One queued composer submission with stable identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedItem {
+    /// Monotonic item id within this `SendQueue` instance.
+    pub id: u64,
+    /// Chat this item belongs to; drain always targets this chat.
+    pub chat_id: ChatId,
+    /// Message text to send through `stream_reply`.
+    pub text: String,
+    /// Attachment paths captured at enqueue time.
+    pub attachments: Vec<String>,
+    /// Optional skill instructions captured for a `/skill args` send.
+    pub skill: Option<(String, String)>,
+}
+
+/// Per-chat auto-drain policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrainMode {
+    /// Drain all remaining items in FIFO order on turn completion.
+    Auto,
+    /// Do not auto-drain until an explicit send action resumes it.
+    Paused,
+    /// Dispatch at most N more items, then hold remaining tail queued.
+    Batch(usize),
+}
+
+/// Side-effect-free intent emitted by queue transitions for `RootView` to execute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueueEffect {
+    /// Dispatch this item immediately through the real reply path.
+    Start(QueuedItem),
+    /// Cancel the currently running turn via `ChatStore::cancel_reply`.
+    CancelActive,
+}
+
+/// Queue item or panel action kind for accessible labels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueActionKind {
+    /// Send now action.
+    SendNow,
+    /// Send everything up to and including target action.
+    SendUpTo,
+    /// Send all action.
+    SendAll,
+    /// Delete item action.
+    Delete,
+    /// Collapse panel to pill action.
+    Collapse,
+    /// Expand pill to panel action.
+    Expand,
+}
+
+struct ChatQueue {
+    items: VecDeque<QueuedItem>,
+    ready_now: Option<QueuedItem>,
+    mode: DrainMode,
+}
+
+impl Default for ChatQueue {
+    fn default() -> Self {
+        Self {
+            items: VecDeque::new(),
+            ready_now: None,
+            mode: DrainMode::Auto,
+        }
+    }
+}
+
+impl ChatQueue {
+    fn normalize_empty(&mut self) {
+        if self.items.is_empty() && self.ready_now.is_none() {
+            self.mode = DrainMode::Auto;
+        }
+    }
+
+    fn next_start(&mut self) -> Option<QueuedItem> {
+        if let Some(it) = self.ready_now.take() {
+            self.normalize_empty();
+            return Some(it);
+        }
+        match self.mode {
+            DrainMode::Paused => None,
+            DrainMode::Auto => {
+                let it = self.items.pop_front();
+                if it.is_none() {
+                    self.mode = DrainMode::Auto;
+                }
+                it
+            }
+            DrainMode::Batch(n) => {
+                if n == 0 {
+                    self.mode = DrainMode::Paused;
+                    return None;
+                }
+                let it = self.items.pop_front();
+                if it.is_none() {
+                    self.normalize_empty();
+                    return None;
+                }
+                if n == 1 {
+                    self.mode = DrainMode::Paused;
+                } else {
+                    self.mode = DrainMode::Batch(n.saturating_sub(1));
+                }
+                self.normalize_empty();
+                it
+            }
+        }
+    }
+}
+
+/// Pure in-memory per-chat send queue with loss accounting and collapse memory.
+#[derive(Default)]
+pub struct SendQueue {
+    chats: BTreeMap<ChatId, ChatQueue>,
+    next_item_id: u64,
+    collapsed: bool,
+    enqueued_total: u64,
+    dispatched_total: u64,
+    deleted_total: u64,
+}
+
+impl SendQueue {
+    /// Creates an empty queue with expanded popover state.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Appends an item to a chat's FIFO queue and returns its stable item id.
+    pub fn enqueue(
+        &mut self,
+        chat_id: ChatId,
+        text: String,
+        attachments: Vec<String>,
+        skill: Option<(String, String)>,
+    ) -> u64 {
+        self.next_item_id = self.next_item_id.saturating_add(1);
+        let id = self.next_item_id;
+        let slot = self.chats.entry(chat_id).or_default();
+        slot.items.push_back(QueuedItem {
+            id,
+            chat_id,
+            text,
+            attachments,
+            skill,
+        });
+        self.enqueued_total = self.enqueued_total.saturating_add(1);
+        id
+    }
+
+    /// Returns an ordered snapshot of pending items for a chat.
+    pub fn items(&self, chat_id: ChatId) -> Vec<QueuedItem> {
+        self.chats
+            .get(&chat_id)
+            .map(|slot| slot.items.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Number of visible pending items in a chat queue.
+    pub fn len(&self, chat_id: ChatId) -> usize {
+        self.chats.get(&chat_id).map(|s| s.items.len()).unwrap_or(0)
+    }
+
+    /// Whether a chat queue has no visible pending items.
+    pub fn is_empty(&self, chat_id: ChatId) -> bool {
+        self.len(chat_id) == 0
+    }
+
+    /// Current drain mode of a chat queue.
+    pub fn mode(&self, chat_id: ChatId) -> DrainMode {
+        self.chats
+            .get(&chat_id)
+            .map(|s| s.mode)
+            .unwrap_or(DrainMode::Auto)
+    }
+
+    /// Item selected by `Send now` waiting for current turn quiescence.
+    pub fn ready_now(&self, chat_id: ChatId) -> Option<QueuedItem> {
+        self.chats.get(&chat_id).and_then(|s| s.ready_now.clone())
+    }
+
+    /// Whether the popover is manually collapsed to its pill in this session.
+    pub fn collapsed(&self) -> bool {
+        self.collapsed
+    }
+
+    /// Sets manual collapse state; enqueue never changes it.
+    pub fn set_collapsed(&mut self, collapsed: bool) {
+        self.collapsed = collapsed;
+    }
+
+    /// Applies `Send now` on item `item_id`.
+    pub fn send_now(&mut self, chat_id: ChatId, item_id: u64, busy: bool) -> Vec<QueueEffect> {
+        let Some(pos) = self.position_of(chat_id, item_id) else {
+            return Vec::new();
+        };
+        if busy {
+            let slot = self.chats.entry(chat_id).or_default();
+            if let Some(cur) = slot.items.remove(pos) {
+                if let Some(prev) = slot.ready_now.replace(cur) {
+                    slot.items.push_front(prev);
+                }
+            }
+            self.normalize(chat_id);
+            vec![QueueEffect::CancelActive]
+        } else {
+            let it = self
+                .chats
+                .get_mut(&chat_id)
+                .and_then(|s| s.items.remove(pos));
+            self.normalize(chat_id);
+            match it {
+                Some(it) => {
+                    self.dispatched_total = self.dispatched_total.saturating_add(1);
+                    vec![QueueEffect::Start(it)]
+                }
+                None => Vec::new(),
+            }
+        }
+    }
+
+    /// Applies `Send up to this` (head through target inclusive, in FIFO order).
+    pub fn send_up_to(&mut self, chat_id: ChatId, item_id: u64, busy: bool) -> Vec<QueueEffect> {
+        let Some(pos) = self.position_of(chat_id, item_id) else {
+            return Vec::new();
+        };
+        let slot = self.chats.entry(chat_id).or_default();
+        slot.mode = DrainMode::Batch(pos.saturating_add(1));
+        self.kick_if_idle(chat_id, busy)
+    }
+
+    /// Applies `Send all` (resume full FIFO auto-drain).
+    pub fn send_all(&mut self, chat_id: ChatId, busy: bool) -> Vec<QueueEffect> {
+        self.chats.entry(chat_id).or_default().mode = DrainMode::Auto;
+        self.kick_if_idle(chat_id, busy)
+    }
+
+    /// Deletes only the specified item; returns whether it was present.
+    pub fn delete(&mut self, chat_id: ChatId, item_id: u64) -> bool {
+        let Some(pos) = self.position_of(chat_id, item_id) else {
+            return false;
+        };
+        if let Some(slot) = self.chats.get_mut(&chat_id) {
+            slot.items.remove(pos);
+            self.normalize(chat_id);
+            self.deleted_total = self.deleted_total.saturating_add(1);
+            return true;
+        }
+        false
+    }
+
+    /// Explicit Stop pause: remaining queued items wait for a user action.
+    pub fn pause_for_stop(&mut self, chat_id: ChatId) {
+        let slot = self.chats.entry(chat_id).or_default();
+        slot.mode = DrainMode::Paused;
+        slot.normalize_empty();
+    }
+
+    /// Error pause: failed turn leaves remaining items visible without auto-firing.
+    pub fn pause_for_error(&mut self, chat_id: ChatId) {
+        self.pause_for_stop(chat_id);
+    }
+
+    /// Called at reply stream channel close (worker quiescence).
+    /// `advance` is true on normal completion AND on a turn cancelled for `Send now`
+    /// (`ready_now` still runs first); false only for explicit user Stop or stream error.
+    pub fn on_turn_quiesced(
+        &mut self,
+        chat_id: ChatId,
+        normal_completion: bool,
+    ) -> Option<QueueEffect> {
+        if !normal_completion {
+            let slot = self.chats.entry(chat_id).or_default();
+            slot.mode = DrainMode::Paused;
+            slot.normalize_empty();
+            slot.ready_now.as_ref()?;
+        }
+        let it = self.chats.get_mut(&chat_id).and_then(|s| s.next_start())?;
+        self.dispatched_total = self.dispatched_total.saturating_add(1);
+        Some(QueueEffect::Start(it))
+    }
+
+    /// Starts the next eligible item immediately if UI turn slot is free.
+    pub fn kick_if_idle(&mut self, chat_id: ChatId, slot_busy: bool) -> Vec<QueueEffect> {
+        if slot_busy {
+            return Vec::new();
+        }
+        match self.chats.get_mut(&chat_id).and_then(|s| s.next_start()) {
+            Some(it) => {
+                self.dispatched_total = self.dispatched_total.saturating_add(1);
+                vec![QueueEffect::Start(it)]
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Total items ever enqueued into the queue.
+    pub fn enqueued_total(&self) -> u64 {
+        self.enqueued_total
+    }
+
+    /// Total items ever handed off for dispatch.
+    pub fn dispatched_total(&self) -> u64 {
+        self.dispatched_total
+    }
+
+    /// Total items ever deleted by user action.
+    pub fn deleted_total(&self) -> u64 {
+        self.deleted_total
+    }
+
+    /// Conservation check `enqueued == dispatched + deleted + still held`.
+    pub fn loss_accounting_holds(&self) -> bool {
+        let held: u64 = self
+            .chats
+            .values()
+            .map(|s| {
+                s.items
+                    .len()
+                    .saturating_add(usize::from(s.ready_now.is_some()))
+            })
+            .fold(0u64, |acc, n| {
+                acc.saturating_add(u64::try_from(n).unwrap_or(u64::MAX))
+            });
+        self.enqueued_total
+            == self
+                .dispatched_total
+                .saturating_add(self.deleted_total)
+                .saturating_add(held)
+    }
+
+    fn position_of(&self, chat_id: ChatId, item_id: u64) -> Option<usize> {
+        self.chats
+            .get(&chat_id)?
+            .items
+            .iter()
+            .position(|it| it.id == item_id)
+    }
+
+    fn normalize(&mut self, chat_id: ChatId) {
+        if let Some(slot) = self.chats.get_mut(&chat_id) {
+            slot.normalize_empty();
+        }
+    }
+}
+
+/// Plain rectangle in pixels for pure overlap checks without GPUI types.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RectPx {
+    /// Left edge x.
+    pub x: f32,
+    /// Top edge y.
+    pub y: f32,
+    /// Width in pixels.
+    pub w: f32,
+    /// Height in pixels.
+    pub h: f32,
+}
+
+impl RectPx {
+    /// Constructs a rectangle from origin and size.
+    pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    /// Converts GPUI `Bounds<Pixels>` to pure pixel rectangle.
+    pub fn from_bounds(b: gpui::Bounds<gpui::Pixels>) -> Self {
+        Self::new(
+            f32::from(b.origin.x),
+            f32::from(b.origin.y),
+            f32::from(b.size.width),
+            f32::from(b.size.height),
+        )
+    }
+}
+
+/// Axis-aligned rectangle intersection area in square pixels.
+pub fn rect_intersection_area(a: RectPx, b: RectPx) -> f32 {
+    let overlap_w = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
+    let overlap_h = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+    overlap_w.max(0.0) * overlap_h.max(0.0)
+}
+
+/// Non-color count pill text `Queue: N`.
+pub fn queue_count_label(count: usize) -> String {
+    format!("Queue: {count}")
+}
+
+/// Accessible label containing action meaning and item index.
+pub fn queue_action_aria(kind: QueueActionKind, index: usize) -> String {
+    match kind {
+        QueueActionKind::SendNow => format!("Send now queued message at position {index}"),
+        QueueActionKind::SendUpTo => {
+            format!("{} (item {index})", send_up_to_tooltip())
+        }
+        QueueActionKind::SendAll => format!("Send all queued messages (from item {index})"),
+        QueueActionKind::Delete => format!("Delete queued message at position {index}"),
+        QueueActionKind::Collapse => format!("Collapse send queue panel ({index} queued)"),
+        QueueActionKind::Expand => format!("Expand send queue panel ({index} queued)"),
+    }
+}
+
+/// Exact tooltip text for the `Send up to this` action.
+pub fn send_up_to_tooltip() -> &'static str {
+    "Send everything up to this message"
+}
+
+/// Stable debug selector for an item action button.
+pub fn queue_action_selector(kind: QueueActionKind, item_id: u64) -> String {
+    let short = match kind {
+        QueueActionKind::SendNow => "now",
+        QueueActionKind::SendUpTo => "up",
+        QueueActionKind::SendAll => "all",
+        QueueActionKind::Delete => "del",
+        QueueActionKind::Collapse => "collapse",
+        QueueActionKind::Expand => "expand",
+    };
+    format!("queue-act-{short}-{item_id}")
+}
+
+/// Maximum popover card width in pixels.
+pub fn popover_max_width_px() -> f32 {
+    320.0
+}
+
+/// Maximum internal list height in pixels before scrolling.
+pub fn popover_max_height_px() -> f32 {
+    220.0
+}
