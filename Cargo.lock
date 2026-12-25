@@ -6631,6 +6631,7 @@ dependencies = [
 name = "tessari-chat-types"
 version = "0.0.1"
 dependencies = [
+ "serde",
  "tessari-chat-constants",
  "thiserror 2.0.21",
  "uuid",

@@ -537,6 +537,8 @@ pub struct StorageServices {
     pub model_settings: tessari_chat_storage::model_settings::ModelSettingsService,
     /// App-level settings (context compaction, system prompt, defaults).
     pub settings: tessari_chat_storage::settings::SettingsService,
+    /// MCP servers configuration service.
+    pub mcp_servers: tessari_chat_storage::mcp_servers::McpServersService,
 }
 
 pub struct StorageStore {

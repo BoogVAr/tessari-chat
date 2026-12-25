@@ -239,6 +239,7 @@ fn main() -> Result<()> {
             engines: storage.engines(),
             model_settings: storage.model_settings(),
             settings: storage.settings(),
+            mcp_servers: storage.mcp_servers(),
         },
         root.join(tessari_chat_constants::ENGINES_DIR),
         skill_dirs,

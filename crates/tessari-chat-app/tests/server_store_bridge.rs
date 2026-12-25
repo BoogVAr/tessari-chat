@@ -43,6 +43,7 @@ fn services(storage: &Storage) -> StorageServices {
         engines: storage.engines(),
         model_settings: storage.model_settings(),
         settings: storage.settings(),
+        mcp_servers: storage.mcp_servers(),
     }
 }
 

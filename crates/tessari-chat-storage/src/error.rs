@@ -14,6 +14,15 @@ pub enum Error {
     /// The requested message does not exist.
     #[error("message not found")]
     MessageNotFound,
+    /// Input validation failed (field path + non-secret reason).
+    #[error("validation failed: {0}")]
+    Validation(String),
+    /// A unique field conflicts with an existing row.
+    #[error("conflict: {0}")]
+    Conflict(String),
+    /// The requested record id does not exist.
+    #[error("record not found: {0}")]
+    NotFound(String),
     /// A stored value could not be decoded.
     #[error("decode failed: {0}")]
     Decode(String),

@@ -212,7 +212,7 @@ Default data root: `~/.tessari.ai/tessari-chat/` (override with the environment 
 
 | Path under data root | Contents |
 |---|---|
-| `db/` | TessariKV database (chats, messages, projects, settings, skills, engine registry) |
+| `db/` | TessariKV database (chats, messages, projects, settings, skills, engine registry, MCP server configurations) |
 | `models/` | Downloaded models (`strata/<model>/` and `tessari.ai/<model>/`) |
 | `engines/` | Installed llama.cpp / TurboQuant / Prism engine binaries |
 | `skills/` | User-installed skills loaded by `skill` and `/{skill}` |
@@ -228,7 +228,7 @@ Rust workspace (`crates/*`) with nine crates:
 - `tessari-chat-constants` — paths, keyspace names and shared constants
 - `tessari-chat-types` — typed identifiers and shared value types
 - `tessari-chat-core` — chat domain model and the `Engine` trait
-- `tessari-chat-storage` — domain-first repositories and services over TessariKV (with monotonic message timestamps)
+- `tessari-chat-storage` — domain-first repositories and services over TessariKV (with monotonic message timestamps; includes `mcp_servers` domain with `McpServersService` CRUD, reopen persistence, masked `McpServerView` DTOs and redacted `Debug` for internal config records)
 - `tessari-chat-infrastructure` — OpenAI-compatible engine adapter, llama.cpp and MLX sidecars, Strata adapter and catalog/installer helpers, dsh-compatible workspace tools (`tools/`), in-process local model HTTP API server (`server/`, OpenAI + Responses + Anthropic protocols)
 - `tessari-chat-daemons` — background daemon support
 - `tessari-chat-observability` — tracing and logging setup
@@ -240,6 +240,9 @@ Bundle identifier: `ai.tessari.macos.chat`. Package version: `0.0.1`. License: A
 ## Roadmap
 
 The following items are planned in the project tracker and are **not** yet finished on `dev`:
+
+- MCP client/host integration (`GOAL-004`): the storage layer is implemented and tested (configs in TessariKV keyspace `mcp_servers`, full CRUD, duplicate-name refusal, schema version 1, reopen durability, masked UI views and redacted `Debug`). Still in progress and **not wired yet**: JSON config import UI, stdio and Streamable HTTP connection runtime, OAuth/header auth flow, healthcheck orchestration, the `Settings` -> `MCP` management page, the `/mcp` slash command and `mcp__` tools in chat.
+- Configurable models download folder in Settings (`GOAL-007`, queued right after `GOAL-004`): change only the folder used for model downloads (`models/` target) without moving or changing the data root that holds the database, skills or engines. Not implemented yet.
 
 - Remaining live model-driven scenarios on running local engines (`not_verified` unless noted): live multi-turn model spawning of `subagent`/`subagent_fork`/`workflow` children (unit/integration VM tests pass; live model run not performed), live model-driven `terminal_open`/`terminal_send` PTY workflows (real PTY integration tests pass), and external `web_search` against live search engines (local mock HTTP tests only). Also on `q4_lite` compact quant: in the `Q-Q4LITE-BIGWRITE` probe 3/3 first `write` calls produced valid Python AST with all 12 required functions in one call, but 2/3 final on-disk files stayed 12/12 AST-valid after the model chose to overwrite its own file again, and 0/3 runs stopped cleanly within 190 s (follow-up rewrites/search loops).
 - Live manual click-through of the `More` -> `Server` page in a desktop session (Overview/Activity/Configuration/Agents & tools, Connect modal and real client config connect/disconnect) — agent headless window tests pass, live desktop session smoke by the agent is `not_verified`.

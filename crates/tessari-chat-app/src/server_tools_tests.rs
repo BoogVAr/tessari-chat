@@ -46,6 +46,7 @@ async fn make_store_with_ctx(ctx: Option<u64>) -> (StorageStore, PathBuf) {
         engines: storage.engines(),
         model_settings: storage.model_settings(),
         settings: storage.settings(),
+        mcp_servers: storage.mcp_servers(),
     };
     let root = temp_dir("root");
     let store = StorageStore::new(

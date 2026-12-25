@@ -187,6 +187,7 @@ async fn run_rounds(
         engines: storage.engines(),
         model_settings: storage.model_settings(),
         settings: storage.settings(),
+        mcp_servers: storage.mcp_servers(),
     };
     let root_dir = std::env::temp_dir().join(format!(
         "tessari-draw-table-e2e-{label}-{}",

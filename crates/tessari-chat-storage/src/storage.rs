@@ -4,8 +4,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use tessari_chat_constants::{
-    CHATS_KEYSPACE, ENGINES_KEYSPACE, MESSAGES_KEYSPACE, MODEL_SETTINGS_KEYSPACE,
-    PROJECTS_KEYSPACE, SETTINGS_KEYSPACE, SKILLS_KEYSPACE,
+    CHATS_KEYSPACE, ENGINES_KEYSPACE, MCP_SERVERS_KEYSPACE, MESSAGES_KEYSPACE,
+    MODEL_SETTINGS_KEYSPACE, PROJECTS_KEYSPACE, SETTINGS_KEYSPACE, SKILLS_KEYSPACE,
 };
 use tessarikv::{Db, DbOptions};
 
@@ -13,6 +13,10 @@ use crate::chats::{keyspace_options, ChatRepository, ChatService, TessariKvChatR
 use crate::engines::{
     keyspace_options as engines_keyspace_options, EngineRepository, EnginesService,
     TessariKvEngineRepository,
+};
+use crate::mcp_servers::{
+    keyspace_options as mcp_servers_keyspace_options, McpServersRepository, McpServersService,
+    TessariKvMcpServersRepository,
 };
 use crate::model_settings::{
     keyspace_options as model_settings_keyspace_options, ModelSettingsRepository,
@@ -33,6 +37,7 @@ pub struct Storage {
     skills: SkillsService,
     engines: EnginesService,
     model_settings: ModelSettingsService,
+    mcp_servers: McpServersService,
 }
 
 impl Storage {
@@ -66,6 +71,7 @@ impl Storage {
             .keyspace(SKILLS_KEYSPACE, skills_keyspace_options())
             .keyspace(ENGINES_KEYSPACE, engines_keyspace_options())
             .keyspace(MODEL_SETTINGS_KEYSPACE, model_settings_keyspace_options())
+            .keyspace(MCP_SERVERS_KEYSPACE, mcp_servers_keyspace_options())
             .build()
             .map_err(|error| crate::Error::Engine(error.to_string()))
     }
@@ -81,8 +87,17 @@ impl Storage {
         let engines: Arc<dyn EngineRepository> =
             Arc::new(TessariKvEngineRepository::new(db.clone()).await?);
         let model_settings: Arc<dyn ModelSettingsRepository> =
-            Arc::new(TessariKvModelSettingsRepository::new(db).await?);
-        Ok(Self::new(chats, settings, skills, engines, model_settings))
+            Arc::new(TessariKvModelSettingsRepository::new(db.clone()).await?);
+        let mcp_servers: Arc<dyn McpServersRepository> =
+            Arc::new(TessariKvMcpServersRepository::new(db).await?);
+        Ok(Self::new(
+            chats,
+            settings,
+            skills,
+            engines,
+            model_settings,
+            mcp_servers,
+        ))
     }
 
     fn new(
@@ -91,6 +106,7 @@ impl Storage {
         skills: Arc<dyn SkillRepository>,
         engines: Arc<dyn EngineRepository>,
         model_settings: Arc<dyn ModelSettingsRepository>,
+        mcp_servers: Arc<dyn McpServersRepository>,
     ) -> Self {
         Self {
             chats: ChatService::new(chats),
@@ -98,6 +114,7 @@ impl Storage {
             skills: SkillsService::new(skills),
             engines: EnginesService::new(engines),
             model_settings: ModelSettingsService::new(model_settings),
+            mcp_servers: McpServersService::new(mcp_servers),
         }
     }
 
@@ -124,6 +141,11 @@ impl Storage {
     /// Per-model launch-settings service.
     pub fn model_settings(&self) -> ModelSettingsService {
         self.model_settings.clone()
+    }
+
+    /// MCP servers domain service (CRUD over TessariKV).
+    pub fn mcp_servers(&self) -> McpServersService {
+        self.mcp_servers.clone()
     }
 }
 
