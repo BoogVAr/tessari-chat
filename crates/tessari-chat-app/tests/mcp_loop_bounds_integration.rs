@@ -105,3 +105,77 @@ async fn mcp_loop_big_output_untrusted_bounded_and_unknown_route_and_specs_37() 
         let _ = env.mgr.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn mcp_loop_disabled_tool_not_offered_and_refused_locally_with_adjacency() {
+    let env = make_env(
+        vec![
+            tool_turn("call_dis_echo", "mcp__mcp-e2e__echo", "{\"value\":7}"),
+            text_turn("disabled summary"),
+        ],
+        false,
+    )
+    .await;
+    let rows = env
+        .store
+        .mcp_list()
+        .await
+        .unwrap_or_else(|e| panic!("list: {e}"));
+    let row = rows
+        .iter()
+        .find(|r| r.name == "mcp-e2e")
+        .unwrap_or_else(|| panic!("mcp-e2e row"));
+    let map = env
+        .store
+        .mcp_set_tool_enabled(row.id.clone(), "echo".to_string(), false)
+        .await
+        .unwrap_or_else(|e| panic!("disable echo via store: {e}"));
+    assert!(map
+        .get(&row.id)
+        .map(|s| s.contains("echo"))
+        .unwrap_or(false));
+
+    let stream = env.store.stream_reply(
+        env.chat_id,
+        "call echo".to_string(),
+        Vec::new(),
+        ComposerMode::Auto,
+        ComposerEffort::High,
+        None,
+    );
+    let events = tokio::time::timeout(
+        std::time::Duration::from_secs(25),
+        stream.collect::<Vec<_>>(),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("disabled stream timed out"));
+    assert!(events.iter().all(Result::is_ok));
+
+    let bodies: Vec<serde_json::Value> = env.http.bodies.try_iter().collect();
+    assert!(bodies.len() >= 2, "expected 2 LLM rounds");
+    let wire_tools: Vec<&str> = bodies[0]["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t["function"]["name"].as_str())
+        .collect();
+    assert!(
+        !wire_tools.contains(&"mcp__mcp-e2e__echo"),
+        "disabled MCP tool must NOT be offered on wire, got {wire_tools:?}"
+    );
+    let fixture_echo_calls: usize = read_events(&env.log_path)
+        .iter()
+        .filter(|e| e["event"] == "tools_call" && e["tool_name"] == "echo")
+        .count();
+    assert_eq!(
+        fixture_echo_calls, 0,
+        "disabled tool must never dispatch to server"
+    );
+    assert_wire_adjacency(&bodies[1]);
+    let content = tool_content_for(&bodies[1], "call_dis_echo");
+    assert!(
+        content.contains("error: MCP tool") && content.contains("disabled by user"),
+        "exact disabled MCP refusal bound to tool_call_id, got {content}"
+    );
+    let _ = env.mgr.shutdown().await;
+}

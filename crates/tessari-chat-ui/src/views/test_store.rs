@@ -28,6 +28,9 @@ pub(crate) struct FakeStore {
     pub(crate) append_user_calls: Arc<Mutex<Vec<String>>>,
     pub(crate) stream_reply_count: Arc<Mutex<usize>>,
     pub(crate) mcp_saved_forms: Mutex<Vec<crate::mcp_state::McpFormDraft>>,
+    pub(crate) mcp_cached_tool_map: Mutex<std::collections::BTreeMap<String, Vec<String>>>,
+    pub(crate) mcp_tool_disabled_map:
+        Mutex<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>>,
 }
 
 impl FakeStore {
@@ -44,6 +47,8 @@ impl FakeStore {
             append_user_calls: Arc::new(Mutex::new(Vec::new())),
             stream_reply_count: Arc::new(Mutex::new(0)),
             mcp_saved_forms: Mutex::new(Vec::new()),
+            mcp_cached_tool_map: Mutex::new(std::collections::BTreeMap::new()),
+            mcp_tool_disabled_map: Mutex::new(std::collections::BTreeMap::new()),
         }
     }
 }
@@ -406,6 +411,49 @@ impl ChatStore for FakeStore {
         }
         Err("lock poisoned".to_string())
     }
+    async fn mcp_cached_tool_names(&self, server_id: String) -> Result<Vec<String>, String> {
+        let v = self
+            .mcp_cached_tool_map
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&server_id).cloned());
+        Ok(v.unwrap_or_default())
+    }
+    async fn mcp_disabled_tools_map(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>, String>
+    {
+        Ok(self
+            .mcp_tool_disabled_map
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default())
+    }
+    async fn mcp_set_tool_enabled(
+        &self,
+        server_id: String,
+        tool_name: String,
+        enabled: bool,
+    ) -> Result<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>, String>
+    {
+        if let Ok(mut m) = self.mcp_tool_disabled_map.lock() {
+            let mut set = m.remove(&server_id).unwrap_or_default();
+            if !enabled {
+                set.insert(tool_name);
+            } else {
+                set.remove(&tool_name);
+            }
+            if !set.is_empty() {
+                m.insert(server_id, set);
+            }
+        }
+        Ok(self
+            .mcp_tool_disabled_map
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default())
+    }
+
     async fn mcp_test(
         &self,
         target: crate::mcp_state::McpTestTarget,

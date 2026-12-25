@@ -100,6 +100,20 @@ impl McpManager {
         self
     }
 
+    pub fn cached_tool_names_for_server(&self, server_id: &str) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .tool_cache
+            .lock()
+            .ok()
+            .and_then(|m| m.get(server_id).cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        names.sort();
+        names
+    }
+
     pub fn with_timeouts(mut self, timeouts: StdioTimeouts) -> Self {
         self.timeouts = timeouts;
         self

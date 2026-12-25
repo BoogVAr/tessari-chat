@@ -16,6 +16,9 @@ mod mcp_market_tests;
 pub mod mcp_state;
 #[cfg(test)]
 mod mcp_state_tests;
+pub mod mcp_tools_panel;
+#[cfg(test)]
+mod mcp_tools_panel_tests;
 pub mod model_tabs;
 pub mod server_integrations_state;
 #[cfg(test)]

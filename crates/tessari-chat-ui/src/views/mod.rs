@@ -26,6 +26,7 @@ mod settings_mcp_form;
 mod settings_mcp_kv;
 mod settings_mcp_market;
 mod settings_mcp_market_inputs;
+mod settings_mcp_tools_panel;
 mod sidebar;
 mod skills_view;
 mod stats;

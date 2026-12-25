@@ -351,6 +351,34 @@ pub trait ChatStore: Send + Sync {
     ) -> std::result::Result<Vec<crate::mcp_state::McpServerRowData>, String> {
         Err("MCP management is unavailable in this store".to_string())
     }
+    /// Returns cached tool names for one MCP server (never spawns a process).
+    async fn mcp_cached_tool_names(
+        &self,
+        _server_id: String,
+    ) -> std::result::Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    /// Returns map of server_id -> disabled original tool names.
+    async fn mcp_disabled_tools_map(
+        &self,
+    ) -> std::result::Result<
+        std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+        String,
+    > {
+        Ok(std::collections::BTreeMap::new())
+    }
+    /// Persists per-tool enabled state and returns updated disabled map.
+    async fn mcp_set_tool_enabled(
+        &self,
+        _server_id: String,
+        _tool_name: String,
+        _enabled: bool,
+    ) -> std::result::Result<
+        std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+        String,
+    > {
+        Err("MCP per-tool settings unavailable".to_string())
+    }
     /// Runs MCP healthchecks (`All`, one `Id`, or one `Name` even when disabled).
     async fn mcp_test(
         &self,
@@ -469,6 +497,7 @@ pub struct RootView {
     pub(crate) mcp_inputs: super::settings_mcp_form::McpFormInputs,
     pub(crate) mcp_market_inputs: super::settings_mcp_market_inputs::McpMarketInputs,
     pub(crate) mcp_kv_rows: super::settings_mcp_kv::KvRowsState,
+    pub(crate) mcp_tool_panel: crate::mcp_tools_panel::McpToolPanelState,
     /// The loaded system prompt has not reached the Textarea yet (applied at
     /// render time, where the window is available).
     settings_prompt_dirty: bool,
@@ -690,6 +719,7 @@ impl RootView {
             mcp_inputs: super::settings_mcp_form::McpFormInputs::new(window, cx),
             mcp_market_inputs: super::settings_mcp_market_inputs::McpMarketInputs::new(window, cx),
             mcp_kv_rows: super::settings_mcp_kv::KvRowsState::new(),
+            mcp_tool_panel: crate::mcp_tools_panel::McpToolPanelState::default(),
             settings_prompt_dirty: false,
             rename_input,
             preset: LoadPreset::Balanced,
@@ -3236,6 +3266,10 @@ mod mcp_market_window_tests;
 #[cfg(test)]
 #[path = "mcp_kv_window_tests.rs"]
 mod mcp_kv_window_tests;
+
+#[cfg(test)]
+#[path = "mcp_tool_panel_window_tests.rs"]
+mod mcp_tool_panel_window_tests;
 
 #[cfg(test)]
 #[path = "nested_scroll_tests.rs"]

@@ -100,6 +100,7 @@ pub fn build_mcp_tool_offer(
     existing_builtin_names: &[String],
     mode: ComposerMode,
     prompt: &str,
+    prefs: &crate::mcp_tool_prefs::McpToolPrefs,
 ) -> McpToolOffer {
     if matches!(mode, ComposerMode::ChatOnly | ComposerMode::ReadOnly) {
         return McpToolOffer::default();
@@ -143,7 +144,9 @@ pub fn build_mcp_tool_offer(
             parameters_json: tool.input_schema.to_string(),
         };
         routes.insert(wire_name, target);
-        ordered.push((idx, spec));
+        if !prefs.is_disabled(&src.server_id, &tool.name) {
+            ordered.push((idx, spec));
+        }
     }
 
     let specs: Vec<ToolSpec> = match mode {
@@ -231,6 +234,7 @@ pub(crate) async fn execute_mcp_call(
     wire_name: &str,
     arguments: &str,
     cancel_flag: Arc<AtomicBool>,
+    prefs: &crate::mcp_tool_prefs::McpToolPrefs,
 ) -> String {
     let Some(target) = mcp_route_for_call(routes, wire_name) else {
         let display: String = wire_name
@@ -240,6 +244,14 @@ pub(crate) async fn execute_mcp_call(
             .collect();
         return format!("error: unknown MCP tool '{display}'");
     };
+    if prefs.is_disabled(&target.server_id, &target.original_tool_name) {
+        let display: String = wire_name
+            .chars()
+            .take(MAX_UNKNOWN_ECHO_CHARS)
+            .filter(|c| !c.is_control())
+            .collect();
+        return format!("error: MCP tool '{display}' is disabled by user in Settings");
+    }
     if cancel_flag.load(Ordering::Relaxed) {
         return crate::tool_gate::ToolGateDecision::DenyCancelled
             .refusal_text()

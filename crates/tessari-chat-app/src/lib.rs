@@ -23,6 +23,9 @@ mod mcp_manager_oauth_tests;
 #[cfg(test)]
 #[cfg(test)]
 mod mcp_manager_tests;
+pub mod mcp_tool_prefs;
+#[cfg(test)]
+mod mcp_tool_prefs_tests;
 pub mod mcp_tools;
 #[cfg(test)]
 mod mcp_tools_tests;
@@ -33,6 +36,8 @@ pub mod store;
 mod store_mcp_market_tests;
 #[cfg(test)]
 mod store_mcp_tests;
+#[cfg(test)]
+mod store_mcp_tool_prefs_tests;
 mod subagents;
 pub(crate) mod tool_gate;
 mod workflow_bridge_util;

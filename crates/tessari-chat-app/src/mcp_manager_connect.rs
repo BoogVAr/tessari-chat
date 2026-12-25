@@ -428,8 +428,9 @@ impl McpManager {
                 self.get_session(&rec.id).ok_or(McpError::Closed)?
             }
         };
+        let effective_budget = timeout_budget.or(rec.timeout_ms.map(Duration::from_millis));
         session
-            .call_tool(tool_name, arguments, timeout_budget, cancel)
+            .call_tool(tool_name, arguments, effective_budget, cancel)
             .await
     }
 }

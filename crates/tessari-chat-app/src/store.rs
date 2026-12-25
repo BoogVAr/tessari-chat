@@ -1363,6 +1363,48 @@ impl ChatStore for StorageStore {
         .await
     }
 
+    async fn mcp_cached_tool_names(
+        &self,
+        server_id: String,
+    ) -> std::result::Result<Vec<String>, String> {
+        let mgr = self.mcp_manager.clone();
+        bridge(async move { Ok(mgr.cached_tool_names_for_server(&server_id)) }).await
+    }
+
+    async fn mcp_disabled_tools_map(
+        &self,
+    ) -> std::result::Result<
+        std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+        String,
+    > {
+        let settings_svc = self.services.settings.clone();
+        bridge(async move {
+            Ok(crate::mcp_tool_prefs::load_tool_prefs(&settings_svc)
+                .await
+                .disabled)
+        })
+        .await
+    }
+
+    async fn mcp_set_tool_enabled(
+        &self,
+        server_id: String,
+        tool_name: String,
+        enabled: bool,
+    ) -> std::result::Result<
+        std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+        String,
+    > {
+        let settings_svc = self.services.settings.clone();
+        bridge(async move {
+            let mut prefs = crate::mcp_tool_prefs::load_tool_prefs(&settings_svc).await;
+            prefs.set_tool_enabled(&server_id, &tool_name, enabled);
+            crate::mcp_tool_prefs::save_tool_prefs(&settings_svc, &prefs).await?;
+            Ok(prefs.disabled)
+        })
+        .await
+    }
+
     async fn mcp_test(
         &self,
         target: tessari_chat_ui::McpTestTarget,
@@ -2758,6 +2800,7 @@ impl ChatStore for StorageStore {
         let event_log = self.event_log.clone();
         let log_file = self.log_file.clone();
         let mcp_manager = self.mcp_manager.clone();
+        let mcp_settings_svc = self.services.settings.clone();
         // Default sandbox for chats that never got a working directory: the
         // process cwd of a GUI app is "/" (LaunchServices), and a model let
         // loose on the filesystem root just loops directory probes until the
@@ -2881,11 +2924,13 @@ impl ChatStore for StorageStore {
                     .map(|spec| spec.name.clone())
                     .collect();
             let mcp_sources = mcp_manager.connected_tools_snapshot().await;
+            let mcp_tool_prefs = crate::mcp_tool_prefs::load_tool_prefs(&mcp_settings_svc).await;
             let mcp_offer = crate::mcp_tools::build_mcp_tool_offer(
                 &mcp_sources,
                 &declared_names,
                 mode,
                 &turn_prompt_for_tools,
+                &mcp_tool_prefs,
             );
             offered_tools.extend(mcp_offer.specs.iter().cloned());
             let mut guard = LoopGuard::new();
@@ -3323,6 +3368,7 @@ impl ChatStore for StorageStore {
                             name,
                             arguments,
                             cancel.clone(),
+                            &mcp_tool_prefs,
                         )
                         .await
                     } else if name == "todo_write" {

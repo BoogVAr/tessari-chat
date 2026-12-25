@@ -231,6 +231,9 @@ fn server_card(
                 ),
         );
     }
+    c = c.child(super::settings_mcp_tools_panel::mcp_tools_section(
+        this, row, theme, cx,
+    ));
     c
 }
 
