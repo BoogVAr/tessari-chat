@@ -7,6 +7,12 @@ pub mod views;
 mod app;
 pub mod app_settings;
 pub mod commands;
+pub mod mcp_kv;
+#[cfg(test)]
+mod mcp_kv_tests;
+pub mod mcp_market;
+#[cfg(test)]
+mod mcp_market_tests;
 pub mod mcp_state;
 #[cfg(test)]
 mod mcp_state_tests;

@@ -102,6 +102,34 @@ fn server_card(
             theme,
         ));
 
+    let auth_kind = if row.auth_mode == McpAuthMode::OAuth {
+        "OAuth"
+    } else if row.transport == tessari_chat_types::McpTransport::Http {
+        if row.headers.is_empty() {
+            "None"
+        } else {
+            "Custom headers"
+        }
+    } else {
+        "Env values masked in list"
+    };
+    c = c.child(caption(format!("Auth: {auth_kind}"), theme));
+    if row.status_label == "Needs auth"
+        || row.status_line.contains("401")
+        || row.status_line.contains("403")
+    {
+        c = c.child(
+            div()
+                .id(SharedString::from(format!("mcp-auth-hint-{}", row.id)))
+                .debug_selector(|| format!("mcp-auth-hint-{}", row.id))
+                .w_full()
+                .min_w(px(0.0))
+                .text_xs()
+                .text_color(theme.colors.text_secondary)
+                .child("Authorization needed or rejected (401/403): click Sign in (OAuth) below for OAuth servers, or Edit to update API key / header values.".to_string()),
+        );
+    }
+
     let mut actions = h_flex()
         .w_full()
         .min_w(px(0.0))
@@ -207,6 +235,26 @@ fn server_card(
 }
 
 pub(super) fn mcp_screen(
+    this: &RootView,
+    theme: &Theme,
+    cx: &mut Context<RootView>,
+) -> gpui::AnyElement {
+    let body = match this.state.mcp.market.tab {
+        crate::mcp_market::McpPageTab::Servers => mcp_servers_panel(this, theme, cx),
+        crate::mcp_market::McpPageTab::Market => {
+            super::settings_mcp_market::mcp_market_panel(this, theme, cx)
+        }
+    };
+    v_flex()
+        .w_full()
+        .min_w(px(0.0))
+        .gap(px(theme.space_3))
+        .child(super::settings_mcp_market::mcp_tab_bar(this, theme, cx))
+        .child(body)
+        .into_any_element()
+}
+
+fn mcp_servers_panel(
     this: &RootView,
     theme: &Theme,
     cx: &mut Context<RootView>,

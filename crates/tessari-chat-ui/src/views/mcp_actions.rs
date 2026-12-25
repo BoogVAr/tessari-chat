@@ -274,4 +274,100 @@ impl RootView {
             )
             .into_any_element()
     }
+
+    pub(crate) fn add_market_entry(&mut self, entry_id: &str, cx: &mut Context<Self>) {
+        if self.state.mcp.busy {
+            return;
+        }
+        let Some(entry) = crate::mcp_market::MCP_CATALOG
+            .iter()
+            .find(|e| e.id == entry_id)
+        else {
+            return;
+        };
+        if self.state.mcp.servers.iter().any(|r| r.name == entry.name) {
+            let name = entry.name;
+            self.dispatch(
+                Message::McpPage(McpPageMsg::Market(crate::mcp_market::McpMarketMsg::Notice(
+                    Some(format!(
+                        "'{name}' is already added. Click Enable to connect or manage it in Servers."
+                    )),
+                ))),
+                cx,
+            );
+            return;
+        }
+        let values = self.state.mcp.market.values_for_entry(entry.id);
+        let draft = match crate::mcp_market::catalog_entry_draft(entry, &values) {
+            Ok(d) => d,
+            Err(err) => {
+                self.dispatch(
+                    Message::McpPage(McpPageMsg::Market(
+                        crate::mcp_market::McpMarketMsg::AddFailed(err),
+                    )),
+                    cx,
+                );
+                return;
+            }
+        };
+        let eid = entry.id.to_string();
+        self.dispatch(
+            Message::McpPage(McpPageMsg::Market(
+                crate::mcp_market::McpMarketMsg::AddStarted(eid.clone()),
+            )),
+            cx,
+        );
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let result = store.mcp_save(draft).await;
+            let _ = this.update(&mut *cx, |v, cx| {
+                let msg = match result {
+                    Ok(rows) => crate::mcp_market::McpMarketMsg::AddSucceeded(eid, rows),
+                    Err(e) => crate::mcp_market::McpMarketMsg::AddFailed(e),
+                };
+                v.dispatch(Message::McpPage(McpPageMsg::Market(msg)), cx);
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn connect_mcp(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.state.mcp.busy {
+            return;
+        }
+        self.dispatch(Message::McpPage(McpPageMsg::SaveStarted), cx);
+        let store = self.store.clone();
+        cx.spawn(
+            async move |this, cx| match store.mcp_set_enabled(id.clone(), true).await {
+                Ok(rows) => {
+                    let _ = this.update(&mut *cx, |v, cx| {
+                        v.dispatch(Message::McpPage(McpPageMsg::Loaded(rows)), cx);
+                    });
+                    let res = store.mcp_test(McpTestTarget::Id(id)).await;
+                    let _ = this.update(&mut *cx, |v, cx| match res {
+                        Ok(report) => {
+                            v.dispatch(Message::McpPage(McpPageMsg::ClearBusy), cx);
+                            v.dispatch(Message::McpPage(McpPageMsg::Loaded(report.rows)), cx);
+                            v.dispatch(Message::McpStatusNotice(Some(report.notice)), cx);
+                        }
+                        Err(e) => {
+                            v.dispatch(Message::McpPage(McpPageMsg::ClearBusy), cx);
+                            v.dispatch(Message::McpPage(McpPageMsg::ActionError(e.clone())), cx);
+                            v.dispatch(
+                                Message::McpStatusNotice(Some(format!("MCP connect failed: {e}"))),
+                                cx,
+                            );
+                        }
+                    });
+                }
+                Err(e) => {
+                    let _ = this.update(&mut *cx, |v, cx| {
+                        v.dispatch(Message::McpPage(McpPageMsg::ClearBusy), cx);
+                        v.dispatch(Message::McpPage(McpPageMsg::ActionError(e)), cx);
+                    });
+                }
+            },
+        )
+        .detach();
+    }
 }

@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use tessari_chat_types::{McpAuthMode, McpTransport};
 
+use crate::mcp_market::{McpMarketMsg, McpMarketState};
+
 /// Exact usage line for `/mcp` syntax errors.
 pub const MCP_USAGE_TEXT: &str = "usage: /mcp [list|status|test [<server-name>]]";
 /// First-use empty state copy (reason + value + action).
@@ -304,6 +306,7 @@ pub enum McpPageMsg {
     EnabledToggled(Vec<McpServerRowData>),
     ActionError(String),
     ClearBusy,
+    Market(McpMarketMsg),
 }
 
 /// Pure MCP page state.
@@ -321,6 +324,7 @@ pub struct McpPageState {
     pub form_open: bool,
     pub form: McpFormDraft,
     pub import_text: String,
+    pub market: McpMarketState,
 }
 
 impl McpPageState {
@@ -446,6 +450,7 @@ impl McpPageState {
                 self.error = Some(err);
             }
             McpPageMsg::ClearBusy => self.busy = false,
+            McpPageMsg::Market(m) => crate::mcp_market::apply_market_to_page(m, self),
         }
     }
 

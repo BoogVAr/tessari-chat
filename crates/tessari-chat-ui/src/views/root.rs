@@ -467,6 +467,8 @@ pub struct RootView {
     /// System-prompt editor on the Settings screen.
     pub(crate) settings_prompt_input: Entity<TextareaState>,
     pub(crate) mcp_inputs: super::settings_mcp_form::McpFormInputs,
+    pub(crate) mcp_market_inputs: super::settings_mcp_market_inputs::McpMarketInputs,
+    pub(crate) mcp_kv_rows: super::settings_mcp_kv::KvRowsState,
     /// The loaded system prompt has not reached the Textarea yet (applied at
     /// render time, where the window is available).
     settings_prompt_dirty: bool,
@@ -686,6 +688,8 @@ impl RootView {
             composer,
             settings_prompt_input,
             mcp_inputs: super::settings_mcp_form::McpFormInputs::new(window, cx),
+            mcp_market_inputs: super::settings_mcp_market_inputs::McpMarketInputs::new(window, cx),
+            mcp_kv_rows: super::settings_mcp_kv::KvRowsState::new(),
             settings_prompt_dirty: false,
             rename_input,
             preset: LoadPreset::Balanced,
@@ -3226,6 +3230,14 @@ mod root_chatfix_tests;
 mod mcp_window_tests;
 
 #[cfg(test)]
+#[path = "mcp_market_window_tests.rs"]
+mod mcp_market_window_tests;
+
+#[cfg(test)]
+#[path = "mcp_kv_window_tests.rs"]
+mod mcp_kv_window_tests;
+
+#[cfg(test)]
 #[path = "nested_scroll_tests.rs"]
 mod nested_scroll_tests;
 
@@ -3246,6 +3258,7 @@ impl Render for RootView {
                 .update(cx, |input, cx| input.set_value(prompt, window, cx));
         }
         super::settings_mcp_form::sync_mcp_inputs(self, window, cx);
+        super::settings_mcp_market_inputs::sync_market_inputs(self, window, cx);
         self.render_root(window, cx)
     }
 }

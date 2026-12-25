@@ -71,7 +71,11 @@ pub(super) fn settings_panel(
                             "Defaults",
                             "Effort, mode and load preset",
                         ),
-                        (SettingsScreen::Mcp, "MCP", "Servers and JSON import"),
+                        (
+                            SettingsScreen::Mcp,
+                            "MCP",
+                            "Servers, Market and JSON import",
+                        ),
                     ]
                     .into_iter()
                     .map(|(target, label, sub)| {

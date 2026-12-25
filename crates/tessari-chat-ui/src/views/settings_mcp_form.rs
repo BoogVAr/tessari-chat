@@ -148,6 +148,7 @@ pub(super) fn sync_mcp_inputs(
     sync_input(&mi.callback_port, &f.callback_port, window, cx);
     sync_input(&mi.timeout_ms, &f.timeout_ms, window, cx);
     sync_textarea(&mi.import_json, &import_text, window, cx);
+    super::settings_mcp_kv::sync_kv_rows(this, window, cx);
 }
 
 fn field_label(label: &str, theme: &Theme) -> gpui::Div {
@@ -299,7 +300,7 @@ pub(super) fn mcp_form_card(
                 v_flex()
                     .w_full()
                     .gap(px(theme.space_1))
-                    .child(area_field(&this.mcp_inputs.env, "Environment (KEY=VALUE per line)", 88.0, theme))
+                    .child(super::settings_mcp_kv::env_fields_view(this, theme, cx))
                     .child(help_text(
                         "Secret values are masked in lists. On edit, values load empty: leave blank or **** to keep the saved value, or type a new value to replace it.",
                         theme,
@@ -312,7 +313,7 @@ pub(super) fn mcp_form_card(
                 v_flex()
                     .w_full()
                     .gap(px(theme.space_1))
-                    .child(area_field(&this.mcp_inputs.headers, "Headers (Key: Value per line)", 88.0, theme))
+                    .child(super::settings_mcp_kv::headers_fields_view(this, theme, cx))
                     .child(help_text(
                         "Header secrets load empty on edit; leave blank or **** to keep the saved value.",
                         theme,

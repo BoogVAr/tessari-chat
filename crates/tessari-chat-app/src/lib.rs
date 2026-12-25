@@ -30,6 +30,8 @@ pub mod runtime;
 mod server_bridge;
 pub mod store;
 #[cfg(test)]
+mod store_mcp_market_tests;
+#[cfg(test)]
 mod store_mcp_tests;
 mod subagents;
 pub(crate) mod tool_gate;
