@@ -11,7 +11,7 @@ use crate::launch_cloud_reducer::{
 };
 use crate::launch_cloud_state::{
     card_padding_px, cloud_tab_transition_ms, CloudBusyKind, CloudField, EmptyCloudKind,
-    LaunchCloudState, LaunchPageMode, LaunchTab,
+    LaunchCloudState, LaunchTab,
 };
 
 fn row(id: &str, preset: &str, name: &str) -> CloudProviderRowData {
@@ -39,10 +39,8 @@ fn row(id: &str, preset: &str, name: &str) -> CloudProviderRowData {
 #[test]
 fn launch_tab_default_is_local_model_and_dials_map_static_tokens() {
     assert_eq!(LaunchTab::default(), LaunchTab::LocalModel);
-    assert_eq!(LaunchPageMode::default(), LaunchPageMode::Tabs);
     let s = LaunchCloudState::default();
     assert_eq!(s.tab, LaunchTab::LocalModel);
-    assert_eq!(s.mode, LaunchPageMode::Tabs);
     assert_eq!(s.model_id, "k3.2-flash");
     assert_eq!(cloud_tab_transition_ms(), 0);
     assert_eq!(card_padding_px(4.0), (16.0, 12.0));
@@ -64,7 +62,7 @@ fn cloud_ui_msg_constants_do_not_leak_secret_and_egress_text_names_all_three() {
 }
 
 #[test]
-fn reducer_tab_switch_and_manage_back_preserve_draft_and_focus_intent() {
+fn reducer_tab_switch_preserves_draft_and_close_form_focus_intent() {
     let mut s = LaunchCloudState::default();
     reduce_cloud(
         &mut s,
@@ -72,24 +70,17 @@ fn reducer_tab_switch_and_manage_back_preserve_draft_and_focus_intent() {
     );
     let draft_before = s.form.clone();
     assert!(s.form_open && s.form.preset_id == "kimi-subscription");
-    reduce_cloud(&mut s, CloudUiMsg::OpenManage);
-    assert_eq!(s.mode, LaunchPageMode::CloudProvidersManage);
-    assert_eq!(
-        s.focus_request,
-        Some(crate::launch_cloud_state::FocusTarget::BackButton)
-    );
     reduce_cloud(&mut s, CloudUiMsg::SelectTab(LaunchTab::CloudProvider));
     assert_eq!(s.tab, LaunchTab::CloudProvider);
-    reduce_cloud(&mut s, CloudUiMsg::CloseManage);
-    assert_eq!(s.mode, LaunchPageMode::Tabs);
-    assert_eq!(s.tab, LaunchTab::CloudProvider);
-    assert_eq!(s.form, draft_before, "unsaved draft survives Manage Back");
+    assert!(s.form_open);
+    assert_eq!(s.form, draft_before, "unsaved draft survives tab switch");
+    reduce_cloud(&mut s, CloudUiMsg::CloseForm);
+    assert!(!s.form_open);
     assert_eq!(
         s.focus_request,
-        Some(crate::launch_cloud_state::FocusTarget::ManageButton)
+        Some(crate::launch_cloud_state::FocusTarget::AddButton)
     );
 }
-
 #[test]
 fn reducer_region_and_protocol_choice_update_form_and_invalidate_stale_seq() {
     let mut s = LaunchCloudState::default();

@@ -73,7 +73,7 @@ fn mc2_window_more_open_4_items_compact_geometry_non_overlap_and_viewport(cx: &m
         view.read_with(vtc, |v, _| v.state.sidebar_more_open),
         "More opened by click"
     );
-    assert_eq!(crate::app::sidebar_more_nav().len(), 4);
+    assert_eq!(crate::app::sidebar_more_nav().len(), 5);
 
     let bar = bounds_for(vtc, "bottom-nav-bar");
     let bar_h = f32::from(bar.size.height);
@@ -91,8 +91,8 @@ fn mc2_window_more_open_4_items_compact_geometry_non_overlap_and_viewport(cx: &m
     );
     let pop_h = f32::from(pop.size.height);
     assert!(
-        (110.0..160.0).contains(&pop_h),
-        "compact More card height {pop_h} in expected envelope <160 (baseline 184)"
+        (150.0..180.0).contains(&pop_h),
+        "5-item More card height {pop_h} in expected 5-row envelope"
     );
     assert!(
         pop_h < expected_more_card_height_px(&t) + 4.0,
@@ -203,7 +203,7 @@ fn mc2_window_all_four_more_items_click_navigates_exactly_and_closes(cx: &mut Te
             vtc.debug_bounds("sidebar-more-menu").is_none(),
             "popup unmounted after click"
         );
-        assert_eq!(crate::app::sidebar_more_nav().len(), 4);
+        assert_eq!(crate::app::sidebar_more_nav().len(), 5);
     }
 }
 
@@ -275,7 +275,7 @@ fn mc3_window_compact_trigger_dismissal_paths_and_narrow_viewport(cx: &mut TestA
         x0 >= 0.0 && y0 >= 0.0 && x1 <= 760.0 && y1 <= 640.0,
         "narrow viewport popup inside: {x0}..{x1} x {y0}..{y1}"
     );
-    assert_eq!(crate::app::sidebar_more_nav().len(), 4);
+    assert_eq!(crate::app::sidebar_more_nav().len(), 5);
     for (_s, label, _i) in crate::app::sidebar_more_nav() {
         let r = bounds_for(vtc, &format!("more-item-{label}"));
         let h = f32::from(r.size.height);

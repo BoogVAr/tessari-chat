@@ -30,19 +30,9 @@ pub(crate) enum LaunchTab {
     CloudProvider,
 }
 
-/// Page mode inside `NavSection::ActiveModel` (tabs vs management page).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum LaunchPageMode {
-    #[default]
-    Tabs,
-    CloudProvidersManage,
-}
-
 /// Deterministic focus intent emitted by the reducer for keyboard parity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FocusTarget {
-    ManageButton,
-    BackButton,
     AddButton,
     ApiKey,
     BaseUrl,
@@ -83,7 +73,6 @@ pub(crate) enum EmptyCloudKind {
 #[derive(Debug, Clone)]
 pub(crate) struct LaunchCloudState {
     pub(crate) tab: LaunchTab,
-    pub(crate) mode: LaunchPageMode,
     pub(crate) rows: Vec<CloudProviderRowData>,
     pub(crate) rows_loading: bool,
     pub(crate) rows_loaded: bool,
@@ -112,7 +101,6 @@ impl Default for LaunchCloudState {
     fn default() -> Self {
         Self {
             tab: LaunchTab::default(),
-            mode: LaunchPageMode::default(),
             rows: Vec::new(),
             rows_loading: false,
             rows_loaded: false,

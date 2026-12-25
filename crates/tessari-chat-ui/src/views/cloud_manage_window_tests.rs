@@ -8,7 +8,7 @@ use tessari_chat_types::{CloudModelOption, ProtocolFamily};
 use crate::app::{Message, NavSection};
 use crate::cloud_state::{CloudProviderRowData, CloudTestResultData, CloudTestStatus};
 use crate::launch_cloud_reducer::{empty_state_kind, region_options};
-use crate::launch_cloud_state::{EmptyCloudKind, LaunchPageMode, LaunchTab};
+use crate::launch_cloud_state::EmptyCloudKind;
 use crate::views::test_store::FakeStore;
 use crate::views::RootView;
 
@@ -35,13 +35,11 @@ pub(super) fn mount_manage_launch(
     let (view, vtc) = cx.add_window_view(move |window, cx| RootView::new(store, window, cx));
     vtc.run_until_parked();
     view.update(vtc, |v, cx| {
-        v.dispatch(Message::Nav(NavSection::ActiveModel), cx);
+        v.dispatch(Message::Nav(NavSection::CloudProviders), cx);
     });
     vtc.simulate_resize(gpui::size(gpui::px(1600.0), gpui::px(3600.0)));
     vtc.run_until_parked();
     draw_now(vtc);
-    click_sel(vtc, "launch-tab-cloud");
-    click_sel(vtc, "cloud-manage-open");
     (view, vtc)
 }
 
@@ -97,10 +95,10 @@ fn cloud_manage_open_lists_saved_cards_with_non_color_status_and_group_role(
     store.cloud.seed_row(sample_row("r1"), "test-key-0001");
     let (view, vtc) = mount_manage_launch(cx, store);
     assert_eq!(
-        view.read_with(vtc, |v, _| v.cloud_ui.mode),
-        LaunchPageMode::CloudProvidersManage
+        view.read_with(vtc, |v, _| v.state.nav),
+        NavSection::CloudProviders
     );
-    assert!(vtc.debug_bounds("cloud-manage-back").is_some());
+    assert!(vtc.debug_bounds("cloud-manage-back").is_none());
     assert!(
         vtc.debug_bounds("cloud-card-r1").is_some(),
         "saved provider card rendered"
@@ -113,7 +111,7 @@ fn cloud_manage_open_lists_saved_cards_with_non_color_status_and_group_role(
         vtc.debug_bounds("cloud-manage-egress").is_some(),
         "egress notice on manage page"
     );
-    assert_eq!(crate::app::sidebar_more_nav().len(), 4);
+    assert_eq!(crate::app::sidebar_more_nav().len(), 5);
 }
 
 #[gpui::test]
@@ -317,9 +315,9 @@ fn kimi_default_model_and_save_triggers_model_pull_without_extra_click(cx: &mut 
         view.read_with(vtc, |v, _| v.cloud_ui.model_id.clone()),
         "k3.2-flash"
     );
-    assert_eq!(crate::app::sidebar_more_nav().len(), 4);
+    assert_eq!(crate::app::sidebar_more_nav().len(), 5);
     assert_eq!(
-        view.read_with(vtc, |v, _| v.cloud_ui.tab),
-        LaunchTab::CloudProvider
+        view.read_with(vtc, |v, _| v.state.nav),
+        NavSection::CloudProviders
     );
 }

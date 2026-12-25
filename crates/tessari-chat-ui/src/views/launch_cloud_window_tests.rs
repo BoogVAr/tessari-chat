@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use gpui::{Bounds, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Bounds, Focusable, Modifiers, TestAppContext, VisualTestContext};
 
 use crate::app::{Message, NavSection};
 use crate::cloud_state::CloudProviderRowData;
-use crate::launch_cloud_state::{LaunchPageMode, LaunchTab};
+use crate::launch_cloud_state::LaunchTab;
 use crate::views::test_store::FakeStore;
 use crate::views::RootView;
 
@@ -106,10 +106,6 @@ fn launch_default_opens_local_model_tab_selected_and_renders_local_controls(
         view.read_with(vtc, |v, _| v.cloud_ui.tab),
         LaunchTab::LocalModel
     );
-    assert_eq!(
-        view.read_with(vtc, |v, _| v.cloud_ui.mode),
-        LaunchPageMode::Tabs
-    );
     assert!(
         vtc.debug_bounds("launch-tab-local").is_some(),
         "local tab button must render"
@@ -160,15 +156,15 @@ fn launch_click_cloud_tab_hides_local_controls_and_shows_cloud_panel_and_egress(
         vtc.debug_bounds("cloud-egress-notice").is_some(),
         "egress notice rendered"
     );
-    assert!(vtc.debug_bounds("cloud-launch-preset-openrouter").is_some());
-    assert!(
-        vtc.debug_bounds("cloud-logo-openrouter").is_some(),
-        "provider logo rendered on OpenRouter chip"
-    );
+    assert!(vtc.debug_bounds("cloud-launch-preset-openrouter").is_none());
     assert!(vtc
         .debug_bounds("cloud-launch-preset-kimi-subscription")
-        .is_some());
-    assert!(vtc.debug_bounds("cloud-launch-preset-moonshot").is_some());
+        .is_none());
+    assert!(vtc.debug_bounds("cloud-launch-preset-moonshot").is_none());
+    assert!(
+        vtc.debug_bounds("cloud-logo-kimi-subscription").is_some(),
+        "provider logo rendered on saved provider selector chip"
+    );
     assert!(vtc.debug_bounds("cloud-connect-btn").is_some());
     click_sel(vtc, "launch-tab-local");
     assert_eq!(
@@ -180,8 +176,8 @@ fn launch_click_cloud_tab_hides_local_controls_and_shows_cloud_panel_and_egress(
 }
 
 #[gpui::test]
-fn launch_more_flyout_still_has_exactly_four_items() {
-    assert_eq!(crate::app::sidebar_more_nav().len(), 4);
+fn launch_more_flyout_has_five_items_including_providers() {
+    assert_eq!(crate::app::sidebar_more_nav().len(), 5);
 }
 
 #[gpui::test]
@@ -275,13 +271,13 @@ fn launch_narrower_window_keeps_tab_and_connect_buttons_inside_viewport(cx: &mut
 }
 
 #[gpui::test]
-fn launch_manage_back_returns_to_cloud_tab_preserving_draft(cx: &mut TestAppContext) {
+fn launch_manage_navigates_to_providers_page_and_preserves_draft(cx: &mut TestAppContext) {
     let (view, vtc) = mount_launch(cx, Arc::new(FakeStore::default()));
     click_sel(vtc, "launch-tab-cloud");
     click_sel(vtc, "cloud-manage-open");
     assert_eq!(
-        view.read_with(vtc, |v, _| v.cloud_ui.mode),
-        LaunchPageMode::CloudProvidersManage
+        view.read_with(vtc, |v, _| v.state.nav),
+        NavSection::CloudProviders
     );
     vtc.update(|window, cx| {
         view.update(cx, |v, cx| {
@@ -290,22 +286,17 @@ fn launch_manage_back_returns_to_cloud_tab_preserving_draft(cx: &mut TestAppCont
     });
     vtc.run_until_parked();
     draw_now(vtc);
-    click_sel(vtc, "cloud-manage-back");
-    assert_eq!(
-        view.read_with(vtc, |v, _| v.cloud_ui.mode),
-        LaunchPageMode::Tabs
-    );
-    assert_eq!(
-        view.read_with(vtc, |v, _| v.cloud_ui.tab),
-        LaunchTab::CloudProvider
-    );
+    view.update(vtc, |v, cx| {
+        v.dispatch(Message::Nav(NavSection::ActiveModel), cx);
+    });
+    vtc.run_until_parked();
+    draw_now(vtc);
     assert_eq!(
         view.read_with(vtc, |v, _| v.cloud_ui.form.preset_id.clone()),
         "kimi-subscription"
     );
     assert!(vtc.debug_bounds("cloud-manage-open").is_some());
 }
-
 #[test]
 fn launch_cloud_tabs_source_guard_uses_shared_page_tabs_and_no_block_on() {
     let src = include_str!("launch_cloud_tab.rs");
@@ -335,26 +326,20 @@ fn launch_cloud_tabs_source_guard_uses_shared_page_tabs_and_no_block_on() {
 }
 
 #[gpui::test]
-fn cloud_manage_focus_restores_to_back_then_manage_trigger(cx: &mut TestAppContext) {
+fn providers_page_add_form_focuses_api_key_field(cx: &mut TestAppContext) {
     let (view, vtc) = mount_launch(cx, Arc::new(FakeStore::default()));
-    click_sel(vtc, "launch-tab-cloud");
-    vtc.update(|window, cx| {
-        view.update(cx, |v, cx| v.cloud_open_manage(window, cx));
+    view.update(vtc, |v, cx| {
+        v.dispatch(Message::Nav(NavSection::CloudProviders), cx);
     });
     vtc.run_until_parked();
-    let bh = view.read_with(vtc, |v, _| v.cloud_inputs.focus_back.clone());
-    assert!(
-        vtc.update(|w, _| bh.is_focused(w)),
-        "opening Manage focuses Back to launch"
-    );
-    vtc.update(|window, cx| {
-        view.update(cx, |v, cx| v.cloud_close_manage(window, cx));
-    });
-    let mh = view.read_with(vtc, |v, _| v.cloud_inputs.focus_manage.clone());
-    assert!(
-        vtc.update(|w, _| mh.is_focused(w)),
-        "Back restores focus to Manage providers trigger"
-    );
     draw_now(vtc);
-    assert!(vtc.debug_bounds("cloud-manage-open").is_some());
+    click_sel(vtc, "cloud-add-provider-btn");
+    vtc.run_until_parked();
+    draw_now(vtc);
+    let ke = view.read_with(vtc, |v, _| v.cloud_inputs.api_key.clone());
+    let kh = ke.read_with(vtc, |e, cx| e.focus_handle(cx));
+    assert!(
+        vtc.update(|w, _| kh.is_focused(w)),
+        "opening Add form focuses the API key field"
+    );
 }

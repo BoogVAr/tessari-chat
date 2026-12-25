@@ -8,7 +8,7 @@ use super::RootView;
 use crate::app::Message;
 use crate::cloud_state::{CloudProviderFormDraft, CloudProviderRowData};
 use crate::launch_cloud_reducer::{reduce_cloud, validate_form_for_save, CloudUiMsg};
-use crate::launch_cloud_state::{CloudField, FocusTarget, LaunchTab};
+use crate::launch_cloud_state::{CloudField, LaunchTab};
 
 impl RootView {
     fn next_cloud_seq(&self) -> u64 {
@@ -62,16 +62,8 @@ impl RootView {
         cx.notify();
     }
 
-    pub(super) fn cloud_open_manage(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        reduce_cloud(&mut self.cloud_ui, CloudUiMsg::OpenManage);
-        apply_cloud_focus(self, window, cx);
-        self.cloud_refresh_rows(cx);
-        cx.notify();
-    }
-
-    pub(super) fn cloud_close_manage(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        reduce_cloud(&mut self.cloud_ui, CloudUiMsg::CloseManage);
-        apply_cloud_focus(self, window, cx);
+    pub(super) fn cloud_open_providers_page(&mut self, cx: &mut Context<Self>) {
+        self.dispatch(Message::Nav(crate::app::NavSection::CloudProviders), cx);
         cx.notify();
     }
 
@@ -84,21 +76,6 @@ impl RootView {
         reduce_cloud(&mut self.cloud_ui, CloudUiMsg::OpenAddForm(preset_id));
         self.cloud_inputs.sync_pending = true;
         apply_cloud_focus(self, window, cx);
-        cx.notify();
-    }
-
-    pub(super) fn cloud_open_add_for_launch(
-        &mut self,
-        preset_id: String,
-        window: &mut gpui::Window,
-        cx: &mut Context<Self>,
-    ) {
-        reduce_cloud(&mut self.cloud_ui, CloudUiMsg::OpenManage);
-        reduce_cloud(&mut self.cloud_ui, CloudUiMsg::OpenAddForm(preset_id));
-        self.cloud_inputs.sync_pending = true;
-        self.cloud_ui.focus_request = Some(FocusTarget::ApiKey);
-        apply_cloud_focus(self, window, cx);
-        self.cloud_refresh_rows(cx);
         cx.notify();
     }
 

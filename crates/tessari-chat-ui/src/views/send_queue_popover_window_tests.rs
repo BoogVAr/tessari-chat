@@ -141,11 +141,7 @@ fn mq3_window_popover_layout_non_overlap_and_four_actions(cx: &mut TestAppContex
         area_stop, 0.0,
         "popover must NOT overlap active stop button"
     );
-    assert_eq!(
-        crate::app::sidebar_more_nav().len(),
-        4,
-        "More stays 4 items"
-    );
+    assert_eq!(crate::app::sidebar_more_nav().len(), 5, "More has 5 items");
 
     let ids: Vec<u64> = view.read_with(vtc, |v, _| {
         v.send_queue.items(cid).iter().map(|i| i.id).collect()
@@ -375,6 +371,6 @@ fn mq3_window_collapse_pill_expand_memory_and_more_four(cx: &mut TestAppContext)
             "item row present {id}"
         );
     }
-    assert_eq!(crate::app::sidebar_more_nav().len(), 4);
+    assert_eq!(crate::app::sidebar_more_nav().len(), 5);
     let _ = store;
 }

@@ -46,7 +46,7 @@ fn menu_density_exact_token_formulas_and_baseline_compaction() {
         "More rows strictly more compact than 42px"
     );
     assert!(expected_bottom_nav_height_px(&t) < 256.0 && expected_bottom_nav_height_px(&t) < 200.0);
-    assert!(expected_more_card_height_px(&t) < 184.0 && expected_more_card_height_px(&t) < 150.0);
+    assert!(expected_more_card_height_px(&t) > 150.0 && expected_more_card_height_px(&t) < 180.0);
     assert_eq!(
         expected_bottom_nav_height_px(&t),
         5.0 * bottom_row_height_px(&t) + 4.0 * menu_container_gap_px(&t)

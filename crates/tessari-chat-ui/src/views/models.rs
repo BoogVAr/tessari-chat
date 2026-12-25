@@ -495,9 +495,6 @@ pub(super) fn active_model_panel(
         );
     }
 
-    if this.cloud_ui.mode == crate::launch_cloud_state::LaunchPageMode::CloudProvidersManage {
-        return super::cloud_providers_view::cloud_manage_panel(this, theme, cx);
-    }
     let panel = panel.child(super::launch_cloud_tab::launch_tab_strip(this, theme, cx));
     match this.cloud_ui.tab {
         crate::launch_cloud_state::LaunchTab::LocalModel => {

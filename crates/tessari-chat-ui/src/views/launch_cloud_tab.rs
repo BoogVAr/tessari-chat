@@ -5,7 +5,6 @@ use gpui::{
     StatefulInteractiveElement, Styled,
 };
 use gpui_component::{h_flex, v_flex};
-use tessari_chat_types::cloud_preset_catalog;
 
 use super::cloud_provider_form::logo_chip_button;
 use super::server_view::{caption, input_box, mono_text, text_button};
@@ -67,7 +66,7 @@ pub(super) fn launch_cloud_body(
     let manage_btn = text_button("cloud-manage-open", "Manage providers", false, theme)
         .track_focus(&this.cloud_inputs.focus_manage)
         .debug_selector(|| "cloud-manage-open".to_string())
-        .on_click(cx.listener(|this, _e, w, cx| this.cloud_open_manage(w, cx)));
+        .on_click(cx.listener(|this, _e, _w, cx| this.cloud_open_providers_page(cx)));
 
     let mut col = v_flex()
         .id("cloud-provider-panel")
@@ -109,50 +108,45 @@ pub(super) fn launch_cloud_body(
                 .child(egress.to_string()),
         );
 
-    let mut preset_row = v_flex().w_full().gap(px(theme.space_1)).child(caption(
-        "Provider presets (logo + name):".to_string(),
-        theme,
-    ));
-    let mut chips = h_flex().flex_wrap().gap(px(theme.space_2));
-    for p in cloud_preset_catalog() {
-        let sel = s.selected_row_id.as_ref().is_none() && s.selected_preset_id == p.id;
-        let pid = p.id.to_string();
-        let chip_id = format!("cloud-launch-preset-{}", p.id);
-        let chip_sel = chip_id.clone();
-        chips = chips.child(
-            logo_chip_button(&chip_id, p.short_label, p.id, sel, theme)
-                .debug_selector(move || chip_sel.clone())
-                .on_click(cx.listener(move |this, _e, w, cx| {
-                    let existing = this
-                        .cloud_ui
-                        .rows
-                        .iter()
-                        .find(|r| r.preset_id == pid)
-                        .map(|r| r.id.clone());
-                    if let Some(rid) = existing {
-                        this.cloud_select_row(rid, cx);
-                    } else {
-                        this.cloud_open_add_for_launch(pid.clone(), w, cx);
-                    }
-                })),
+    if s.rows.is_empty() {
+        col = col.child(
+            v_flex()
+                .w_full()
+                .min_w(px(0.0))
+                .gap(px(theme.space_2))
+                .rounded(px(theme.radius_card))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.surface_raised)
+                .p_3()
+                .child(caption("No saved cloud providers yet.".to_string(), theme))
+                .child(caption(
+                    "Create and test a provider on the Providers page, then select it here to launch."
+                        .to_string(),
+                    theme,
+                ))
+                .child(
+                    text_button("cloud-launch-open-providers-empty", "Open Providers page", false, theme)
+                        .debug_selector(|| "cloud-launch-open-providers-empty".to_string())
+                        .on_click(cx.listener(|this, _e, _w, cx| {
+                            this.cloud_open_providers_page(cx)
+                        })),
+                ),
         );
-    }
-    preset_row = preset_row.child(chips);
-    col = col.child(preset_row);
-
-    if !s.rows.is_empty() {
+    } else {
         let mut row_chips = h_flex()
             .flex_wrap()
             .gap(px(theme.space_2))
             .items_center()
-            .child(caption("Saved:".to_string(), theme));
+            .child(caption("Saved providers:".to_string(), theme));
         for r in &s.rows {
             let rid = r.id.clone();
             let is_sel = selected_row.map(|sr| sr.id.as_str()) == Some(r.id.as_str());
             let rsel = format!("cloud-launch-row-{}", r.id);
+            let aria = format!("Select cloud provider {}", r.display_name);
             row_chips = row_chips.child(
-                text_button(&rsel, &r.display_name, is_sel, theme)
-                    .aria_label(format!("Select cloud provider {}", r.display_name))
+                logo_chip_button(&rsel, &r.display_name, &r.preset_id, is_sel, theme)
+                    .aria_label(aria)
                     .debug_selector(move || rsel.clone())
                     .on_click(
                         cx.listener(move |this, _e, _w, cx| this.cloud_select_row(rid.clone(), cx)),
@@ -272,68 +266,26 @@ pub(super) fn launch_cloud_body(
     );
 
     let conn_busy = s.is_busy(CloudBusyKind::Connect, "connect");
-    let fetch_busy = selected_row
-        .map(|r| s.is_busy(CloudBusyKind::Fetch, &r.id))
-        .unwrap_or(false);
-    let test_busy = selected_row
-        .map(|r| s.is_busy(CloudBusyKind::Test, &r.id))
-        .unwrap_or(false);
-    let connect_label = if conn_busy {
+    let conn_label = if conn_busy {
         "Connecting..."
     } else {
         "Connect cloud model"
     };
     let connect_disabled = s.model_id.trim().is_empty() || selected_row.is_none() || conn_busy;
-    let conn_btn = text_button("cloud-connect-btn", connect_label, true, theme)
+    let conn_btn = text_button("cloud-connect-btn", conn_label, true, theme)
         .debug_selector(|| "cloud-connect-btn".to_string())
-        .aria_label(connect_label);
+        .aria_label(conn_label);
     let conn_btn = if connect_disabled {
         conn_btn.opacity(0.6)
     } else {
         conn_btn.on_click(cx.listener(|this, _e, _w, cx| this.cloud_start_connect(cx)))
     };
 
-    let fetch_label = if fetch_busy {
-        "Fetching models..."
-    } else {
-        "Fetch models"
-    };
-    let fetch_btn = text_button("cloud-launch-fetch", fetch_label, false, theme)
-        .debug_selector(|| "cloud-launch-fetch".to_string());
-    let fetch_btn = match selected_row.filter(|_| !fetch_busy) {
-        Some(r) => {
-            let rid = r.id.clone();
-            fetch_btn.on_click(
-                cx.listener(move |this, _e, _w, cx| this.cloud_start_fetch(rid.clone(), cx)),
-            )
-        }
-        None => fetch_btn.opacity(0.6),
-    };
-
-    let test_label = if test_busy {
-        "Testing..."
-    } else {
-        "Test connection"
-    };
-    let test_btn = text_button("cloud-launch-test", test_label, false, theme)
-        .debug_selector(|| "cloud-launch-test".to_string());
-    let test_btn = match selected_row.filter(|_| !test_busy) {
-        Some(r) => {
-            let rid = r.id.clone();
-            test_btn.on_click(
-                cx.listener(move |this, _e, _w, cx| this.cloud_start_test(rid.clone(), cx)),
-            )
-        }
-        None => test_btn.opacity(0.6),
-    };
-
     let mut actions = h_flex()
         .flex_wrap()
         .gap(px(theme.space_2))
         .items_center()
-        .child(conn_btn)
-        .child(fetch_btn)
-        .child(test_btn);
+        .child(conn_btn);
     if connect_disabled {
         let why = if s.model_id.trim().is_empty() {
             "Enter or choose a model ID to connect"

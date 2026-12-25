@@ -6,7 +6,7 @@ use crate::cloud_state::{
     CloudFetchResultData, CloudProviderFormDraft, CloudProviderRowData, CloudTestResultData,
 };
 use crate::launch_cloud_state::{
-    CloudBusyKind, CloudField, FocusTarget, LaunchCloudState, LaunchPageMode, LaunchTab,
+    CloudBusyKind, CloudField, FocusTarget, LaunchCloudState, LaunchTab,
 };
 
 pub(crate) use crate::launch_cloud_form_rules::{
@@ -25,8 +25,6 @@ pub(crate) enum CloudUiMsg {
         result: Result<Vec<CloudProviderRowData>, String>,
     },
     SelectTab(LaunchTab),
-    OpenManage,
-    CloseManage,
     OpenAddForm(String),
     OpenEditForm(String),
     CloseForm,
@@ -147,17 +145,6 @@ pub(crate) fn reduce_cloud(s: &mut LaunchCloudState, msg: CloudUiMsg) {
         CloudUiMsg::SelectTab(tab) => {
             s.tab = tab;
             s.focus_request = None;
-            s.confirm_delete_id = None;
-        }
-        CloudUiMsg::OpenManage => {
-            s.mode = LaunchPageMode::CloudProvidersManage;
-            s.focus_request = Some(FocusTarget::BackButton);
-            s.confirm_delete_id = None;
-        }
-        CloudUiMsg::CloseManage => {
-            s.mode = LaunchPageMode::Tabs;
-            s.tab = LaunchTab::CloudProvider;
-            s.focus_request = Some(FocusTarget::ManageButton);
             s.confirm_delete_id = None;
         }
         CloudUiMsg::OpenAddForm(preset_id) => {

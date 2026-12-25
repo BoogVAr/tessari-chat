@@ -451,6 +451,8 @@ pub enum NavSection {
     Settings,
     /// Local model HTTP server and client integrations.
     Server,
+    /// Cloud providers management page (create, configure and test providers).
+    CloudProviders,
 }
 
 /// Which settings screen is shown in the Settings section.
@@ -1499,12 +1501,13 @@ pub fn sidebar_primary_nav() -> [(NavSection, &'static str, &'static str); 4] {
 }
 
 /// Sections moved under the bottom bar `More` popup menu.
-pub fn sidebar_more_nav() -> [(NavSection, &'static str, &'static str); 4] {
+pub fn sidebar_more_nav() -> [(NavSection, &'static str, &'static str); 5] {
     [
         (NavSection::Chats, "Chats", "\u{25a4}"),
         (NavSection::Engines, "Engines", "\u{25a3}"),
         (NavSection::Skills, "Skills", "\u{2692}"),
         (NavSection::Server, "Server", "\u{25a5}"),
+        (NavSection::CloudProviders, "Providers", "\u{2601}"),
     ]
 }
 
@@ -2015,12 +2018,13 @@ mod tests {
                 NavSection::Chats,
                 NavSection::Engines,
                 NavSection::Skills,
-                NavSection::Server
+                NavSection::Server,
+                NavSection::CloudProviders
             ]
         );
         assert_eq!(
             more.map(|(_, label, _)| label),
-            ["Chats", "Engines", "Skills", "Server"]
+            ["Chats", "Engines", "Skills", "Server", "Providers"]
         );
 
         let mut state = AppState::default();

@@ -8,6 +8,8 @@ mod cloud_catalog_window_tests;
 mod cloud_manage_security_window_tests;
 #[cfg(test)]
 mod cloud_manage_window_tests;
+#[cfg(test)]
+mod cloud_page_window_tests;
 mod cloud_provider_form;
 mod cloud_providers_inputs;
 mod cloud_providers_view;

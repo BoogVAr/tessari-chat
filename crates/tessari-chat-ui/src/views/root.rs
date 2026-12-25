@@ -1020,6 +1020,9 @@ impl RootView {
                 self.refresh_strata_status(cx);
             }
             Message::Nav(crate::app::NavSection::Monitor) => self.refresh_event_log(cx),
+            Message::Nav(crate::app::NavSection::CloudProviders) => {
+                self.cloud_refresh_rows(cx);
+            }
             Message::Nav(crate::app::NavSection::Settings)
                 if self.state.settings_screen == crate::app::SettingsScreen::Mcp =>
             {
@@ -4285,6 +4288,9 @@ impl RootView {
             }
             crate::app::NavSection::Server => {
                 super::server_view::server_panel(self, &theme, _window, cx).into_any_element()
+            }
+            crate::app::NavSection::CloudProviders => {
+                super::cloud_providers_view::cloud_manage_panel(self, &theme, cx)
             }
         };
 

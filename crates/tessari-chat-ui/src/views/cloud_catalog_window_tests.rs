@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use gpui::{Bounds, Modifiers, TestAppContext, VisualTestContext};
 
-use crate::launch_cloud_state::{LaunchPageMode, LaunchTab};
 use crate::views::test_store::FakeStore;
 
 use super::cloud_manage_window_tests::{draw_now, mount_manage_launch};
@@ -61,27 +60,36 @@ fn assert_nonzero(vtc: &mut VisualTestContext, selector: &'static str) {
 }
 
 #[gpui::test]
-fn cloud_catalog_all_25_presets_render_logo_chips_in_launch_and_manage(cx: &mut TestAppContext) {
+fn cloud_catalog_all_25_presets_render_on_providers_page_and_not_in_launch(
+    cx: &mut TestAppContext,
+) {
     let (view, vtc) = mount_manage_launch(cx, Arc::new(FakeStore::default()));
     assert_eq!(
-        view.read_with(vtc, |v, _| v.cloud_ui.mode),
-        LaunchPageMode::CloudProvidersManage
-    );
-    assert_eq!(
-        view.read_with(vtc, |v, _| v.cloud_ui.tab),
-        LaunchTab::CloudProvider
+        view.read_with(vtc, |v, _| v.state.nav),
+        crate::app::NavSection::CloudProviders
     );
 
     for id in ALL_25_IDS {
         assert_nonzero(vtc, sel_s("cloud-preset-", id));
         assert_nonzero(vtc, sel_s("cloud-logo-", id));
     }
-    assert_eq!(crate::app::sidebar_more_nav().len(), 4);
+    assert_eq!(crate::app::sidebar_more_nav().len(), 5);
 
-    click_sel(vtc, "cloud-manage-back");
+    view.update(vtc, |v, cx| {
+        v.dispatch(
+            crate::app::Message::Nav(crate::app::NavSection::ActiveModel),
+            cx,
+        );
+    });
+    vtc.run_until_parked();
+    draw_now(vtc);
+    click_sel(vtc, "launch-tab-cloud");
     for id in ALL_25_IDS {
-        assert_nonzero(vtc, sel_s("cloud-launch-preset-", id));
-        assert_nonzero(vtc, sel_s("cloud-logo-", id));
+        assert!(
+            vtc.debug_bounds(sel_s("cloud-launch-preset-", id))
+                .is_none(),
+            "preset-creation chip {id} must not render in Launch"
+        );
     }
 }
 

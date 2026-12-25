@@ -45,12 +45,10 @@ pub(super) fn cloud_manage_panel(
                         .text_color(t.text_primary)
                         .child("Cloud providers"),
                 )
-                .child(
-                    text_button("cloud-manage-back", "Back to launch", false, theme)
-                        .track_focus(&this.cloud_inputs.focus_back)
-                        .debug_selector(|| "cloud-manage-back".to_string())
-                        .on_click(cx.listener(|this, _e, w, cx| this.cloud_close_manage(w, cx))),
-                ),
+                .child(caption(
+                    "Create, edit, test and fetch models for your providers here. Launch them from Active model -> Cloud provider.",
+                    theme,
+                )),
         )
         .child(
             div()

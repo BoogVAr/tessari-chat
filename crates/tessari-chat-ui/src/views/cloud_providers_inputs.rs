@@ -15,7 +15,6 @@ pub(crate) struct CloudInputs {
     pub(crate) model_id: Entity<InputState>,
     pub(crate) model_filter: Entity<InputState>,
     pub(crate) focus_manage: FocusHandle,
-    pub(crate) focus_back: FocusHandle,
     pub(crate) focus_add: FocusHandle,
     pub(crate) sync_pending: bool,
 }
@@ -64,7 +63,6 @@ impl CloudInputs {
                 CloudField::ModelFilter,
             ),
             focus_manage: cx.focus_handle(),
-            focus_back: cx.focus_handle(),
             focus_add: cx.focus_handle(),
             sync_pending: false,
         }
@@ -138,8 +136,6 @@ pub(crate) fn apply_cloud_focus(
 ) {
     if let Some(target) = this.cloud_ui.focus_request.take() {
         let handle = match target {
-            FocusTarget::ManageButton => this.cloud_inputs.focus_manage.clone(),
-            FocusTarget::BackButton => this.cloud_inputs.focus_back.clone(),
             FocusTarget::AddButton => this.cloud_inputs.focus_add.clone(),
             FocusTarget::ApiKey => this.cloud_inputs.api_key.read(cx).focus_handle(cx),
             FocusTarget::BaseUrl => this.cloud_inputs.base_url.read(cx).focus_handle(cx),
