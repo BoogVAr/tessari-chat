@@ -6583,6 +6583,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",
@@ -6595,6 +6596,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "toml 0.8.23",
+ "uuid",
  "zip",
 ]
 
