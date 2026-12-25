@@ -1,4 +1,4 @@
-//! Configuration and interim Agents & tools tabs (catalog completed in S3).
+//! Configuration and Agents & tools tabs.
 
 use gpui::{
     div, px, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
@@ -11,6 +11,10 @@ use crate::theme::Theme;
 
 use super::server_view::{caption, card, card_title, input_box, switch_row, text_button};
 use super::RootView;
+
+pub(super) fn generate_server_api_key() -> String {
+    format!("tc-api-key-{}", tessari_chat_types::ChatId::new())
+}
 
 pub(super) fn config_tab(
     this: &RootView,
@@ -56,14 +60,10 @@ pub(super) fn config_tab(
                         .child(input_box(&this.server_key_input, theme)),
                 )
                 .child(
-                    text_button("server-generate-key", "Generate key", false, theme).on_click(
-                        cx.listener(|this, _e, _w, cx| {
-                            let key = format!(
-                                "tessari_{}",
-                                tessari_chat_types::ChatId::new()
-                                    .to_string()
-                                    .replace('-', "")
-                            );
+                    text_button("server-generate-key", "Generate key", false, theme)
+                        .debug_selector(|| "server-generate-key-btn".to_string())
+                        .on_click(cx.listener(|this, _e, _w, cx| {
+                            let key = generate_server_api_key();
                             this.dispatch(
                                 crate::app::Message::ServerDraftChanged(
                                     ServerDraftField::ApiKey,
@@ -71,8 +71,7 @@ pub(super) fn config_tab(
                                 ),
                                 cx,
                             );
-                        }),
-                    ),
+                        })),
                 ),
         );
 
@@ -170,6 +169,7 @@ pub(super) fn config_tab(
 
     div()
         .id("server-config-scroll")
+        .debug_selector(|| "server-config-content".to_string())
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()

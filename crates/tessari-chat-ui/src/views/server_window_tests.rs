@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{px, Entity, TestAppContext, VisualTestContext};
 
 use super::*;
 use crate::app::Message;
@@ -122,6 +122,80 @@ fn server_page_nav_and_all_four_tabs_draw_cleanly(cx: &mut TestAppContext) {
         v.dispatch(Message::SetServerConnectModal(false), cx);
     });
     draw_now(vtc);
+}
+
+#[gpui::test]
+fn server_tab_strip_has_vertical_gap_above_content(cx: &mut TestAppContext) {
+    let (view, vtc) = mount_server(cx);
+    view.update(vtc, |v, cx| {
+        v.dispatch(Message::Nav(crate::app::NavSection::Server), cx);
+    });
+    draw_now(vtc);
+
+    for (tab, content_selector) in [
+        (ServerTab::Overview, "server-overview-content"),
+        (ServerTab::Activity, "server-activity-content"),
+        (ServerTab::Configuration, "server-config-content"),
+        (ServerTab::AgentsTools, "server-agents-content"),
+    ] {
+        view.update(vtc, |v, cx| {
+            v.dispatch(Message::SelectServerTab(tab), cx);
+        });
+        draw_now(vtc);
+        let tabs = vtc
+            .debug_bounds("server-tab-strip")
+            .expect("tab strip rendered bounds");
+        let content = vtc
+            .debug_bounds(content_selector)
+            .expect("tab content rendered bounds");
+        let gap = content.origin.y - tabs.bottom();
+        assert!(
+            (px(16.0)..=px(24.0)).contains(&gap),
+            "{tab:?}: expected 16..=24px vertical gap below tabs, measured {gap:?} (tabs bottom {:?}, content top {:?})",
+            tabs.bottom(),
+            content.origin.y,
+        );
+    }
+}
+
+#[gpui::test]
+fn server_generate_key_button_produces_tc_api_key_format(cx: &mut TestAppContext) {
+    let (view, vtc) = mount_server(cx);
+    view.update(vtc, |v, cx| {
+        v.dispatch(Message::Nav(crate::app::NavSection::Server), cx);
+        v.dispatch(Message::SelectServerTab(ServerTab::Configuration), cx);
+    });
+    draw_now(vtc);
+    let bounds = vtc
+        .debug_bounds("server-generate-key-btn")
+        .expect("generate key button rendered bounds");
+    let center = gpui::point(
+        bounds.origin.x + bounds.size.width / 2.0,
+        bounds.origin.y + bounds.size.height / 2.0,
+    );
+    vtc.simulate_click(center, gpui::Modifiers::default());
+    vtc.run_until_parked();
+    draw_now(vtc);
+
+    let draft = view.read_with(vtc, |v, _| v.state.server.draft_key.clone());
+    assert!(
+        draft.starts_with("tc-api-key-"),
+        "generated server API key must start with tc-api-key-, got {draft}"
+    );
+    let suffix = draft.trim_start_matches("tc-api-key-");
+    assert_eq!(suffix.len(), 36, "uuid v4 length expected: {draft}");
+    for (idx, ch) in suffix.char_indices() {
+        if matches!(idx, 8 | 13 | 18 | 23) {
+            assert_eq!(ch, '-', "uuid hyphen at {idx}: {draft}");
+        } else {
+            assert!(ch.is_ascii_hexdigit(), "hex digit expected: {draft}");
+        }
+    }
+
+    let k1 = super::server_config::generate_server_api_key();
+    let k2 = super::server_config::generate_server_api_key();
+    assert!(k1.starts_with("tc-api-key-") && k2.starts_with("tc-api-key-"));
+    assert_ne!(k1, k2, "successive generated keys must be distinct");
 }
 
 #[gpui::test]

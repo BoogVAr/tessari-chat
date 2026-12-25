@@ -134,6 +134,7 @@ pub(super) fn activity_tab(
     let detail = detail_pane(this.state.server.selected_record(), theme);
 
     v_flex()
+        .debug_selector(|| "server-activity-content".to_string())
         .flex_1()
         .min_h_0()
         .w_full()

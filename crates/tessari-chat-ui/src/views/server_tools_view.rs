@@ -44,6 +44,7 @@ pub(super) fn agents_tools_tab(
 
     div()
         .id("server-agents-scroll")
+        .debug_selector(|| "server-agents-content".to_string())
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()

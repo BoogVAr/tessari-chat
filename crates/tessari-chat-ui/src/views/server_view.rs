@@ -107,6 +107,7 @@ pub(super) fn server_panel(
     let mut header = v_flex()
         .px_6()
         .pt_6()
+        .pb(px(theme.space_4))
         .gap(px(theme.space_3))
         .w_full()
         .child(
@@ -129,35 +130,38 @@ pub(super) fn server_panel(
                 ),
         );
 
-    header = header.child(h_flex().gap(px(theme.space_2)).children(
-        ServerTab::all().into_iter().map(|tab| {
-            let selected = this.state.server.tab == tab;
-            div()
-                .id(SharedString::from(format!("server-tab-{}", tab.label())))
-                .role(Role::Button)
-                .aria_label(tab.label())
-                .cursor_pointer()
-                .rounded(px(theme.radius_interactive))
-                .px_3()
-                .py_1p5()
-                .text_sm()
-                .font_weight(if selected {
-                    FontWeight::BOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .bg(if selected {
-                    t.surface_hover
-                } else {
-                    t.surface_base
-                })
-                .text_color(if selected { t.accent } else { t.text_primary })
-                .child(tab.label())
-                .on_click(cx.listener(move |this, _e, _w, cx| {
-                    this.dispatch(crate::app::Message::SelectServerTab(tab), cx);
-                }))
-        }),
-    ));
+    header = header.child(
+        h_flex()
+            .debug_selector(|| "server-tab-strip".to_string())
+            .gap(px(theme.space_2))
+            .children(ServerTab::all().into_iter().map(|tab| {
+                let selected = this.state.server.tab == tab;
+                div()
+                    .id(SharedString::from(format!("server-tab-{}", tab.label())))
+                    .role(Role::Button)
+                    .aria_label(tab.label())
+                    .cursor_pointer()
+                    .rounded(px(theme.radius_interactive))
+                    .px_3()
+                    .py_1p5()
+                    .text_sm()
+                    .font_weight(if selected {
+                        FontWeight::BOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .bg(if selected {
+                        t.surface_hover
+                    } else {
+                        t.surface_base
+                    })
+                    .text_color(if selected { t.accent } else { t.text_primary })
+                    .child(tab.label())
+                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                        this.dispatch(crate::app::Message::SelectServerTab(tab), cx);
+                    }))
+            })),
+    );
 
     if let Some(err) = &this.state.server.error {
         header = header.child(
@@ -338,6 +342,7 @@ fn overview_tab(this: &RootView, theme: &Theme, cx: &mut Context<RootView>) -> i
 
     div()
         .id("server-overview-scroll")
+        .debug_selector(|| "server-overview-content".to_string())
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
