@@ -60,7 +60,8 @@ Tool behavior and limits per mode are documented in [Chat, tools and skills](doc
 ## Configuration
 
 - **Data root:** `~/.tessari.ai/tessari-chat/` by default. Override with the `TESSARI_CHAT_DATA_ROOT` environment variable before launching the app.
-- **Subdirectories:** `db/` (TessariKV database), `models/` (default model downloads), `engines/` (installed engine binaries), `skills/` and `system-skills/`, and `logs/events.log` (event and tool diagnostics).
+- **Subdirectories:** `db/` holds **only** TessariKV database files. Beside `db/` sit `models/` (default model downloads), `engines/` (installed engine binaries), `skills/` and `system-skills/`, and `logs/` (`logs/events.log` event and tool diagnostics).
+- **Legacy cleanup on startup:** if an older build placed `engines/` or `logs/` inside `db/`, startup moves their contents to `<data root>/engines/` and `<data root>/logs/` with atomic same-volume renames that never overwrite existing files, updates engine registry paths for moved folders, and removes the legacy subfolders only once empty.
 - **Models download folder override:** `Settings` -> `Models` sets `models_dir` for new downloads and scans. It never moves the database, skills or engines, and in-progress downloads finish in the folder they started in.
 - **Local server settings:** port, API prefix, API key and CORS origin live on `More` -> `Server` -> `Configuration`; non-loopback binds require a non-empty API key.
 

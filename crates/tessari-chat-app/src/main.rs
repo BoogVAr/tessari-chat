@@ -7,7 +7,7 @@ use gpui::AppContext;
 use tessari_chat_types::EngineId;
 use tessari_chat_ui::views::RootView;
 
-use tessari_chat_app::{tokio_runtime, Error, Result, StorageStore};
+use tessari_chat_app::{tokio_runtime, Result, StorageStore};
 
 mod tray_icon_bytes;
 
@@ -105,21 +105,6 @@ fn setup_tray(sender: futures::channel::mpsc::UnboundedSender<TrayCommand>) {
         .expect("tray event thread");
 }
 
-/// Resolves the data root: env override, else `~/.tessari.ai/tessari-chat`.
-fn data_root() -> Result<PathBuf> {
-    if let Ok(custom) = std::env::var(tessari_chat_constants::DATA_ROOT_ENV) {
-        if !custom.trim().is_empty() {
-            return Ok(PathBuf::from(custom));
-        }
-    }
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or(Error::NoHome)?;
-    Ok(home
-        .join(tessari_chat_constants::DEFAULT_DATA_ROOT)
-        .join(tessari_chat_constants::DB_DIR))
-}
-
 /// Parses `openai:<base_url>:<model>[:<context_tokens>]`.
 ///
 /// The base URL may itself contain a port, so only the colon after the
@@ -209,29 +194,40 @@ fn main() -> Result<()> {
     tessari_chat_observability::init();
 
     // Storage opens before the UI: it needs the tokio runtime, not the display.
-    let root = data_root().unwrap_or_else(|_| PathBuf::from("/tmp/tessari-chat-dev"));
-    if let Some(parent) = root.parent() {
+    let layout = tessari_chat_app::data_layout::resolve_layout(
+        std::env::var(tessari_chat_constants::DATA_ROOT_ENV)
+            .ok()
+            .as_deref(),
+        std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+    )
+    .unwrap_or_else(|| {
+        tessari_chat_app::data_layout::standard_layout(PathBuf::from("/tmp/tessari-chat-dev"))
+    });
+    let db_dir = layout.db_dir.clone();
+    if let Some(parent) = db_dir.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
     let storage = tokio_runtime()
-        .block_on(tessari_chat_storage::Storage::open_tessarikv(&root))
+        .block_on(tessari_chat_storage::Storage::open_tessarikv(&db_dir))
         .unwrap_or_else(|error| {
             eprintln!("storage open failed: {error}; falling back to in-memory");
             tokio_runtime()
                 .block_on(tessari_chat_storage::Storage::in_memory())
                 .unwrap_or_else(|error| panic!("no storage available: {error}"))
         });
+    if let Err(err) = tokio_runtime().block_on(
+        tessari_chat_app::data_layout::relocate_legacy_db_dirs(&layout, &storage.engines()),
+    ) {
+        eprintln!("legacy data folder relocation warning: {err}");
+    }
     let (engine, engine_id, engine_label) = configured_engine();
-    let skills_dir = root.parent().map(|parent| parent.to_path_buf());
-    let skill_dirs: Vec<(&'static str, std::path::PathBuf)> = skills_dir
-        .map(|base| {
-            let system = base.join("system-skills");
-            let _ = std::fs::create_dir_all(&system);
-            let installed = base.join(tessari_chat_constants::SKILLS_DIR);
-            let _ = std::fs::create_dir_all(&installed);
-            vec![("system", system), ("installed", installed)]
-        })
-        .unwrap_or_default();
+    let skill_dirs: Vec<(&'static str, std::path::PathBuf)> = {
+        let system = layout.app_base.join("system-skills");
+        let _ = std::fs::create_dir_all(&system);
+        let installed = layout.skills_dir.clone();
+        let _ = std::fs::create_dir_all(&installed);
+        vec![("system", system), ("installed", installed)]
+    };
     let store = Arc::new(StorageStore::new(
         tessari_chat_app::StorageServices {
             chats: storage.chats(),
@@ -242,7 +238,7 @@ fn main() -> Result<()> {
             mcp_servers: storage.mcp_servers(),
             cloud_providers: storage.cloud_providers(),
         },
-        root.join(tessari_chat_constants::ENGINES_DIR),
+        layout.engines_dir.clone(),
         skill_dirs,
         engine.clone(),
         engine_id.clone(),

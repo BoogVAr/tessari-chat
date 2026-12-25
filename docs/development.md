@@ -36,6 +36,8 @@ Default data root: `~/.tessari.ai/tessari-chat/` (override with the environment 
 
 Logs and events are appended to `<data root>/logs/events.log`.
 
+`db/` contains only TessariKV database files. Engine binaries, event logs, downloaded models and skill folders all live one level higher, directly under the data root. If an older build created `<data root>/db/engines` or `<data root>/db/logs`, startup relocates their entries into `<data root>/engines` and `<data root>/logs` using `fs::rename` merges that never overwrite existing destination files, updates `EnginesService` `install_path` rows for folders that fully moved, and removes a legacy subdirectory only when it is empty (`fs::remove_dir`, never recursive deletion).
+
 ## Quality gates and code checks
 
 These commands run from the repository root and were last verified on 2026-12-25:

@@ -12,6 +12,7 @@ pub(crate) mod cloud_bridge;
 mod cloud_bridge_tests;
 #[cfg(test)]
 mod cloud_models_store_tests;
+pub mod data_layout;
 mod delegation_loop;
 mod error;
 mod loop_guard;
@@ -44,6 +45,8 @@ mod store_mcp_tests;
 #[cfg(test)]
 mod store_mcp_tool_prefs_tests;
 
+#[cfg(test)]
+mod data_layout_tests;
 #[cfg(test)]
 mod store_models_dir_tests;
 mod subagents;
