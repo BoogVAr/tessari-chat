@@ -125,3 +125,8 @@ pub fn parse_tools_page(result: &Value) -> McpResult<(Vec<McpToolInfo>, Option<S
         .map(str::to_string);
     Ok((tools, next))
 }
+
+/// Redacts non-trivial secret strings (>=4 chars) from diagnostic text with `[redacted]`.
+pub fn redact_secret_text(text: &str, secrets: &[String]) -> String {
+    super::stdio_io::redact_secrets(text, secrets)
+}

@@ -17,6 +17,8 @@ pub(crate) struct OAuthTokens {
     pub refresh_token: Option<String>,
     #[serde(default)]
     pub expires_at_ms: Option<u64>,
+    #[serde(default)]
+    pub resource: String,
     pub issuer: String,
     pub client_id: String,
 }
@@ -30,6 +32,7 @@ impl fmt::Debug for OAuthTokens {
                 &self.refresh_token.as_ref().map(|_| MCP_SECRET_MASK),
             )
             .field("expires_at_ms", &self.expires_at_ms)
+            .field("resource", &self.resource)
             .field("issuer", &self.issuer)
             .field("client_id", &self.client_id)
             .finish()

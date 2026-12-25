@@ -13,7 +13,13 @@ mod http_legacy;
 mod http_modern;
 mod http_wire;
 pub mod jsonrpc;
+pub mod oauth;
+mod oauth_callback;
+mod oauth_client_flow;
+mod oauth_discovery;
+mod oauth_flow;
 pub mod oauth_pkce;
+pub mod oauth_types;
 pub mod session;
 pub mod sse;
 pub mod stdio;
@@ -40,6 +46,18 @@ mod http_test_common;
 mod http_tests;
 #[cfg(test)]
 mod http_xtransport_tests;
+#[cfg(test)]
+mod oauth_callback_tests;
+#[cfg(test)]
+mod oauth_discovery_tests;
+#[cfg(test)]
+mod oauth_flow_test_common;
+#[cfg(test)]
+mod oauth_flow_tests;
+#[cfg(test)]
+mod oauth_mock_as;
+#[cfg(test)]
+mod oauth_pure_tests;
 #[cfg(test)]
 mod stdio_fixture_py;
 #[cfg(test)]

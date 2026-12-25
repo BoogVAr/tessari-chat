@@ -10,6 +10,16 @@ mod child_agent;
 mod delegation_loop;
 mod error;
 mod loop_guard;
+pub mod mcp_manager;
+#[cfg(test)]
+mod mcp_manager_fixtures;
+#[cfg(test)]
+mod mcp_manager_http_fixture;
+#[cfg(test)]
+mod mcp_manager_oauth_tests;
+#[cfg(test)]
+#[cfg(test)]
+mod mcp_manager_tests;
 pub mod runtime;
 mod server_bridge;
 pub mod store;
@@ -19,5 +29,6 @@ mod workflow_bridge_util;
 mod workflow_runner;
 
 pub use error::{Error, Result};
+pub use mcp_manager::{McpHealthState, McpManager, McpServerHealth};
 pub use runtime::{bridge, tokio_runtime};
 pub use store::{llama_server_binary, ActiveEngine, StorageServices, StorageStore};

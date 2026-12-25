@@ -3,6 +3,8 @@
 mod entity;
 #[cfg(test)]
 mod import_tests;
+#[cfg(test)]
+mod oauth_tokens_tests;
 mod repository;
 mod service;
 mod tessarikv;

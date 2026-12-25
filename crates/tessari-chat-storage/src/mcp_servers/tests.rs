@@ -200,6 +200,7 @@ async fn mcp_servers_views_and_debug_redact_secrets_and_tokens() {
         access_token: "mcp-access-token-777".to_string(),
         refresh_token: Some("mcp-refresh-token-888".to_string()),
         expires_at_ms: Some(1_900_000_000_000),
+        resource: String::new(),
         issuer: "https://auth.example.com".to_string(),
         client_id: "client-public-id".to_string(),
     });
@@ -310,7 +311,7 @@ async fn mcp_servers_open_tessarikv_reopen_survives_and_existing_storage_works()
     {
         // Dropping the first handle releases the lock asynchronously when the
         // engine's background log writer exits; `locked` is documented retryable
-        // after close (tessarikv 0.2.0 ref 08). Bounded 5s retry via interval, never sleep.
+        // after close (tessarikv 0.2.0 ref 08). Bounded 5s retry via interval, never thread delays.
         let reopen_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         let mut tick = tokio::time::interval(std::time::Duration::from_millis(20));
         let storage2 = loop {

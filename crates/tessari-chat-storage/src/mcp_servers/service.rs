@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tessari_chat_types::{
-    McpAuthMode, McpServerDraft, McpTransport, OAuthClientConfig, MCP_SECRET_MASK,
+    McpAuthMode, McpOAuthTokens, McpServerDraft, McpTransport, OAuthClientConfig, MCP_SECRET_MASK,
 };
 
 use super::entity::{McpServerEntity, OAuthTokens, MCP_SERVER_SCHEMA_VERSION};
@@ -461,5 +461,38 @@ impl McpServersService {
     #[cfg(test)]
     pub(crate) async fn get_entity_raw(&self, id: &str) -> Result<Option<McpServerEntity>> {
         self.repository.get(id).await
+    }
+    /// Reads stored OAuth tokens for internal connection runtime use only (never UI DTOs).
+    pub async fn get_oauth_tokens(&self, id: &str) -> Result<Option<McpOAuthTokens>> {
+        let entity = self.repository.get(id).await?;
+        Ok(entity.and_then(|e| {
+            e.oauth_tokens.map(|t| McpOAuthTokens {
+                access_token: t.access_token,
+                refresh_token: t.refresh_token,
+                expires_at_ms: t.expires_at_ms,
+                resource: t.resource,
+                issuer: t.issuer,
+                client_id: t.client_id,
+            })
+        }))
+    }
+
+    /// Persists or clears (`None`) OAuth tokens for a server without changing UI config fields.
+    pub async fn set_oauth_tokens(&self, id: &str, tokens: Option<McpOAuthTokens>) -> Result<()> {
+        let _write_guard = self.write_gate.lock().await;
+        let mut entity = self
+            .repository
+            .get(id)
+            .await?
+            .ok_or_else(|| crate::Error::NotFound("mcp server not found".to_string()))?;
+        entity.oauth_tokens = tokens.map(|t| OAuthTokens {
+            access_token: t.access_token,
+            refresh_token: t.refresh_token,
+            expires_at_ms: t.expires_at_ms,
+            resource: t.resource,
+            issuer: t.issuer,
+            client_id: t.client_id,
+        });
+        self.repository.save(&entity).await
     }
 }

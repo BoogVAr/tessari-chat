@@ -153,3 +153,36 @@ impl fmt::Debug for McpServerDraft {
             .finish()
     }
 }
+
+/// OAuth token bundle for one MCP server (internal storage only; never on UI views).
+#[derive(Clone, PartialEq, Eq)]
+pub struct McpOAuthTokens {
+    /// Bearer access token value.
+    pub access_token: String,
+    /// Optional rotating refresh token.
+    pub refresh_token: Option<String>,
+    /// Optional access-token expiry timestamp (unix ms).
+    pub expires_at_ms: Option<u64>,
+    /// RFC 8707 canonical resource URI this token set is audience-bound to.
+    pub resource: String,
+    /// Authorization server issuer this token set is bound to.
+    pub issuer: String,
+    /// OAuth client id used to obtain these tokens.
+    pub client_id: String,
+}
+
+impl fmt::Debug for McpOAuthTokens {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpOAuthTokens")
+            .field("access_token", &MCP_SECRET_MASK)
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| MCP_SECRET_MASK),
+            )
+            .field("expires_at_ms", &self.expires_at_ms)
+            .field("resource", &self.resource)
+            .field("issuer", &self.issuer)
+            .field("client_id", &self.client_id)
+            .finish()
+    }
+}

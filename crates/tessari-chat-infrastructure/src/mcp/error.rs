@@ -62,6 +62,12 @@ pub enum McpError {
         /// Configured maximum bytes.
         limit: usize,
     },
+    /// OAuth client discovery, policy or authorization callback refusal (non-secret reason).
+    #[error("MCP OAuth error: {reason}")]
+    OAuth {
+        /// Non-secret OAuth error reason (never tokens, codes or verifiers).
+        reason: String,
+    },
     /// HTTP transport-level failure (redirect refused, unexpected status/content-type, connection error).
     #[error("MCP transport error: {reason}")]
     Transport {

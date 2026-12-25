@@ -4,4 +4,6 @@ mod ids;
 mod mcp;
 
 pub use ids::{ChatId, EngineId, MessageId, ProjectId};
-pub use mcp::{McpAuthMode, McpServerDraft, McpTransport, OAuthClientConfig, MCP_SECRET_MASK};
+pub use mcp::{
+    McpAuthMode, McpOAuthTokens, McpServerDraft, McpTransport, OAuthClientConfig, MCP_SECRET_MASK,
+};

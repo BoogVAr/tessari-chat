@@ -20,6 +20,7 @@ async fn mcp_servers_upsert_import_batch_is_atomic_and_preserves_unrelated_and_t
         access_token: "tok-keep".to_string(),
         refresh_token: None,
         expires_at_ms: None,
+        resource: String::new(),
         issuer: "https://auth.example.com".to_string(),
         client_id: "cid".to_string(),
     });
@@ -112,6 +113,7 @@ async fn mcp_servers_record_to_draft_export_never_exports_oauth_tokens() {
         access_token: "live-access-token-abc123".to_string(),
         refresh_token: Some("live-refresh-token-def456".to_string()),
         expires_at_ms: None,
+        resource: String::new(),
         issuer: "https://issuer.example".to_string(),
         client_id: "cid".to_string(),
     });
