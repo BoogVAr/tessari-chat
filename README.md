@@ -136,7 +136,7 @@ All four commands must exit `0`. See [Development and data locations](docs/devel
 
 Planned work, tracked in the goal queue and not yet shipped on `dev`:
 
-- Close out the cloud providers goal (`GOAL-006` `W-CP-Z` final verification and `C6` criterion; `C1`–`C5` and `C7` are implemented, and live Kimi/OpenRouter runs with a user-supplied API key can be run on request).
+- Cloud provider live API-key checks with your own key when you choose to run them (the feature ships on `dev`; live calls without a user key stay `not_verified`).
 - Sidebar chat row polish: non-overlapping hover actions, horizontal title scroll on hover and a single-line title popover beside the row (`GOAL-009`).
 - Skill enable/disable switch persisted per skill (`GOAL-008`), followed by a collapsible per-chat message send queue with four queue actions (`GOAL-010`).
 - Compact bottom sidebar and `More` menu spacing (`GOAL-011`), then a per-chat `Local` vs `Worktree` execution strategy selector (`GOAL-012`).
