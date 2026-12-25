@@ -21,7 +21,7 @@ Version `0.0.1` · Apache-2.0 · active development on branch `dev` · [Руко
 - Offers four composer modes: `Chat only` (no tools), `Read only` (24 read-only tools), `Ask first` (per-call approval cards with `Allow` / `Always in chat` / `Deny`) and `Auto` (tools run without per-call prompts, with a focused subset of up to 6 tool schemas per turn and Stop always honored).
 - Loads skills by name with `skill` and `read_skill_ref`, provides `/compact` and `/{skill}` slash commands in a `/` palette with keyboard navigation, and renders tool activity as collapsible cards with diffs, bounded previews, error excerpts and inline `draw_table` tables.
 - Exposes a local model server from `More` -> `Server` with OpenAI-compatible (`/v1/chat/completions`, `/v1/models`, Responses API) and Anthropic (`/v1/messages`) endpoints plus health checks, API-key and `Host` guards, rate limits and per-app connection helpers, and includes an MCP client (stdio, Streamable HTTP, OAuth 2.1 PKCE, `Settings` -> `MCP`, `/mcp`).
-- Stores cloud provider profiles locally with masked `****` keys and runs connection tests and live model-list fetches through the store bridge layer. **In progress on `dev`:** cloud provider UI buttons, the cloud chat `Engine` adapters and launching chats on OpenRouter/Kimi providers (see [Roadmap](#roadmap)).
+- Stores cloud provider profiles locally with masked `****` keys, runs connection tests and model-list fetches, and activates a cloud `Engine` (`cloud_connect`) into the shared `active` slot for OpenAI-compatible and Anthropic Messages providers (token, reasoning, tool-call and usage streaming with redacted errors and no followed redirects — verified at store bridge level on loopback servers). **In progress on `dev`:** cloud provider UI buttons, the Launch `Local model` / `Cloud provider` tabs and providers page (`W-CP-U`); live paid API calls have not been run (`not_verified`, see [Roadmap](#roadmap)).
 
 ## Prerequisites
 
@@ -75,7 +75,7 @@ See the [data locations table](docs/development.md#data-locations) and [local se
 | [Chat and engines guide (Russian)](docs/chat-and-engines-guide.md) | Full Russian user guide, including MCP setup |
 | [Engines and models](docs/engines-and-models.md) | Local engines, TurboQuant KV cache, Strata options, model search and download folder |
 | [Chat, tools and skills](docs/chat-tools-and-skills.md) | Tool contracts, modes, terminals, subagents, workflows, skills and tool cards |
-| [Cloud providers and local server](docs/cloud-and-local-server.md) | Cloud provider presets/storage/Test/Fetch status and local HTTP server reference |
+| [Cloud providers and local server](docs/cloud-and-local-server.md) | Cloud provider presets, storage/Test/Fetch, cloud chat Engine bridge status and local HTTP server reference |
 | [Architecture](docs/architecture.md) | Crate layout and module responsibilities |
 | [Development and data locations](docs/development.md) | Build commands, quality gates and on-disk data layout |
 | [Roadmap](docs/roadmap.md) | Forward-looking planning notes snapshot |
@@ -101,7 +101,7 @@ All four commands must exit `0`. See [Development and data locations](docs/devel
 
 Planned work, tracked in the goal queue and not yet shipped on `dev`:
 
-- Finish cloud provider support: cloud chat `Engine` adapters, the cloud providers management UI, OpenRouter and both Kimi modes (subscription and pay-per-token), and goal closeout (`GOAL-006`).
+- Finish cloud provider UI and proofs: providers management UI, Launch `Local model` / `Cloud provider` tabs, OpenRouter and both Kimi mode UI proofs (subscription and pay-per-token), and goal closeout (`GOAL-006` `W-CP-U` / `W-CP-Z`).
 - Sidebar chat row polish: non-overlapping hover actions, horizontal title scroll on hover and a single-line title popover beside the row (`GOAL-009`).
 - Skill enable/disable switch persisted per skill (`GOAL-008`), followed by a collapsible per-chat message send queue with four queue actions (`GOAL-010`).
 - Compact bottom sidebar and `More` menu spacing (`GOAL-011`), then a per-chat `Local` vs `Worktree` execution strategy selector (`GOAL-012`).

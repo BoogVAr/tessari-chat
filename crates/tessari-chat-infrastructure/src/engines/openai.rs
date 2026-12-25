@@ -122,7 +122,7 @@ struct ApiToolFunction<'a> {
 /// Builds OpenAI wire messages from persisted history via the shared Strata
 /// contract builder (valid object arguments, stable call ids, bound tool results,
 /// late system rows in place, orphan closure).
-fn fold_system_messages(
+pub(crate) fn fold_system_messages(
     messages: &[tessari_chat_core::chats::ChatMessage],
 ) -> Vec<crate::engines::wire_history::WireMessage> {
     super::wire_history::build_wire_messages(messages)
@@ -413,29 +413,29 @@ type BufferedToolCall = (Option<String>, Option<String>, String);
 /// form a JSON object before emitting a ToolCall, and emits buffered results
 /// BEFORE Done. Parses error frames and markers in the same single pass.
 #[derive(Default)]
-struct StreamDecoder {
+pub(crate) struct StreamDecoder {
     tool_calls: std::collections::BTreeMap<u64, BufferedToolCall>,
     drafts: std::collections::BTreeMap<u64, tessari_chat_core::engines::ToolDraft>,
     last_draft_emit: std::collections::BTreeMap<u64, std::time::Instant>,
     finish_reason: Option<String>,
     unread_marker: bool,
     flushed: bool,
-    done_emitted: bool,
-    failed: bool,
+    pub(crate) done_emitted: bool,
+    pub(crate) failed: bool,
     emitted_tool_calls: usize,
     unread_seen: bool,
 }
 
-struct ChunkOutcome {
+pub(crate) struct ChunkOutcome {
     output: bool,
 }
 
 impl StreamDecoder {
-    fn has_tool_fragments(&self) -> bool {
+    pub(crate) fn has_tool_fragments(&self) -> bool {
         !self.tool_calls.is_empty()
     }
 
-    fn push(
+    pub(crate) fn push(
         &mut self,
         output: &mut std::collections::VecDeque<CoreResult<EngineEvent>>,
         data: &str,
@@ -585,7 +585,10 @@ impl StreamDecoder {
 
     /// Emits buffered valid tool calls, at most one UnreadToolCall, FinishReason
     /// (when reported) and exactly one Done. Idempotent.
-    fn finalize(&mut self, output: &mut std::collections::VecDeque<CoreResult<EngineEvent>>) {
+    pub(crate) fn finalize(
+        &mut self,
+        output: &mut std::collections::VecDeque<CoreResult<EngineEvent>>,
+    ) {
         if self.flushed {
             return;
         }

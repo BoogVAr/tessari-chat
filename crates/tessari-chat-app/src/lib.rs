@@ -11,6 +11,14 @@ pub(crate) mod cloud_bridge;
 #[cfg(test)]
 mod cloud_bridge_tests;
 #[cfg(test)]
+mod cloud_engine_guard_tests;
+#[cfg(test)]
+mod cloud_engine_store_tests;
+#[cfg(test)]
+mod cloud_engine_test_support;
+#[cfg(test)]
+mod cloud_engine_tools_store_tests;
+#[cfg(test)]
 mod cloud_models_store_tests;
 pub mod data_layout;
 mod delegation_loop;

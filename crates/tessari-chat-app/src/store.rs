@@ -3919,6 +3919,88 @@ impl ChatStore for StorageStore {
         })
         .await
     }
+
+    async fn cloud_connect(
+        &self,
+        id: String,
+        model_id: String,
+    ) -> std::result::Result<String, String> {
+        let svc = self.services.cloud_providers.clone();
+        let active = self.active.clone();
+        let settings_svc = self.services.settings.clone();
+        let mgr = self.server_manager.clone();
+        let event_log = self.event_log.clone();
+        let log_file = self.log_file.clone();
+        bridge(async move {
+            let model_id = model_id.trim().to_string();
+            if model_id.is_empty() {
+                return Err("model id is required".to_string());
+            }
+            let record = svc
+                .get_record(&id)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "cloud provider not found".to_string())?;
+            let context_window = record
+                .models_cache
+                .iter()
+                .find(|m| m.id == model_id)
+                .and_then(|m| m.context_length.map(u64::from));
+            let saved = crate::server_bridge::load_settings(&settings_svc).await;
+            let st = mgr.status().await;
+            let ports = crate::cloud_bridge::own_server_ports_from(saved.port, st.running, st.port);
+            let engine_id = EngineId::new(format!("cloud-{id}"));
+            let engine: std::sync::Arc<dyn tessari_chat_core::engines::Engine> =
+                match record.protocol_family {
+                    tessari_chat_types::ProtocolFamily::OpenaiChatCompletions => {
+                        let e = tessari_chat_infrastructure::engines::CloudOpenAiEngine::new(
+                            engine_id.clone(),
+                            record.base_url.clone(),
+                            model_id.clone(),
+                            record.api_key.clone(),
+                            record.custom_headers.clone(),
+                            &ports,
+                        )
+                        .map_err(|err| err.to_string())?;
+                        let e = match context_window {
+                            Some(w) => e.with_context_window(w),
+                            None => e,
+                        };
+                        std::sync::Arc::new(e)
+                    }
+                    tessari_chat_types::ProtocolFamily::AnthropicMessages => {
+                        let e = tessari_chat_infrastructure::engines::CloudAnthropicEngine::new(
+                            engine_id.clone(),
+                            record.base_url.clone(),
+                            model_id.clone(),
+                            record.api_key.clone(),
+                            record.custom_headers.clone(),
+                            &ports,
+                        )
+                        .map_err(|err| err.to_string())?;
+                        let e = match context_window {
+                            Some(w) => e.with_context_window(w),
+                            None => e,
+                        };
+                        std::sync::Arc::new(e)
+                    }
+                };
+            let label = format!("{} / {}", record.display_name, model_id);
+            let mut slot = active.write().await;
+            slot.engine = Some(engine);
+            slot.id = engine_id;
+            slot.label = label.clone();
+            drop(slot);
+            record_event(
+                &event_log,
+                &log_file,
+                "load",
+                &format!("connected cloud model {label}"),
+            );
+            Ok(label)
+        })
+        .await
+    }
 }
 
 fn request_model_name(active_label: &str, fallback: &str) -> String {

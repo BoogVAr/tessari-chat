@@ -27,11 +27,18 @@ impl CapturedHttpRequest {
     }
 }
 
+struct SsePhase {
+    first: Vec<u8>,
+    second: Vec<u8>,
+    gate: Option<mpsc::Receiver<()>>,
+}
+
 pub(crate) struct TestReply {
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
     hold: Option<mpsc::Receiver<()>>,
+    sse_phase: Option<SsePhase>,
 }
 
 impl TestReply {
@@ -41,6 +48,7 @@ impl TestReply {
             headers: vec![("Content-Type".to_string(), "application/json".to_string())],
             body: body.as_bytes().to_vec(),
             hold: None,
+            sse_phase: None,
         }
     }
 
@@ -50,6 +58,7 @@ impl TestReply {
             headers: vec![("Content-Type".to_string(), content_type.to_string())],
             body: body.as_bytes().to_vec(),
             hold: None,
+            sse_phase: None,
         }
     }
 
@@ -59,12 +68,27 @@ impl TestReply {
             headers: vec![("Location".to_string(), location.to_string())],
             body: Vec::new(),
             hold: None,
+            sse_phase: None,
         }
     }
 
     pub fn held(mut self, release: mpsc::Receiver<()>) -> Self {
         self.hold = Some(release);
         self
+    }
+
+    pub fn sse_two_phase(first: &str, second: &str, gate: Option<mpsc::Receiver<()>>) -> Self {
+        Self {
+            status: 200,
+            headers: vec![("Content-Type".to_string(), "text/event-stream".to_string())],
+            body: Vec::new(),
+            hold: None,
+            sse_phase: Some(SsePhase {
+                first: first.as_bytes().to_vec(),
+                second: second.as_bytes().to_vec(),
+                gate,
+            }),
+        }
     }
 }
 
@@ -212,6 +236,28 @@ fn serve_one<F>(
     let reply = handler(&req);
     if let Ok(mut g) = requests.lock() {
         g.push(req);
+    }
+    if let Some(phase) = reply.sse_phase {
+        let total_len = phase.first.len().saturating_add(phase.second.len());
+        let hout = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {total_len}\r\nConnection: close\r\nContent-Type: text/event-stream\r\n\r\n"
+        );
+        let _ = stream.write_all(hout.as_bytes());
+        let _ = stream.write_all(&phase.first);
+        let _ = stream.flush();
+        if let Some(gate_rx) = phase.gate {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !stop.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                match gate_rx.recv_timeout(Duration::from_millis(25)) {
+                    Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                }
+            }
+        }
+        let _ = stream.write_all(&phase.second);
+        let _ = stream.flush();
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        return;
     }
     if let Some(rx) = reply.hold {
         while !stop.load(Ordering::SeqCst) {
