@@ -73,6 +73,8 @@ mod job_kill_sync_tests;
 #[cfg(test)]
 mod jobs_b1_tests;
 mod present_wd_ops;
+#[cfg(test)]
+mod pty_session_close_tests;
 mod read_image_op;
 #[cfg(test)]
 mod skill_search_tests;
@@ -466,6 +468,11 @@ pub fn close_terminal_sessions_for_owner(owner: Option<&str>) {
 }
 
 /// Shared background job registry for workflow jobs (`pty-send` and `workflow` share the registry).
+pub fn shutdown_all_terminals_and_jobs() -> usize {
+    terminal_ops::default_terminal_registry().close_all();
+    shared_jobs_arc().kill_all_running_for_shutdown()
+}
+
 pub fn shared_jobs_arc() -> std::sync::Arc<jobs::JobRegistry> {
     jobs::shared_jobs()
 }

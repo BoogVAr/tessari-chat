@@ -148,11 +148,8 @@ impl ChatStore for FakeStore {
             list.push(answers);
         }
     }
-    async fn resolve_tool_approval(&self, allowed: bool) {
-        let _ = allowed;
-    }
-    fn always_allow_tool(&self, name: &str) {
-        let _ = name;
+    async fn resolve_tool_approval(&self, allowed: bool, remember_for_chat: bool) {
+        let _ = (allowed, remember_for_chat);
     }
     async fn load_skills(&self) -> Result<Vec<SkillItem>, String> {
         Ok(self.skills.clone())

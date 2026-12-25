@@ -442,9 +442,13 @@ pub struct ActiveEngine {
 }
 
 /// Storage + engine port implementation injected into the UI.
-/// One pending write-tool approval: (request id, decision sender back to
-/// the waiting stream worker).
-type PendingApproval = (String, tokio::sync::oneshot::Sender<bool>);
+/// One pending write-tool approval slot entry.
+struct PendingApproval {
+    id: String,
+    chat_key: String,
+    name: String,
+    sender: tokio::sync::oneshot::Sender<bool>,
+}
 /// One pending `ask_user_question` call: (request id, answer batch sender back to worker).
 type PendingUserQuestion = (
     String,
@@ -556,9 +560,8 @@ pub struct StorageStore {
     /// Pending `ask_user_question` batch: worker waits on oneshot and polls
     /// `reply_cancel` on a bounded 100 ms interval so Stop never hangs it.
     user_question: Arc<tokio::sync::Mutex<Option<PendingUserQuestion>>>,
-    /// Tools the user chose "Always" for: they run without asking. Tiny
-    /// single-writer set; std Mutex is enough (no `.await` inside).
-    always_allow: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// Tools the user chose "Always in chat" for, scoped per chat key.
+    always_allow: Arc<std::sync::Mutex<crate::tool_gate::ApprovalMemory>>,
     /// Per-chat history compactions (W-X5 context policy): once the window
     /// fills, CompactHistory keeps the last N messages engine-visible and
     /// leads with an ephemeral summary of the older ones.
@@ -737,18 +740,23 @@ impl StorageStore {
             reply_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             tool_approval: Arc::new(tokio::sync::Mutex::new(None)),
             user_question: Arc::new(tokio::sync::Mutex::new(None)),
-            always_allow: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            always_allow: Arc::new(std::sync::Mutex::new(
+                crate::tool_gate::ApprovalMemory::default(),
+            )),
             compactions: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             event_log: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             log_file,
         }
     }
 
-    /// Answers a pending write-tool approval (true = allow this once).
-    pub async fn resolve_tool_approval(&self, allowed: bool) {
+    /// Answers a pending tool approval and atomically records chat-scoped "Always".
+    pub async fn resolve_tool_approval(&self, allowed: bool, remember_for_chat: bool) {
         let pending = self.tool_approval.lock().await.take();
-        if let Some((_, sender)) = pending {
-            let _ = sender.send(allowed);
+        if let Some(p) = pending {
+            if let Ok(mut m) = self.always_allow.lock() {
+                m.record_decision(&p.chat_key, &p.name, allowed, remember_for_chat);
+            }
+            let _ = p.sender.send(allowed);
         }
     }
 
@@ -805,17 +813,11 @@ impl StorageStore {
         .await)
     }
 
-    /// Adds a tool to the always-allow set (the "Always" button).
-    pub fn always_allow_tool(&self, name: &str) {
-        let _ = self
-            .always_allow
-            .lock()
-            .map(|mut set| set.insert(name.to_string()));
-    }
-
     /// Graceful shutdown: unloads the active engine so its server process
     /// (llama.cpp / MLX sidecar child) is terminated before the app exits.
     pub async fn shutdown(&self) -> std::result::Result<(), String> {
+        crate::subagents::shared_subagents().cancel_all();
+        tessari_chat_infrastructure::tools::shutdown_all_terminals_and_jobs();
         <Self as ChatStore>::unload_model(self).await
     }
 
@@ -1282,15 +1284,11 @@ impl ChatStore for StorageStore {
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    async fn resolve_tool_approval(&self, allowed: bool) {
-        StorageStore::resolve_tool_approval(self, allowed).await;
+    async fn resolve_tool_approval(&self, allowed: bool, remember_for_chat: bool) {
+        StorageStore::resolve_tool_approval(self, allowed, remember_for_chat).await;
     }
     async fn resolve_user_question(&self, answers: Vec<tessari_chat_ui::UserQuestionAnswer>) {
         StorageStore::resolve_user_question(self, answers).await;
-    }
-
-    fn always_allow_tool(&self, name: &str) {
-        StorageStore::always_allow_tool(self, name);
     }
 
     async fn load_skills(&self) -> std::result::Result<Vec<tessari_chat_ui::SkillItem>, String> {
@@ -2826,6 +2824,7 @@ impl ChatStore for StorageStore {
                 }
 
                 let mut cancelled_mid_tools = false;
+                let chat_key_for_memory = chat_id.to_string();
                 for (index, call) in outcome.calls.iter().enumerate() {
                     if cancel.load(Ordering::Relaxed) {
                         for remaining in &outcome.calls[index..] {
@@ -2945,55 +2944,59 @@ impl ChatStore for StorageStore {
                         let read_only = tessari_chat_infrastructure::tools::is_read_only(name);
                         let remembered = always_allowed
                             .lock()
-                            .map(|set| set.contains(name))
+                            .map(|m| m.allows(&chat_key_for_memory, name))
                             .unwrap_or(false);
-                        let allowed = if mode == tessari_chat_ui::ComposerMode::ChatOnly {
-                            false
-                        } else if mode == tessari_chat_ui::ComposerMode::ReadOnly {
-                            read_only
-                        } else if mode == tessari_chat_ui::ComposerMode::Auto {
-                            // Auto passes tools but never overrides user Stop.
-                            !cancel.load(Ordering::Relaxed)
-                        } else if remembered {
-                            true
-                        } else {
-                            let id = format!("ap-{rounds_done}-{index}");
-                            let (tx, mut rx) = tokio::sync::oneshot::channel();
-                            *tool_approval_slot.lock().await = Some((id.clone(), tx));
-                            send(Ok(StreamEvent::ToolApproval {
-                                id: id.clone(),
-                                name: name.to_string(),
-                                arguments: arguments.to_string(),
-                            }));
-                            let mut allowed = false;
-                            loop {
-                                if cancel.load(Ordering::Relaxed) {
-                                    break;
-                                }
-                                match tokio::time::timeout(
-                                    std::time::Duration::from_millis(100),
-                                    &mut rx,
-                                )
-                                .await
-                                {
-                                    Ok(Ok(decision)) => {
-                                        allowed = decision;
+                        let gate_decision = crate::tool_gate::decide_tool_gate(
+                            mode,
+                            read_only,
+                            remembered,
+                            cancel.load(Ordering::Relaxed),
+                        );
+                        let allowed = match gate_decision {
+                            crate::tool_gate::ToolGateDecision::Run => true,
+                            crate::tool_gate::ToolGateDecision::DenyChatOnly
+                            | crate::tool_gate::ToolGateDecision::DenyReadOnly
+                            | crate::tool_gate::ToolGateDecision::DenyCancelled => false,
+                            crate::tool_gate::ToolGateDecision::NeedApproval => {
+                                let id = format!("ap-{rounds_done}-{index}");
+                                let (tx, mut rx) = tokio::sync::oneshot::channel();
+                                *tool_approval_slot.lock().await = Some(PendingApproval {
+                                    id: id.clone(),
+                                    chat_key: chat_key_for_memory.clone(),
+                                    name: name.to_string(),
+                                    sender: tx,
+                                });
+                                send(Ok(StreamEvent::ToolApproval {
+                                    id: id.clone(),
+                                    name: name.to_string(),
+                                    arguments: arguments.to_string(),
+                                }));
+                                let mut approved = false;
+                                loop {
+                                    if cancel.load(Ordering::Relaxed) {
                                         break;
                                     }
-                                    Ok(Err(_)) => break,
-                                    Err(_) => continue,
+                                    match tokio::time::timeout(
+                                        std::time::Duration::from_millis(100),
+                                        &mut rx,
+                                    )
+                                    .await
+                                    {
+                                        Ok(Ok(decision)) => {
+                                            approved = decision;
+                                            break;
+                                        }
+                                        Ok(Err(_)) => break,
+                                        Err(_) => continue,
+                                    }
                                 }
+                                let mut slot = tool_approval_slot.lock().await;
+                                if slot.as_ref().map(|p| p.id == id).unwrap_or(false) {
+                                    *slot = None;
+                                }
+                                drop(slot);
+                                approved
                             }
-                            let mut slot = tool_approval_slot.lock().await;
-                            if slot
-                                .as_ref()
-                                .map(|(pending, _)| pending == &id)
-                                .unwrap_or(false)
-                            {
-                                *slot = None;
-                            }
-                            drop(slot);
-                            allowed
                         };
                         if allowed && !cancel.load(Ordering::Relaxed) {
                             let result = {
@@ -3065,17 +3068,16 @@ impl ChatStore for StorageStore {
                                 }
                                 Err(error) => format!("error: {error}"),
                             }
-                        } else if cancel.load(Ordering::Relaxed) {
-                            "error: tool call aborted before dispatch".to_string()
                         } else {
-                            match mode {
-                                tessari_chat_ui::ComposerMode::ChatOnly => {
-                                    "error: tools are disabled in Chat only mode".to_string()
-                                }
-                                tessari_chat_ui::ComposerMode::ReadOnly => {
-                                    "error: write tools are disabled in Read only mode".to_string()
-                                }
-                                _ => "error: not approved by the user".to_string(),
+                            let final_decision = crate::tool_gate::post_wait_decision(
+                                gate_decision,
+                                cancel.load(Ordering::Relaxed),
+                            );
+                            let refusal = final_decision.refusal_text();
+                            if refusal.is_empty() {
+                                "error: not approved by the user".to_string()
+                            } else {
+                                refusal.to_string()
                             }
                         }
                     };

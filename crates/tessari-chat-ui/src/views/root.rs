@@ -115,14 +115,12 @@ pub trait ChatStore: Send + Sync {
     /// persists whatever text already arrived.
     fn cancel_reply(&self);
 
-    /// Answers a pending write-tool approval (true = allow this once).
-    async fn resolve_tool_approval(&self, allowed: bool);
+    /// Answers a pending tool approval (optionally remembered for this chat only).
+    async fn resolve_tool_approval(&self, allowed: bool, remember_for_chat: bool);
     /// Submits the user's answer batch for a pending `ask_user_question` call.
     async fn resolve_user_question(&self, answers: Vec<crate::user_questions::UserQuestionAnswer>) {
         let _ = answers;
     }
-    /// Remembers a tool as always allowed (no further approvals).
-    fn always_allow_tool(&self, name: &str);
 
     /// Lists the skills registry.
     async fn load_skills(&self) -> std::result::Result<Vec<crate::app::SkillItem>, String>;
@@ -657,17 +655,15 @@ impl RootView {
     fn resolve_approval(
         &mut self,
         id: String,
-        name: String,
         allowed: bool,
-        always: bool,
+        remember_for_chat: bool,
         cx: &mut Context<Self>,
     ) {
         let store = self.store.clone();
         cx.spawn(async move |_this, _cx| {
-            if always {
-                store.always_allow_tool(&name);
-            }
-            store.resolve_tool_approval(allowed).await;
+            store
+                .resolve_tool_approval(allowed, remember_for_chat)
+                .await;
         })
         .detach();
         self.dispatch(Message::ApprovalResolved { id }, cx);
@@ -3412,15 +3408,8 @@ impl RootView {
                                         .child("Allow")
                                         .on_click(cx.listener({
                                             let id = request.id.clone();
-                                            let name = request.name.clone();
                                             move |this, _event, _window, cx| {
-                                                this.resolve_approval(
-                                                    id.clone(),
-                                                    name.clone(),
-                                                    true,
-                                                    false,
-                                                    cx,
-                                                );
+                                                this.resolve_approval(id.clone(), true, false, cx);
                                             }
                                         })),
                                 )
@@ -3438,18 +3427,11 @@ impl RootView {
                                         .bg(t.surface_raised)
                                         .text_color(t.text_primary)
                                         .text_xs()
-                                        .child("Always")
+                                        .child("Always in chat")
                                         .on_click(cx.listener({
                                             let id = request.id.clone();
-                                            let name = request.name.clone();
                                             move |this, _event, _window, cx| {
-                                                this.resolve_approval(
-                                                    id.clone(),
-                                                    name.clone(),
-                                                    true,
-                                                    true,
-                                                    cx,
-                                                );
+                                                this.resolve_approval(id.clone(), true, true, cx);
                                             }
                                         })),
                                 )
@@ -3471,13 +3453,7 @@ impl RootView {
                                         .on_click(cx.listener({
                                             let id = request.id.clone();
                                             move |this, _event, _window, cx| {
-                                                this.resolve_approval(
-                                                    id.clone(),
-                                                    String::new(),
-                                                    false,
-                                                    false,
-                                                    cx,
-                                                );
+                                                this.resolve_approval(id.clone(), false, false, cx);
                                             }
                                         })),
                                 ),

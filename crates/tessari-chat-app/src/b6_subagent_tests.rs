@@ -291,3 +291,44 @@ fn b6_loop_fork_seeding_models_catalog_and_non_loop_fallbacks() {
         .expect("fork/models scenario within timeout");
     });
 }
+
+#[test]
+fn subagent_cancel_all_stops_running_children_of_all_owners() {
+    run_rt(async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let fake = FakeEngine::new(FakeMode::Hang, vec![]);
+            let ctx_a = child_ctx(fake.clone(), "owner-a", ComposerMode::Auto);
+            let mut ctx_b = child_ctx(fake, "owner-b", ComposerMode::Auto);
+            ctx_b.owner = "owner-b".to_string();
+            let sup = Arc::new(SubagentSupervisor::new());
+            sup.spawn(
+                "subagent",
+                &json!({"description":"a","prompt":"pa"}),
+                &ctx_a,
+            )
+            .expect("spawn a");
+            sup.spawn(
+                "subagent",
+                &json!({"description":"b","prompt":"pb"}),
+                &ctx_b,
+            )
+            .expect("spawn b");
+            assert!(sup.has_running_children("owner-a") && sup.has_running_children("owner-b"));
+            sup.cancel_all();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while (sup.has_running_children("owner-a") || sup.has_running_children("owner-b"))
+                && Instant::now() < deadline
+            {
+                let _ =
+                    tokio::time::timeout(Duration::from_millis(20), std::future::pending::<()>())
+                        .await;
+            }
+            assert!(
+                !sup.has_running_children("owner-a") && !sup.has_running_children("owner-b"),
+                "cancel_all stops children across every owner"
+            );
+        })
+        .await
+        .expect("cancel_all scenario within timeout");
+    });
+}

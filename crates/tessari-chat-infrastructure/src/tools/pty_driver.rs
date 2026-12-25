@@ -138,11 +138,92 @@ pub fn spawn_shell_pty(cwd: &Path) -> Result<PtySpawn, String> {
 
 unsafe extern "C" {
     fn close(fd: c_int) -> c_int;
+    fn getsid(pid: i32) -> c_int;
 }
 
 unsafe fn close_fd(fd: c_int) {
     // SAFETY: caller guarantees fd is open and owned by this call site.
     unsafe { close(fd) };
+}
+
+pub(crate) fn is_valid_sweep_target(target_sid: i32, own_sid: i32) -> bool {
+    target_sid > 1 && own_sid > 0 && own_sid != target_sid
+}
+
+pub(crate) fn is_session_member(
+    target_sid: i32,
+    own_sid: i32,
+    candidate_pid: i32,
+    candidate_sid: i32,
+    candidate_zombie: bool,
+) -> bool {
+    is_valid_sweep_target(target_sid, own_sid)
+        && candidate_pid > 1
+        && candidate_sid == target_sid
+        && !candidate_zombie
+}
+
+fn session_member_pids(session_id: i32) -> Vec<i32> {
+    // SAFETY: getsid(0) is a read-only syscall with no pointer arguments.
+    let own_sid = unsafe { getsid(0) };
+    if !is_valid_sweep_target(session_id, own_sid) {
+        return Vec::new();
+    }
+    let Ok(out) = std::process::Command::new("/bin/ps")
+        .args(["-Ao", "pid=,stat="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut members = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(pid_str) = parts.next() else {
+            continue;
+        };
+        let stat = parts.next().unwrap_or("");
+        let Ok(pid) = pid_str.parse::<i32>() else {
+            continue;
+        };
+        let zombie = stat.starts_with('Z');
+        if pid <= 1 || zombie {
+            continue;
+        }
+        // SAFETY: getsid is a read-only syscall on an integer pid.
+        let candidate_sid = unsafe { getsid(pid) };
+        if is_session_member(session_id, own_sid, pid, candidate_sid, zombie) {
+            members.push(pid);
+        }
+    }
+    members
+}
+
+pub fn session_member_count(session_id: i32) -> usize {
+    session_member_pids(session_id).len()
+}
+
+pub fn signal_session_term(session_id: i32) -> usize {
+    signal_session_members(session_id, SIGTERM)
+}
+
+pub fn signal_session_kill(session_id: i32) -> usize {
+    signal_session_members(session_id, SIGKILL)
+}
+
+fn signal_session_members(session_id: i32, sig: c_int) -> usize {
+    session_member_pids(session_id)
+        .into_iter()
+        .filter(|pid| {
+            // SAFETY: getsid is a read-only syscall on an integer pid; guards pid reuse before kill.
+            let sid_now = unsafe { getsid(*pid) };
+            if sid_now != session_id || sid_now <= 1 {
+                return false;
+            }
+            // SAFETY: kill on a re-verified foreign-session member pid; own session filtered above.
+            unsafe { kill(*pid, sig) == 0 }
+        })
+        .count()
 }
 
 pub fn foreground_pgid(master_fd: i32) -> Option<i32> {

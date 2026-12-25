@@ -13,6 +13,7 @@ mod loop_guard;
 pub mod runtime;
 pub mod store;
 mod subagents;
+pub(crate) mod tool_gate;
 mod workflow_bridge_util;
 mod workflow_runner;
 

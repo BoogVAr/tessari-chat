@@ -295,6 +295,15 @@ impl SubagentSupervisor {
         self.notify.notify_waiters();
     }
 
+    pub(crate) fn cancel_all(&self) {
+        let handles: Vec<_> = self.lock_entries().iter().cloned().collect();
+        for h in handles {
+            h.turn_cancel.store(true, Ordering::Relaxed);
+            h.turn_notify.notify_waiters();
+        }
+        self.notify.notify_waiters();
+    }
+
     pub(crate) fn notify(&self) -> Arc<Notify> {
         Arc::clone(&self.notify)
     }

@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use super::jobs::JobRegistry;
 use super::pty_driver::{
-    foreground_pgid, signal_group_kill, signal_group_raw, signal_group_term, spawn_shell_pty,
+    foreground_pgid, session_member_count, signal_group_kill, signal_group_raw, signal_group_term,
+    signal_session_kill, signal_session_term, spawn_shell_pty,
 };
 use super::terminal_buf::{build_outcome, trim_scrollback, BgSendJob, PtyState, SendOutcome};
 use super::terminal_types::{signal_name, SessionStatus, TermSummary};
@@ -355,8 +356,10 @@ impl TerminalSession {
         }
         self.cv.notify_all();
 
-        let pg = pg_num(self.pid);
+        let sid = pg_num(self.pid);
+        let pg = sid;
         let fg = foreground_pgid(self.master_fd);
+        signal_session_term(sid);
         let _ = signal_group_term(pg);
         if let Some(f) = fg.filter(|f| *f != pg) {
             let _ = signal_group_term(f);
@@ -367,13 +370,23 @@ impl TerminalSession {
             if let Some(f) = fg.filter(|f| *f != pg) {
                 let _ = signal_group_kill(f);
             }
-            self.wait_reaped_for(Duration::from_secs(2));
         }
+        signal_session_kill(sid);
         if !self.is_reaped() {
             if let Ok(mut c) = self.child.lock() {
                 let _ = c.kill();
                 let _ = c.wait();
             }
+        }
+        let drain_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < drain_deadline && session_member_count(sid) > 0 {
+            signal_session_kill(sid);
+            let st = self.lock_state();
+            let (next, _) = self
+                .cv
+                .wait_timeout(st, Duration::from_millis(25))
+                .unwrap_or_else(|e| e.into_inner());
+            drop(next);
         }
         self.lock_state().terminated = true;
         self.cv.notify_all();
@@ -404,6 +417,9 @@ impl TerminalSession {
 
 impl Drop for TerminalSession {
     fn drop(&mut self) {
+        if !self.is_closing() {
+            signal_session_kill(pg_num(self.pid));
+        }
         if let Ok(mut c) = self.child.lock() {
             if matches!(c.try_wait(), Ok(None)) {
                 let _ = c.kill();
