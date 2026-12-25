@@ -2371,6 +2371,14 @@ impl ChatStore for StorageStore {
                     // W-X4 accelerators ride the same launch: the KV chip maps
                     // to `--kv` (Strata format names), a drafter selects MTP
                     // with the chosen tokens-per-verify-window.
+                    if accelerators.draft_tokens > 7 {
+                        record_event(
+                            &event_log,
+                            &log_file,
+                            "load",
+                            "strata MTP draft window chip 8 capped to native MTP maximum 7 tokens",
+                        );
+                    }
                     let options = tessari_chat_infrastructure::engines::StrataOptions {
                         kv: Some(accelerators.kv_cache.as_strata_kv().to_string()),
                         drafting: if accelerators.dflash2 {
@@ -2378,7 +2386,8 @@ impl ChatStore for StorageStore {
                         } else {
                             tessari_chat_infrastructure::engines::StrataDrafting::Mtp
                         },
-                        draft_tokens: accelerators.drafter.map(|drafter| drafter.draft_tokens),
+                        draft_tokens: Some(accelerators.draft_tokens.clamp(1, 7)),
+                        ..tessari_chat_infrastructure::engines::StrataOptions::default()
                     };
                     let engine = tessari_chat_infrastructure::engines::StrataEngine::new(
                         EngineId::new("strata"),
@@ -2393,8 +2402,17 @@ impl ChatStore for StorageStore {
                         (Some(config), _) => engine.with_install_config(config),
                         (None, Some(size)) => engine.with_model_size(size),
                         (None, None) => engine,
-                    };
+                    }
+                    .with_runtime_dir(engines_root.join(".strata-runtime"));
                     engine.start().await.map_err(|error| error.to_string())?;
+                    if engine.is_attached() {
+                        record_event(
+                            &event_log,
+                            &log_file,
+                            "load",
+                            &format!("attached to already running strata server on port {port}; no new launch overrides applied"),
+                        );
+                    }
                     let mut slot = active.write().await;
                     slot.engine = Some(Arc::new(engine));
                     slot.id = EngineId::new("strata");

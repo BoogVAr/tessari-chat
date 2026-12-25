@@ -61,6 +61,8 @@ pub struct Accelerators {
     pub mlock: bool,
     /// Speculative-decoding draft model; None disables it.
     pub drafter: Option<tessari_chat_core::engines::DrafterSpec>,
+    /// Draft tokens per verify window (also used by Strata MTP which needs no external draft GGUF).
+    pub draft_tokens: u8,
     /// KV-cache quantization for keys and values (`--cache-type-k/v`).
     pub kv_cache: tessari_chat_core::engines::CacheType,
     /// Flash attention (`--flash-attn`).
@@ -84,6 +86,7 @@ impl Default for Accelerators {
             threads: 0,
             mlock: false,
             drafter: None,
+            draft_tokens: 3,
             kv_cache: tessari_chat_core::engines::CacheType::F16,
             flash_attn: false,
             ssd_spill: true,
@@ -107,6 +110,7 @@ impl Accelerators {
                     draft_tokens: this.draft_max_tokens,
                 }
             }),
+            draft_tokens: this.draft_max_tokens,
             kv_cache: this.kv_cache,
             flash_attn: this.flash_attn,
             ssd_spill: this.ssd_spill,

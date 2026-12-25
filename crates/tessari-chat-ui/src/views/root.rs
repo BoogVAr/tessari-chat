@@ -1220,6 +1220,7 @@ impl RootView {
                                 draft_tokens: settings.draft_max_tokens,
                             }
                         }),
+                        draft_tokens: settings.draft_max_tokens,
                         kv_cache: settings.kv_cache,
                         flash_attn: settings.flash_attn,
                         ssd_spill: settings.ssd_spill,

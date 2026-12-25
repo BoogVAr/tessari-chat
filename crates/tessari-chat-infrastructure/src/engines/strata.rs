@@ -5,6 +5,7 @@
 //! never restarted and never stopped: the user's own running Strata engine is
 //! left untouched. Only a launch this engine started is stopped on shutdown.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,6 +34,18 @@ pub struct StrataOptions {
     /// Draft tokens per verify window for `--draft-tokens` (MTP 1..=7,
     /// DFlash2 accepts the same small window); None disables drafting.
     pub draft_tokens: Option<u8>,
+    /// Explicitly disable draft layer (`mtp: false`, `drafting: off`, Qwen4 mode off).
+    pub disable_drafting: bool,
+    /// `--expert-cache N` override (None keeps base config value).
+    pub expert_cache: Option<u32>,
+    /// `--kv-resident N` override (`0` or `>= 20480` per native help).
+    pub kv_resident: Option<u32>,
+    /// `--prompt-cache N` override.
+    pub prompt_cache: Option<u32>,
+    /// `--conversation-cache-mib N` override.
+    pub conversation_cache_mib: Option<u32>,
+    /// Whitelisted `[A-Z0-9_]+` native environment overrides merged over config `env`.
+    pub env: BTreeMap<String, String>,
 }
 
 /// Strata drafter kinds (`strata launch --help`, verified 0.2.40).
@@ -45,16 +58,21 @@ pub enum StrataDrafting {
     Dflash2,
 }
 
+/// Supported `--kv` values on the bundled Metal native engine (plus `auto` used by run configs).
+pub(crate) fn is_supported_kv_format(value: &str) -> bool {
+    matches!(value, "fp16" | "int8" | "q4_0" | "k8v4" | "auto")
+}
+
 impl StrataOptions {
     /// Validates the option values (constructor contract).
     fn validate(&self) -> tessari_chat_core::Result<()> {
         if self
             .kv
             .as_deref()
-            .is_some_and(|value| value.trim().is_empty())
+            .is_some_and(|kv| !is_supported_kv_format(kv))
         {
             return Err(tessari_chat_core::Error::Validation(
-                "strata kv format is empty",
+                "strata kv must be one of fp16, int8, q4_0, k8v4, auto",
             ));
         }
         if let Some(tokens) = self.draft_tokens {
@@ -63,6 +81,22 @@ impl StrataOptions {
                     "strata draft tokens outside 1..=7",
                 ));
             }
+        }
+        if let Some(n) = self.kv_resident {
+            if n != 0 && n < 20480 {
+                return Err(tessari_chat_core::Error::Validation(
+                    "strata kv_resident must be 0 or >= 20480",
+                ));
+            }
+        }
+        if self
+            .env
+            .keys()
+            .any(|k| !super::strata_config::valid_env_key(k))
+        {
+            return Err(tessari_chat_core::Error::Validation(
+                "strata env key must be non-empty [A-Z0-9_]+",
+            ));
         }
         Ok(())
     }
@@ -90,40 +124,13 @@ pub struct StrataEngine {
     /// `--no-tui` launcher which exits by itself and leaves the server.
     // bgv-allow(tokio-mutex): the guard spans `.await` (child.kill().await).
     child: Arc<tokio::sync::Mutex<Option<tokio::process::Child>>>,
+    /// Directory holding derived run-config copies and server logs (never user install dir).
+    runtime_dir: Option<PathBuf>,
+    /// Log file of the last spawned `server.py` process (read on startup failure).
+    last_log_path: std::sync::Mutex<Option<PathBuf>>,
 }
 
-/// Resolves the Strata control CLI: `TESSARI_CHAT_STRATA` first, then the
-/// desktop app's bundled CLI (macOS), then the Terminal's install location
-/// (`~/.local/bin/strata` per the Strata installer docs), then `strata` on
-/// `PATH`.
-pub fn resolve_strata() -> Option<PathBuf> {
-    if let Ok(custom) = std::env::var("TESSARI_CHAT_STRATA") {
-        let path = PathBuf::from(custom);
-        if path.is_file() {
-            return Some(path);
-        }
-    }
-    let bundled = PathBuf::from("/Applications/Strata.app/Contents/Resources/control/bin/strata");
-    if bundled.is_file() {
-        return Some(bundled);
-    }
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        let terminal = home.join(".local/bin/strata");
-        if terminal.is_file() {
-            return Some(terminal);
-        }
-        #[cfg(target_os = "windows")]
-        {
-            let windows = home.join("AppData/Local/Programs/Strata/strata.exe");
-            if windows.is_file() {
-                return Some(windows);
-            }
-        }
-    }
-    // GUI launches inherit a minimal PATH (LaunchServices) — search the
-    // standard locations in addition to the PATH.
-    super::paths::system_binary(&["strata", "strata.exe"])
-}
+pub use super::strata_process::resolve_strata;
 
 impl StrataEngine {
     /// Composes the engine around the Strata CLI, a model pack path and a
@@ -159,6 +166,8 @@ impl StrataEngine {
             model_size: None,
             install_config: None,
             child: Arc::new(tokio::sync::Mutex::new(None)),
+            runtime_dir: None,
+            last_log_path: std::sync::Mutex::new(None),
         })
     }
 
@@ -175,49 +184,78 @@ impl StrataEngine {
         self
     }
 
+    /// Sets directory for derived run-config copies and logs (outside user Strata install dir).
+    pub fn with_runtime_dir(mut self, dir: PathBuf) -> Self {
+        self.runtime_dir = Some(dir);
+        self
+    }
+
+    /// True when `start` attached to an already running server on the port instead of spawning one.
+    pub fn is_attached(&self) -> bool {
+        self.attached.load(Ordering::Acquire)
+    }
+
+    pub(super) fn runtime_dir(&self) -> PathBuf {
+        self.runtime_dir
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("tessari-strata-runtime"))
+    }
+
+    pub(super) fn attach_would_discard_overrides(&self, base_context: Option<u64>) -> bool {
+        if self.install_config.is_some() {
+            super::strata_config::has_non_default_overrides(
+                &self.options,
+                self.context_tokens,
+                base_context,
+            )
+        } else {
+            self.options != StrataOptions::default()
+        }
+    }
+
+    pub(super) fn runtime_paths(&self) -> (PathBuf, PathBuf) {
+        let dir = self.runtime_dir();
+        (
+            dir.join(format!("run-{}.json", self.port)),
+            dir.join(format!("run-{}.log", self.port)),
+        )
+    }
+
     /// The `strata launch` argument vector (extracted for testing).
     fn launch_args(&self) -> Vec<String> {
-        let mut args = vec!["launch".to_string()];
-        if let Some(size) = &self.model_size {
-            args.push("--model".to_string());
-            args.push(size.clone());
-        } else {
-            args.push("--model-path".to_string());
-            args.push(self.model_path.clone());
-        }
-        args.extend([
-            "--context".to_string(),
-            self.context_tokens.to_string(),
-            "--port".to_string(),
-            self.port.to_string(),
-            // Local-only launch managed by us: no key on loopback, same
-            // default-trust level as the other local sidecars.
-            "--no-api-key".to_string(),
-            "--yes".to_string(),
-            "--no-tui".to_string(),
-        ]);
-        if let Some(kv) = &self.options.kv {
-            args.push("--kv".to_string());
-            args.push(kv.clone());
-        }
-        if let Some(tokens) = self.options.draft_tokens {
-            args.push("--drafting".to_string());
-            args.push(
-                match self.options.drafting {
-                    StrataDrafting::Mtp => "mtp",
-                    StrataDrafting::Dflash2 => "dflash2",
-                }
-                .to_string(),
-            );
-            args.push("--draft-tokens".to_string());
-            args.push(tokens.to_string());
-        }
-        args
+        super::strata_process::cli_launch_args(
+            self.model_size.as_deref(),
+            &self.model_path,
+            self.context_tokens,
+            self.port,
+            &self.options,
+        )
     }
 
     /// Starts the server (or attaches to one already answering on the port).
     pub async fn start(&self) -> tessari_chat_core::Result<()> {
         if self.probe().await {
+            let base_ctx = match &self.install_config {
+                Some(config) => {
+                    let path = config.clone();
+                    tokio::task::spawn_blocking(move || {
+                        std::fs::read_to_string(path)
+                            .ok()
+                            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                            .and_then(|v| super::strata_config::base_context_tokens(&v))
+                    })
+                    .await
+                    .unwrap_or(None)
+                }
+                None => None,
+            };
+            let has_overrides = self.attach_would_discard_overrides(base_ctx);
+            if has_overrides {
+                return Err(tessari_chat_core::Error::Engine(format!(
+                    "strata port {} is already serving a model; explicit Strata overrides would NOT be applied to an attached server. Stop the server on that port or choose a free port.",
+                    self.port
+                )));
+            }
             self.attached.store(true, Ordering::Release);
             return Ok(());
         }
@@ -265,7 +303,7 @@ impl StrataEngine {
             slot.take()
         };
         if let Some(process) = child.as_mut() {
-            let _ = process.kill().await;
+            super::strata_process::kill_child_group(process).await;
             return;
         }
         let _ = timeout(
@@ -305,14 +343,57 @@ impl StrataEngine {
             .map(|name| python_dir.join(name))
             .find(|candidate| candidate.is_file())
             .ok_or_else(|| missing("python interpreter"))?;
-        let mut child = Command::new(&python)
-            .arg(&server)
+
+        let base_path = config.to_path_buf();
+        let base_raw = tokio::task::spawn_blocking(move || std::fs::read_to_string(base_path))
+            .await
+            .map_err(|e| tessari_chat_core::Error::Engine(format!("strata config read task: {e}")))?
+            .map_err(|e| {
+                tessari_chat_core::Error::Engine(format!("strata config read failed: {e}"))
+            })?;
+        let base: serde_json::Value = serde_json::from_str(&base_raw).map_err(|e| {
+            tessari_chat_core::Error::Engine(format!("strata config parse failed: {e}"))
+        })?;
+
+        let (cfg_path, log_path) = self.runtime_paths();
+        let derived = super::strata_config::derive_run_config(
+            &base,
+            &self.options,
+            self.context_tokens,
+            &log_path,
+        )?;
+        super::strata_process::write_derived_atomic(&cfg_path, &derived)
+            .await
+            .map_err(|e| {
+                tessari_chat_core::Error::Engine(format!("strata derived write failed: {e}"))
+            })?;
+        let (out_file, err_file) = super::strata_process::open_log_pair(&log_path)
+            .await
+            .map_err(|e| {
+                tessari_chat_core::Error::Engine(format!("strata log open failed: {e}"))
+            })?;
+        {
+            let mut slot = self
+                .last_log_path
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *slot = Some(log_path.clone());
+        }
+
+        let mut cmd = Command::new(&python);
+        cmd.arg(&server)
             .args(["--engine", "strata", "--config"])
-            .arg(config)
+            .arg(&cfg_path)
             .args(["--port", &self.port.to_string(), "--no-api-key"])
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(Stdio::from(out_file))
+            .stderr(Stdio::from(err_file))
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        {
+            cmd.process_group(0);
+        }
+        let mut child = cmd
             .spawn()
             .map_err(|error| tessari_chat_core::Error::Engine(error.to_string()))?;
         match timeout(START_TIMEOUT, self.wait_ready()).await {
@@ -321,14 +402,18 @@ impl StrataEngine {
                 Ok(())
             }
             Ok(Err(error)) => {
-                let _ = child.kill().await;
-                Err(error)
+                super::strata_process::kill_child_group(&mut child).await;
+                let tail = super::strata_process::read_log_tail(&log_path).await;
+                Err(tessari_chat_core::Error::Engine(format!(
+                    "strata server failed before ready: {error}; log tail: {tail}"
+                )))
             }
             Err(_) => {
-                let _ = child.kill().await;
-                Err(tessari_chat_core::Error::Engine(
-                    "strata server did not become ready in time".to_string(),
-                ))
+                super::strata_process::kill_child_group(&mut child).await;
+                let tail = super::strata_process::read_log_tail(&log_path).await;
+                Err(tessari_chat_core::Error::Engine(format!(
+                    "strata server did not become ready in time; log tail: {tail}"
+                )))
             }
         }
     }
@@ -382,114 +467,5 @@ impl tessari_chat_core::engines::Engine for StrataEngine {
 }
 
 #[cfg(test)]
-mod tests {
-    use tessari_chat_core::engines::Engine;
-
-    use super::*;
-
-    #[test]
-    fn rejects_empty_model_path() {
-        let result = StrataEngine::new(
-            tessari_chat_types::EngineId::new("strata"),
-            "/usr/bin/strata",
-            " ",
-            47931,
-            8192,
-            StrataOptions::default(),
-        );
-        assert!(matches!(
-            result,
-            Err(tessari_chat_core::Error::Validation(_))
-        ));
-    }
-
-    #[test]
-    fn validates_option_ranges() {
-        for tokens in [0, 8] {
-            let result = StrataEngine::new(
-                tessari_chat_types::EngineId::new("strata"),
-                "/usr/bin/strata",
-                "/models/pack.strata",
-                47931,
-                8192,
-                StrataOptions {
-                    kv: Some("q4_0".to_string()),
-                    drafting: StrataDrafting::Mtp,
-                    draft_tokens: Some(tokens),
-                },
-            );
-            assert!(matches!(
-                result,
-                Err(tessari_chat_core::Error::Validation(_))
-            ));
-        }
-        let empty_kv = StrataEngine::new(
-            tessari_chat_types::EngineId::new("strata"),
-            "/usr/bin/strata",
-            "/models/pack.strata",
-            47931,
-            8192,
-            StrataOptions {
-                kv: Some(" ".to_string()),
-                drafting: StrataDrafting::Mtp,
-                draft_tokens: None,
-            },
-        );
-        assert!(matches!(
-            empty_kv,
-            Err(tessari_chat_core::Error::Validation(_))
-        ));
-    }
-
-    #[test]
-    fn launch_args_carry_accelerator_flags() {
-        let engine = StrataEngine::new(
-            tessari_chat_types::EngineId::new("strata"),
-            "/usr/bin/strata",
-            "/models/pack.strata",
-            47931,
-            32768,
-            StrataOptions {
-                kv: Some("q4_0".to_string()),
-                drafting: StrataDrafting::Dflash2,
-                draft_tokens: Some(4),
-            },
-        )
-        .unwrap();
-        let args = engine.launch_args();
-        let joined = args.join(" ");
-        assert!(joined.contains("--model-path /models/pack.strata"));
-        assert!(joined.contains("--context 32768"));
-        assert!(joined.contains("--kv q4_0"));
-        assert!(joined.contains("--drafting dflash2 --draft-tokens 4"));
-        assert!(joined.contains("--no-api-key"));
-
-        let plain = StrataEngine::new(
-            tessari_chat_types::EngineId::new("strata"),
-            "/usr/bin/strata",
-            "/models/pack.strata",
-            47931,
-            8192,
-            StrataOptions::default(),
-        )
-        .unwrap();
-        let plain = plain.launch_args().join(" ");
-        assert!(!plain.contains("--kv"));
-        assert!(!plain.contains("--drafting"));
-    }
-
-    #[test]
-    fn context_window_comes_from_launch_flag() {
-        let engine = StrataEngine::new(
-            tessari_chat_types::EngineId::new("strata"),
-            "/usr/bin/strata",
-            "/models/pack.strata",
-            47931,
-            32768,
-            StrataOptions::default(),
-        )
-        .unwrap();
-        assert_eq!(engine.context_window(), Some(32768));
-        assert!(!engine.attached.load(Ordering::Acquire));
-    }
-}
+#[path = "strata_tests.rs"]
+mod tests;
