@@ -91,6 +91,8 @@ mod store_mcp_restart_tests;
 mod store_mcp_tests;
 #[cfg(test)]
 mod store_mcp_tool_prefs_tests;
+#[cfg(test)]
+mod tessari_first_plugin_tests;
 
 #[cfg(test)]
 mod data_layout_tests;

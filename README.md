@@ -102,6 +102,7 @@ Live checks against paid provider APIs require your own API key and were not run
 | [Chat and engines guide (Russian)](docs/chat-and-engines-guide.md) | Full Russian user guide, including MCP setup |
 | [Engines and models](docs/engines-and-models.md) | Local engines, TurboQuant KV cache, Strata options, model search and download folder |
 | [Chat, tools and skills](docs/chat-tools-and-skills.md) | Tool contracts, modes, terminals, subagents, workflows, skills and tool cards |
+| [Plugins and hooks](docs/plugins-and-hooks.md) | Plugin folders and install ways, `<plugin>:<name>` naming, marketplaces, declarative JSON hook rules and command-hook trust |
 | [Cloud providers and local server](docs/cloud-and-local-server.md) | Cloud providers page vs Launch selection, preset table, Kimi modes, storage/Test/Fetch, cloud engine and local HTTP server |
 | [Architecture](docs/architecture.md) | Crate layout and module responsibilities |
 | [Development and data locations](docs/development.md) | Build commands, quality gates and on-disk data layout |
