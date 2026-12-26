@@ -401,5 +401,8 @@ mod nested_scroll_tests;
 mod user_question_view_tests;
 
 #[cfg(test)]
+#[path = "../w10_palette_grid_tests.rs"]
+mod w10_palette_grid_tests;
+#[cfg(test)]
 #[path = "../w8_scroll_freeze_window_tests.rs"]
 mod w8_scroll_freeze_window_tests;

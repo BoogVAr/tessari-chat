@@ -53,13 +53,16 @@ pub(crate) fn render_command_palette(
                 let command_for_click = command.clone();
                 h_flex()
                     .id(SharedString::from(format!("palette-{at}")))
+                    .debug_selector(move || format!("palette-row-{at}"))
                     .role(gpui::Role::MenuItem)
                     .aria_label(format!("Select command {command}"))
                     .w_full()
+                    .h(px(28.0))
+                    .flex_none()
                     .items_center()
                     .gap(px(theme.space_2))
                     .px(px(theme.space_2))
-                    .py(px(theme.space_1))
+                    .overflow_hidden()
                     .rounded(px(theme.radius_interactive))
                     .bg(if selected {
                         t.surface_raised
@@ -69,14 +72,31 @@ pub(crate) fn render_command_palette(
                     .cursor_pointer()
                     .child(
                         div()
-                            .w(px(12.0))
+                            .debug_selector(move || format!("palette-marker-{at}"))
+                            .w(px(14.0))
+                            .flex_none()
                             .text_xs()
                             .text_color(t.accent)
                             .child(if selected { "\u{25b8}" } else { "" }),
                     )
-                    .child(div().text_xs().text_color(t.accent).child(*icon))
                     .child(
                         div()
+                            .debug_selector(move || format!("palette-icon-{at}"))
+                            .w(px(16.0))
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .text_xs()
+                            .text_color(t.accent)
+                            .child(*icon),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || format!("palette-cmd-{at}"))
+                            .w(px(210.0))
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
                             .text_xs()
                             .font_weight(if selected {
                                 FontWeight::SEMIBOLD
@@ -88,7 +108,12 @@ pub(crate) fn render_command_palette(
                     )
                     .child(
                         div()
+                            .debug_selector(move || format!("palette-desc-{at}"))
                             .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
                             .text_xs()
                             .text_color(t.text_secondary)
                             .child(description.clone()),
@@ -117,6 +142,7 @@ pub(crate) fn render_command_palette(
 
     v_flex()
         .id("command-palette")
+        .debug_selector(|| "command-palette".to_string())
         .role(gpui::Role::Menu)
         .aria_label("Slash commands")
         .w_full()
