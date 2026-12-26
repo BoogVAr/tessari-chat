@@ -29,6 +29,7 @@ pub mod menu_density;
 #[cfg(test)]
 mod menu_density_tests;
 pub mod model_tabs;
+pub mod plugin_state;
 pub mod provider_icons;
 pub mod send_queue;
 #[cfg(test)]
@@ -65,7 +66,9 @@ pub use app::{
     EngineItem, Message, ModelLoadSettings, ModelSearchItem, RenameSubject, SkillItem, SkillsTab,
     TaskItem,
 };
-pub use app_settings::{AppSettings, ComposerDefaults, ContextFillAction, ContextSettings};
+pub use app_settings::{
+    AppSettings, ChatFontSize, ComposerDefaults, ContextFillAction, ContextSettings,
+};
 pub use error::{Error, Result};
 pub use launch_cloud_state::{
     card_padding_px, cloud_tab_transition_ms, DESIGN_VARIANCE, MOTION_INTENSITY, VISUAL_DENSITY,

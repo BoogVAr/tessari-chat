@@ -8,6 +8,7 @@ pub mod cloud_providers;
 pub mod engines;
 pub mod mcp_servers;
 pub mod model_settings;
+pub mod plugins;
 pub mod settings;
 pub mod skills;
 pub mod ssh_hosts;

@@ -46,6 +46,7 @@ mod server_view;
 #[cfg(test)]
 mod server_window_tests;
 mod settings;
+mod settings_appearance;
 mod settings_mcp;
 mod settings_mcp_form;
 mod settings_mcp_kv;
@@ -53,6 +54,7 @@ mod settings_mcp_market;
 mod settings_mcp_market_inputs;
 mod settings_mcp_tools_panel;
 mod settings_models_dir;
+mod settings_plugins;
 mod settings_ssh;
 mod settings_ssh_add;
 mod settings_ssh_bridge;
@@ -101,6 +103,9 @@ mod chat_turn_recovery_window_tests;
 
 #[cfg(test)]
 mod w2_chat_ux_window_tests;
+
+#[cfg(test)]
+mod pg1_settings_tests;
 
 #[cfg(test)]
 mod w3_chips_polish_window_tests;

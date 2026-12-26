@@ -404,6 +404,12 @@ pub trait ChatStore: Send + Sync {
     ) -> std::result::Result<Vec<crate::app::SkillItem>, String> {
         Err("skill toggle is unavailable".to_string())
     }
+    /// Lists registered non-archived plugins from the plugin registry.
+    async fn load_plugins(
+        &self,
+    ) -> std::result::Result<Vec<crate::plugin_state::PluginItem>, String> {
+        Ok(Vec::new())
+    }
     /// Lists masked MCP server configs and current health text.
     async fn mcp_list(
         &self,
@@ -665,6 +671,7 @@ pub struct RootView {
     pub(crate) models_dir_pending_input: Option<String>,
     pub(crate) models_dir_error: Option<String>,
     pub(crate) models_dir_busy: bool,
+    pub(crate) plugin_items: Vec<crate::plugin_state::PluginItem>,
     /// The loaded system prompt has not reached the Textarea yet (applied at
     /// render time, where the window is available).
     settings_prompt_dirty: bool,
@@ -918,6 +925,7 @@ impl RootView {
             models_dir_pending_input: None,
             models_dir_error: None,
             models_dir_busy: false,
+            plugin_items: Vec::new(),
             settings_prompt_dirty: false,
             rename_input,
             preset: LoadPreset::Balanced,
@@ -1060,6 +1068,11 @@ impl RootView {
             }
             Message::SetSettingsScreen(screen) if *screen == crate::app::SettingsScreen::Mcp => {
                 self.refresh_mcp(cx);
+            }
+            Message::SetSettingsScreen(screen)
+                if *screen == crate::app::SettingsScreen::Plugins =>
+            {
+                self.refresh_plugins(cx);
             }
             // Models arrived: restore the last selected model (and through
             // it the saved launch settings) so a restart doesn't reset the
@@ -1382,7 +1395,7 @@ impl RootView {
             .px_4()
             .py_3()
             .w_full()
-            .text_size(px(crate::tool_blocks::live::chat_body_font_size_px()));
+            .text_size(px(self.state.app_settings.chat_font_size.px()));
         if is_user {
             bubble = bubble
                 .rounded(px(theme.radius_card))
@@ -4055,9 +4068,7 @@ impl RootView {
                                         .w_full()
                                         .bg(t.accent)
                                         .text_color(t.text_on_accent)
-                                        .text_size(px(
-                                            crate::tool_blocks::live::chat_body_font_size_px(),
-                                        ))
+                                        .text_size(px(self.state.app_settings.chat_font_size.px()))
                                         .child(content.clone())
                                         .children(
                                             self.state

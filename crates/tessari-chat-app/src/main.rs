@@ -247,7 +247,8 @@ fn main() -> Result<()> {
             tessari_chat_infrastructure::models_discovery::ModelDiscovery::default()
                 .with_folder("/opt/work/llms/strata/models"),
         )
-        .with_ssh_hosts(storage.ssh_hosts()),
+        .with_ssh_hosts(storage.ssh_hosts())
+        .with_plugins_service(storage.plugins()),
     );
 
     {

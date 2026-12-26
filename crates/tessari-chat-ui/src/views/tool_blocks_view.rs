@@ -38,7 +38,7 @@ pub(crate) fn render_turn_block(
             render_thinking(*message_id, text, view, theme, cx).into_any_element()
         }
         TurnBlock::Text { message_id, text } => {
-            let body_size = px(crate::tool_blocks::live::chat_body_font_size_px());
+            let body_size = px(view.state.app_settings.chat_font_size.px());
             if let Some(&idx) = positions.get(message_id) {
                 let msg: &ChatMessage = &chat.messages()[idx];
                 if msg.content().starts_with('\u{2692}') {

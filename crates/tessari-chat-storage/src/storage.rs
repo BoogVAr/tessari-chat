@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use tessari_chat_constants::{
     CHATS_KEYSPACE, CLOUD_PROVIDERS_KEYSPACE, ENGINES_KEYSPACE, MCP_SERVERS_KEYSPACE,
-    MESSAGES_KEYSPACE, MODEL_SETTINGS_KEYSPACE, PROJECTS_KEYSPACE, SETTINGS_KEYSPACE,
-    SKILLS_KEYSPACE, SSH_HOSTS_KEYSPACE,
+    MESSAGES_KEYSPACE, MODEL_SETTINGS_KEYSPACE, PLUGINS_KEYSPACE, PROJECTS_KEYSPACE,
+    SETTINGS_KEYSPACE, SKILLS_KEYSPACE, SSH_HOSTS_KEYSPACE,
 };
 use tessarikv::{Db, DbOptions};
 
@@ -26,6 +26,10 @@ use crate::mcp_servers::{
 use crate::model_settings::{
     keyspace_options as model_settings_keyspace_options, ModelSettingsRepository,
     ModelSettingsService, TessariKvModelSettingsRepository,
+};
+use crate::plugins::{
+    keyspace_options as plugins_keyspace_options, PluginsRepository, PluginsService,
+    TessariKvPluginsRepository,
 };
 use crate::settings::{SettingsRepository, SettingsService, TessariKvSettingsRepository};
 use crate::skills::{
@@ -49,6 +53,7 @@ pub struct Storage {
     mcp_servers: McpServersService,
     cloud_providers: CloudProvidersService,
     ssh_hosts: SshHostService,
+    plugins: PluginsService,
 }
 
 impl Storage {
@@ -85,6 +90,7 @@ impl Storage {
             .keyspace(MCP_SERVERS_KEYSPACE, mcp_servers_keyspace_options())
             .keyspace(CLOUD_PROVIDERS_KEYSPACE, cloud_providers_keyspace_options())
             .keyspace(SSH_HOSTS_KEYSPACE, ssh_hosts_keyspace_options())
+            .keyspace(PLUGINS_KEYSPACE, plugins_keyspace_options())
             .build()
             .map_err(|error| crate::Error::Engine(error.to_string()))
     }
@@ -106,7 +112,9 @@ impl Storage {
         let mcp_servers: Arc<dyn McpServersRepository> =
             Arc::new(TessariKvMcpServersRepository::new(db.clone()).await?);
         let ssh_hosts: Arc<dyn SshHostsRepository> =
-            Arc::new(TessariKvSshHostsRepository::new(db).await?);
+            Arc::new(TessariKvSshHostsRepository::new(db.clone()).await?);
+        let plugins: Arc<dyn PluginsRepository> =
+            Arc::new(TessariKvPluginsRepository::new(db).await?);
         Ok(Self {
             chats: ChatService::new(chats),
             settings: SettingsService::new(settings),
@@ -116,6 +124,7 @@ impl Storage {
             mcp_servers: McpServersService::new(mcp_servers),
             cloud_providers: CloudProvidersService::new(cloud_providers),
             ssh_hosts: SshHostService::new(ssh_hosts),
+            plugins: PluginsService::new(plugins),
         })
     }
 
@@ -157,6 +166,11 @@ impl Storage {
     /// SSH hosts registry domain service.
     pub fn ssh_hosts(&self) -> SshHostService {
         self.ssh_hosts.clone()
+    }
+
+    /// Plugins registry domain service.
+    pub fn plugins(&self) -> PluginsService {
+        self.plugins.clone()
     }
 }
 

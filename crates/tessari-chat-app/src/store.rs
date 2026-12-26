@@ -577,6 +577,7 @@ pub struct StorageServices {
 pub struct StorageStore {
     services: StorageServices,
     ssh_hosts: Option<tessari_chat_storage::ssh_hosts::SshHostService>,
+    plugins_service: Option<tessari_chat_storage::plugins::PluginsService>,
     ssh_config_path: Option<PathBuf>,
     ssh_transport: std::sync::Arc<dyn tessari_chat_infrastructure::ssh_transport::SshTransport>,
     /// Root of the installed engines (`<data root>/engines`).
@@ -799,6 +800,7 @@ impl StorageStore {
             mcp_manager,
             mcp_oauth_opener: Arc::new(open_mcp_oauth_browser),
             ssh_hosts: None,
+            plugins_service: None,
             ssh_config_path: None,
             ssh_transport: std::sync::Arc::new(
                 tessari_chat_infrastructure::ssh_transport::SystemSshTransport::default(),
@@ -830,6 +832,15 @@ impl StorageStore {
         ssh_hosts: tessari_chat_storage::ssh_hosts::SshHostService,
     ) -> Self {
         self.ssh_hosts = Some(ssh_hosts);
+        self
+    }
+
+    /// Attaches the plugin registry service.
+    pub fn with_plugins_service(
+        mut self,
+        plugins: tessari_chat_storage::plugins::PluginsService,
+    ) -> Self {
+        self.plugins_service = Some(plugins);
         self
     }
 
@@ -1909,6 +1920,31 @@ impl ChatStore for StorageStore {
         bridge(async move { engines.list().await.map_err(|error| error.to_string()) })
             .await
             .map(|rows| rows.into_iter().map(to_engine_item).collect())
+    }
+
+    async fn load_plugins(
+        &self,
+    ) -> std::result::Result<Vec<tessari_chat_ui::plugin_state::PluginItem>, String> {
+        let Some(svc) = &self.plugins_service else {
+            return Ok(Vec::new());
+        };
+        let rows = svc.list().await.map_err(|e| e.to_string())?;
+        Ok(rows
+            .into_iter()
+            .map(|r| tessari_chat_ui::plugin_state::PluginItem {
+                id: r.id,
+                name: r.name,
+                display_name: r.display_name,
+                description: r.description,
+                version: r.version,
+                origin: r.origin.as_str().to_string(),
+                plugin_dir: r.plugin_dir,
+                enabled: r.enabled,
+                is_git: r.git_root.is_some(),
+                trust_command_hooks: r.trust_command_hooks,
+                pending_capability_review: r.pending_capability_review,
+            })
+            .collect())
     }
 
     async fn load_app_settings(&self) -> tessari_chat_ui::AppSettings {

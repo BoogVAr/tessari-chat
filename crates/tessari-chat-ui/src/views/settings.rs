@@ -17,6 +17,46 @@ use crate::views::LoadPreset;
 
 use super::RootView;
 
+/// Settings screens shown in the left rail in display order.
+pub(crate) fn settings_nav_items() -> Vec<(SettingsScreen, &'static str)> {
+    vec![
+        (SettingsScreen::Context, "Context"),
+        (SettingsScreen::SystemPrompt, "System prompt"),
+        (SettingsScreen::Defaults, "Defaults"),
+        (SettingsScreen::Models, "Models"),
+        (SettingsScreen::Mcp, "MCP"),
+        (SettingsScreen::Ssh, "SSH"),
+        (SettingsScreen::Appearance, "Appearance"),
+        (SettingsScreen::Plugins, "Plugins"),
+    ]
+}
+
+/// Top description shown above the opened settings screen's content.
+pub(crate) fn settings_screen_description(screen: SettingsScreen) -> &'static str {
+    match screen {
+        SettingsScreen::Context => {
+            "Choose when and how Tessari Chat reacts as a chat approaches its context window limit."
+        }
+        SettingsScreen::SystemPrompt => {
+            "Set the base system prompt sent at the start of every chat."
+        }
+        SettingsScreen::Defaults => {
+            "Pick default reasoning effort, access mode and model load preset for new sessions."
+        }
+        SettingsScreen::Models => "Choose the folder used to download and store local models.",
+        SettingsScreen::Mcp => {
+            "Add, test, enable and organize MCP servers and marketplace connectors."
+        }
+        SettingsScreen::Ssh => "Manage remote SSH hosts and connection profiles for remote chats.",
+        SettingsScreen::Appearance => {
+            "Customize chat appearance, starting with conversation text size."
+        }
+        SettingsScreen::Plugins => {
+            "Install, enable and inspect plugins, their skills, commands, MCP servers and hooks."
+        }
+    }
+}
+
 pub(super) fn settings_panel(
     this: &mut RootView,
     window: &mut gpui::Window,
@@ -35,6 +75,12 @@ pub(super) fn settings_panel(
                 .into_any_element()
         }
         SettingsScreen::Ssh => super::settings_ssh::ssh_screen(this, window, theme, cx),
+        SettingsScreen::Appearance => {
+            super::settings_appearance::appearance_screen(this, theme, cx).into_any_element()
+        }
+        SettingsScreen::Plugins => {
+            super::settings_plugins::plugins_screen(this, theme, cx).into_any_element()
+        }
     };
     h_flex()
         .id("settings-panel")
@@ -60,58 +106,38 @@ pub(super) fn settings_panel(
                         .text_color(t.text_primary)
                         .child("Settings"),
                 )
-                .children(
-                    [
-                        (
-                            SettingsScreen::Context,
-                            "Context",
-                            "When to compact a filling context window",
-                        ),
-                        (
-                            SettingsScreen::SystemPrompt,
-                            "System prompt",
-                            "Applied to every chat",
-                        ),
-                        (
-                            SettingsScreen::Defaults,
-                            "Defaults",
-                            "Effort, mode and load preset",
-                        ),
-                        (SettingsScreen::Models, "Models", "Models download folder"),
-                        (
-                            SettingsScreen::Mcp,
-                            "MCP",
-                            "Servers, Market and JSON import",
-                        ),
-                        (SettingsScreen::Ssh, "SSH", "Remote SSH hosts"),
-                    ]
-                    .into_iter()
-                    .map(|(target, label, sub)| {
-                        let selected = screen == target;
-                        div()
-                            .id(SharedString::from(format!("settings-nav-{label}")))
-                            .debug_selector(|| format!("settings-nav-{label}"))
-                            .role(Role::Button)
-                            .cursor_pointer()
-                            .rounded(px(theme.radius_interactive))
-                            .px_2p5()
-                            .py_1p5()
-                            .bg(if selected {
-                                t.surface_hover
-                            } else {
-                                gpui::transparent_black()
-                            })
-                            .child(
-                                v_flex()
-                                    .gap(px(1.0))
-                                    .child(div().text_sm().text_color(t.text_primary).child(label))
-                                    .child(div().text_xs().text_color(t.text_secondary).child(sub)),
-                            )
-                            .on_click(cx.listener(move |this, _event, _window, cx| {
-                                this.dispatch(Message::SetSettingsScreen(target), cx);
-                            }))
-                    }),
-                ),
+                .children(settings_nav_items().into_iter().map(|(target, label)| {
+                    let selected = screen == target;
+                    div()
+                        .id(SharedString::from(format!("settings-nav-{label}")))
+                        .debug_selector(move || format!("settings-nav-{label}"))
+                        .role(Role::Button)
+                        .cursor_pointer()
+                        .rounded(px(theme.radius_interactive))
+                        .px_2p5()
+                        .py_1p5()
+                        .bg(if selected {
+                            t.surface_hover
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("settings-nav-label-id-{label}")))
+                                .debug_selector(move || format!("settings-nav-label-{label}"))
+                                .text_sm()
+                                .font_weight(if selected {
+                                    FontWeight::BOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(t.text_primary)
+                                .child(label),
+                        )
+                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                            this.dispatch(Message::SetSettingsScreen(target), cx);
+                        }))
+                })),
         )
         .child(
             div()
@@ -121,12 +147,26 @@ pub(super) fn settings_panel(
                 .h_full()
                 .overflow_y_scroll()
                 .track_scroll(&this.settings_scroll)
+                .debug_selector(|| "settings-scroll".to_string())
                 .p_6()
-                .child(content),
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(theme.space_4))
+                        .child(
+                            div()
+                                .id("settings-screen-description")
+                                .debug_selector(|| "settings-screen-description".to_string())
+                                .text_sm()
+                                .text_color(t.text_secondary)
+                                .child(settings_screen_description(screen)),
+                        )
+                        .child(content),
+                ),
         )
 }
 
-fn section_card(title: &'static str, theme: &Theme) -> gpui::Div {
+pub(super) fn section_card(title: &'static str, theme: &Theme) -> gpui::Div {
     let t = theme.colors;
     v_flex()
         .w_full()
@@ -145,7 +185,7 @@ fn section_card(title: &'static str, theme: &Theme) -> gpui::Div {
         )
 }
 
-fn caption(text: &'static str, theme: &Theme) -> impl IntoElement {
+pub(super) fn caption(text: &'static str, theme: &Theme) -> impl IntoElement {
     div()
         .text_xs()
         .text_color(theme.colors.text_secondary)

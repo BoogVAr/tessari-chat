@@ -471,6 +471,10 @@ pub enum SettingsScreen {
     Models,
     /// SSH host registry and remote host settings.
     Ssh,
+    /// Appearance preferences (chat text size).
+    Appearance,
+    /// Plugins registry and marketplace management.
+    Plugins,
 }
 
 /// A write-tool call waiting for the user's decision (approvals dock).

@@ -77,6 +77,58 @@ impl Default for ComposerDefaults {
     }
 }
 
+/// Chat body text size preset for Appearance settings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatFontSize {
+    /// Compact text size.
+    Small,
+    /// Default body size (12 px, matching the prior fixed body size).
+    #[default]
+    Normal,
+    /// Larger text size.
+    Large,
+    /// Largest text size.
+    ExtraLarge,
+}
+
+impl ChatFontSize {
+    /// Body text size in logical pixels.
+    pub fn px(self) -> f32 {
+        match self {
+            Self::Small => 11.0,
+            Self::Normal => crate::tool_blocks::live::chat_body_font_size_px(),
+            Self::Large => 14.0,
+            Self::ExtraLarge => 16.0,
+        }
+    }
+
+    /// Human label on segmented chip.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Small => "Small",
+            Self::Normal => "Normal",
+            Self::Large => "Large",
+            Self::ExtraLarge => "Extra Large",
+        }
+    }
+
+    /// ASCII slug for element ids and debug selectors.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Small => "small",
+            Self::Normal => "normal",
+            Self::Large => "large",
+            Self::ExtraLarge => "extra_large",
+        }
+    }
+
+    /// All variants in display order.
+    pub fn all() -> [Self; 4] {
+        [Self::Small, Self::Normal, Self::Large, Self::ExtraLarge]
+    }
+}
+
 /// The whole app-settings row.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -99,6 +151,8 @@ pub struct AppSettings {
     pub last_model_path: String,
     /// Custom models download/library folder (`""` = default `<data root>/models`; never moves DB or skills).
     pub models_dir: String,
+    /// Chat body text size (Appearance -> Chat).
+    pub chat_font_size: ChatFontSize,
 }
 
 #[cfg(test)]
