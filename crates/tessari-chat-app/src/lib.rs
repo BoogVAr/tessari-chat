@@ -44,6 +44,16 @@ mod mcp_tool_prefs_tests;
 pub mod mcp_tools;
 #[cfg(test)]
 mod mcp_tools_tests;
+mod plugin_fs;
+mod plugin_git;
+#[cfg(test)]
+mod plugin_git_tests;
+mod plugin_install;
+#[cfg(test)]
+mod plugin_install_tests;
+mod plugin_market_install;
+mod plugin_marketplace;
+mod plugin_overview;
 pub mod runtime;
 #[cfg(test)]
 mod send_queue_stream_tests;

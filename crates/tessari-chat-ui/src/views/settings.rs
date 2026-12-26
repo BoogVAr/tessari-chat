@@ -166,7 +166,7 @@ pub(super) fn settings_panel(
         )
 }
 
-pub(super) fn section_card(title: &'static str, theme: &Theme) -> gpui::Div {
+pub(super) fn section_card(title: impl Into<SharedString>, theme: &Theme) -> gpui::Div {
     let t = theme.colors;
     v_flex()
         .w_full()
@@ -181,15 +181,15 @@ pub(super) fn section_card(title: &'static str, theme: &Theme) -> gpui::Div {
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.text_primary)
-                .child(title),
+                .child(title.into().to_string()),
         )
 }
 
-pub(super) fn caption(text: &'static str, theme: &Theme) -> impl IntoElement {
+pub(super) fn caption(text: impl Into<SharedString>, theme: &Theme) -> impl IntoElement {
     div()
         .text_xs()
         .text_color(theme.colors.text_secondary)
-        .child(text)
+        .child(text.into().to_string())
 }
 
 /// Context compaction policy (W-X5 feeds on these values).

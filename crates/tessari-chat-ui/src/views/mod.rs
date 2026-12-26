@@ -31,6 +31,10 @@ mod model_tab_views;
 mod models;
 mod monitor;
 mod page_tabs;
+#[cfg(test)]
+mod pg2p_plugins_window_tests;
+#[cfg(test)]
+mod plugins_window_store;
 mod root;
 mod search;
 mod search_options;
@@ -55,6 +59,10 @@ mod settings_mcp_market_inputs;
 mod settings_mcp_tools_panel;
 mod settings_models_dir;
 mod settings_plugins;
+mod settings_plugins_actions;
+mod settings_plugins_card;
+mod settings_plugins_forms;
+mod settings_plugins_widgets;
 mod settings_ssh;
 mod settings_ssh_add;
 mod settings_ssh_bridge;

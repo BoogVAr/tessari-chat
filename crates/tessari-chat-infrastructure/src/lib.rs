@@ -8,6 +8,7 @@ pub mod git_worktree;
 pub mod hf;
 pub mod mcp;
 pub mod models_discovery;
+pub mod plugins;
 pub mod server;
 pub mod skills;
 pub mod ssh_config;

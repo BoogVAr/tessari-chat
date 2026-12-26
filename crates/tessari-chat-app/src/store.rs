@@ -578,6 +578,7 @@ pub struct StorageStore {
     services: StorageServices,
     ssh_hosts: Option<tessari_chat_storage::ssh_hosts::SshHostService>,
     plugins_service: Option<tessari_chat_storage::plugins::PluginsService>,
+    plugins_root: PathBuf,
     ssh_config_path: Option<PathBuf>,
     ssh_transport: std::sync::Arc<dyn tessari_chat_infrastructure::ssh_transport::SshTransport>,
     /// Root of the installed engines (`<data root>/engines`).
@@ -796,11 +797,16 @@ impl StorageStore {
         let mcp_manager = Arc::new(crate::mcp_manager::McpManager::new(
             services.mcp_servers.clone(),
         ));
+        let plugins_root = engines_root
+            .parent()
+            .map(|p| p.join("plugins"))
+            .unwrap_or_else(|| PathBuf::from("plugins"));
         Self {
             mcp_manager,
             mcp_oauth_opener: Arc::new(open_mcp_oauth_browser),
             ssh_hosts: None,
             plugins_service: None,
+            plugins_root,
             ssh_config_path: None,
             ssh_transport: std::sync::Arc::new(
                 tessari_chat_infrastructure::ssh_transport::SystemSshTransport::default(),
@@ -841,6 +847,12 @@ impl StorageStore {
         plugins: tessari_chat_storage::plugins::PluginsService,
     ) -> Self {
         self.plugins_service = Some(plugins);
+        self
+    }
+
+    /// Overrides the home `plugins` directory (defaults to `<data root>/plugins`).
+    pub fn with_plugins_root(mut self, root: PathBuf) -> Self {
+        self.plugins_root = root;
         self
     }
 
@@ -1925,26 +1937,237 @@ impl ChatStore for StorageStore {
     async fn load_plugins(
         &self,
     ) -> std::result::Result<Vec<tessari_chat_ui::plugin_state::PluginItem>, String> {
-        let Some(svc) = &self.plugins_service else {
-            return Ok(Vec::new());
+        self.load_plugin_overview().await.map(|o| o.plugins)
+    }
+
+    async fn load_plugin_overview(
+        &self,
+    ) -> std::result::Result<tessari_chat_ui::plugin_state::PluginOverviewData, String> {
+        let Some(svc) = self.plugins_service.clone() else {
+            return Ok(tessari_chat_ui::plugin_state::PluginOverviewData::default());
         };
-        let rows = svc.list().await.map_err(|e| e.to_string())?;
-        Ok(rows
-            .into_iter()
-            .map(|r| tessari_chat_ui::plugin_state::PluginItem {
-                id: r.id,
-                name: r.name,
-                display_name: r.display_name,
-                description: r.description,
-                version: r.version,
-                origin: r.origin.as_str().to_string(),
-                plugin_dir: r.plugin_dir,
-                enabled: r.enabled,
-                is_git: r.git_root.is_some(),
-                trust_command_hooks: r.trust_command_hooks,
-                pending_capability_review: r.pending_capability_review,
-            })
-            .collect())
+        let settings = self.services.settings.clone();
+        let skills = self.services.skills.clone();
+        let root = self.plugins_root.clone();
+        crate::runtime::bridge(async move {
+            crate::plugin_overview::build_overview(&svc, &settings, &root, Some(&skills)).await
+        })
+        .await
+    }
+
+    async fn scan_plugins(
+        &self,
+    ) -> std::result::Result<tessari_chat_ui::plugin_state::PluginOverviewData, String> {
+        let Some(svc) = self.plugins_service.clone() else {
+            return Err("plugin registry unavailable".to_string());
+        };
+        let settings = self.services.settings.clone();
+        let skills = self.services.skills.clone();
+        let root = self.plugins_root.clone();
+        crate::runtime::bridge(async move {
+            crate::plugin_install::scan_plugins_home(&svc, &root).await?;
+            crate::plugin_overview::build_overview(&svc, &settings, &root, Some(&skills)).await
+        })
+        .await
+    }
+
+    async fn install_plugin_folder(
+        &self,
+        path: String,
+    ) -> std::result::Result<tessari_chat_ui::plugin_state::PluginOverviewData, String> {
+        let Some(svc) = self.plugins_service.clone() else {
+            return Err("plugin registry unavailable".to_string());
+        };
+        let settings = self.services.settings.clone();
+        let root = self.plugins_root.clone();
+        crate::runtime::bridge(async move {
+            crate::plugin_install::install_folder_copy(&svc, &settings, &root, &path).await
+        })
+        .await
+    }
+
+    async fn install_plugin_git(
+        &self,
+        url: String,
+        reference: Option<String>,
+    ) -> std::result::Result<tessari_chat_ui::plugin_state::PluginOverviewData, String> {
+        let Some(svc) = self.plugins_service.clone() else {
+            return Err("plugin registry unavailable".to_string());
+        };
+        let settings = self.services.settings.clone();
+        let root = self.plugins_root.clone();
+        crate::runtime::bridge(async move {
+            crate::plugin_install::install_plugin_git(
+                &svc,
+                &settings,
+                &root,
+                &url,
+                reference.as_deref(),
+            )
+            .await
+        })
+        .await
+    }
+
+    async fn register_external_plugin(
+        &self,
+        path: String,
+    ) -> std::result::Result<tessari_chat_ui::plugin_state::PluginOverviewData, String> {
+        let Some(svc) = self.plugins_service.clone() else {
+            return Err("plugin registry unavailable".to_string());
+        };
+        let settings = self.services.settings.clone();
+        let root = self.plugins_root.clone();
+        crate::runtime::bridge(async move {
+            crate::plugin_install::register_external_plugin(&svc, &settings, &root, &path).await
+        })
+        .await
+    }
+
+    async fn set_plugin_enabled(
+        &self,
+        id: String,
+        enabled: bool,
+    ) -> std::result::Result<tessari_chat_ui::plugin_state::PluginOverviewData, String> {
+        let Some(svc) = self.plugins_service.clone() else {
+            return Err("plugin registry unavailable".to_string());
+        };
+        let settings = self.services.settings.clone();
+        let root = self.plugins_root.clone();
+        crate::runtime::bridge(async move {
+            crate::plugin_install::set_plugin_enabled(&svc, &settings, &root, &id, enabled).await
+        })
+        .await
+    }
+
+    async fn remove_plugin(
+        &self,
+        id: String,
+    ) -> std::result::Result<tessari_chat_ui::plugin_state::PluginOverviewData, String> {
+        let Some(svc) = self.plugins_service.clone() else {
+            return Err("plugin registry unavailable".to_string());
+        };
+        let settings = self.services.settings.clone();
+        let root = self.plugins_root.clone();
+        crate::runtime::bridge(async move {
+            crate::plugin_install::remove_plugin(&svc, &settings, &root, &id).await
+        })
+        .await
+    }
+
+    async fn update_plugin_git(
+        &self,
+        id: String,
+    ) -> std::result::Result<tessari_chat_ui::plugin_state::PluginOverviewData, String> {
+        let Some(svc) = self.plugins_service.clone() else {
+            return Err("plugin registry unavailable".to_string());
+        };
+        let settings = self.services.settings.clone();
+        let root = self.plugins_root.clone();
+        crate::runtime::bridge(async move {
+            crate::plugin_install::update_plugin_git(&svc, &settings, &root, &id).await
+        })
+        .await
+    }
+
+    async fn add_marketplace(
+        &self,
+        source: String,
+    ) -> std::result::Result<tessari_chat_ui::plugin_state::PluginOverviewData, String> {
+        let Some(svc) = self.plugins_service.clone() else {
+            return Err("plugin registry unavailable".to_string());
+        };
+        let settings = self.services.settings.clone();
+        let root = self.plugins_root.clone();
+        crate::runtime::bridge(async move {
+            crate::plugin_marketplace::add_marketplace(&svc, &settings, &root, &source).await
+        })
+        .await
+    }
+
+    async fn update_marketplace(
+        &self,
+        name: String,
+    ) -> std::result::Result<tessari_chat_ui::plugin_state::PluginOverviewData, String> {
+        let Some(svc) = self.plugins_service.clone() else {
+            return Err("plugin registry unavailable".to_string());
+        };
+        let settings = self.services.settings.clone();
+        let root = self.plugins_root.clone();
+        crate::runtime::bridge(async move {
+            crate::plugin_marketplace::update_marketplace(&svc, &settings, &root, &name).await
+        })
+        .await
+    }
+
+    async fn remove_marketplace(
+        &self,
+        name: String,
+    ) -> std::result::Result<tessari_chat_ui::plugin_state::PluginOverviewData, String> {
+        let Some(svc) = self.plugins_service.clone() else {
+            return Err("plugin registry unavailable".to_string());
+        };
+        let settings = self.services.settings.clone();
+        let root = self.plugins_root.clone();
+        crate::runtime::bridge(async move {
+            crate::plugin_marketplace::remove_marketplace(&svc, &settings, &root, &name).await
+        })
+        .await
+    }
+
+    async fn install_marketplace_entry(
+        &self,
+        marketplace_name: String,
+        entry_name: String,
+    ) -> std::result::Result<tessari_chat_ui::plugin_state::PluginOverviewData, String> {
+        let Some(svc) = self.plugins_service.clone() else {
+            return Err("plugin registry unavailable".to_string());
+        };
+        let settings = self.services.settings.clone();
+        let root = self.plugins_root.clone();
+        crate::runtime::bridge(async move {
+            crate::plugin_marketplace::install_marketplace_entry(
+                &svc,
+                &settings,
+                &root,
+                &marketplace_name,
+                &entry_name,
+            )
+            .await
+        })
+        .await
+    }
+
+    async fn set_plugin_command_trust(
+        &self,
+        id: String,
+        trust: bool,
+    ) -> std::result::Result<tessari_chat_ui::plugin_state::PluginOverviewData, String> {
+        let Some(svc) = self.plugins_service.clone() else {
+            return Err("plugin registry unavailable".to_string());
+        };
+        let settings = self.services.settings.clone();
+        let root = self.plugins_root.clone();
+        crate::runtime::bridge(async move {
+            crate::plugin_install::set_plugin_command_trust(&svc, &settings, &root, &id, trust)
+                .await
+        })
+        .await
+    }
+
+    async fn apply_plugin_capability_update(
+        &self,
+        id: String,
+    ) -> std::result::Result<tessari_chat_ui::plugin_state::PluginOverviewData, String> {
+        let Some(svc) = self.plugins_service.clone() else {
+            return Err("plugin registry unavailable".to_string());
+        };
+        let settings = self.services.settings.clone();
+        let root = self.plugins_root.clone();
+        crate::runtime::bridge(async move {
+            crate::plugin_install::apply_plugin_capability_update(&svc, &settings, &root, &id).await
+        })
+        .await
     }
 
     async fn load_app_settings(&self) -> tessari_chat_ui::AppSettings {

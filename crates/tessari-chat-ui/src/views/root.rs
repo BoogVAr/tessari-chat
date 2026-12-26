@@ -410,6 +410,106 @@ pub trait ChatStore: Send + Sync {
     ) -> std::result::Result<Vec<crate::plugin_state::PluginItem>, String> {
         Ok(Vec::new())
     }
+    /// Loads plugins, marketplaces and active plugin commands in one snapshot.
+    async fn load_plugin_overview(
+        &self,
+    ) -> std::result::Result<crate::plugin_state::PluginOverviewData, String> {
+        Ok(crate::plugin_state::PluginOverviewData::default())
+    }
+    /// Re-scans home plugins folder and registered plugin folders, then returns snapshot.
+    async fn scan_plugins(
+        &self,
+    ) -> std::result::Result<crate::plugin_state::PluginOverviewData, String> {
+        Err("plugin scan is unavailable".to_string())
+    }
+    /// Copies a plugin folder into the home plugins directory and installs it.
+    async fn install_plugin_folder(
+        &self,
+        _path: String,
+    ) -> std::result::Result<crate::plugin_state::PluginOverviewData, String> {
+        Err("plugin install is unavailable".to_string())
+    }
+    /// Clones a git repository into the home plugins directory and installs it.
+    async fn install_plugin_git(
+        &self,
+        _url: String,
+        _reference: Option<String>,
+    ) -> std::result::Result<crate::plugin_state::PluginOverviewData, String> {
+        Err("plugin git install is unavailable".to_string())
+    }
+    /// Links an existing plugin folder in place without copying.
+    async fn register_external_plugin(
+        &self,
+        _path: String,
+    ) -> std::result::Result<crate::plugin_state::PluginOverviewData, String> {
+        Err("plugin link is unavailable".to_string())
+    }
+    /// Enables or disables a plugin master switch.
+    async fn set_plugin_enabled(
+        &self,
+        _id: String,
+        _enabled: bool,
+    ) -> std::result::Result<crate::plugin_state::PluginOverviewData, String> {
+        Err("plugin toggle is unavailable".to_string())
+    }
+    /// Removes (archives) a plugin registration without deleting files on disk.
+    async fn remove_plugin(
+        &self,
+        _id: String,
+    ) -> std::result::Result<crate::plugin_state::PluginOverviewData, String> {
+        Err("plugin remove is unavailable".to_string())
+    }
+    /// Runs `git pull` for a git-managed plugin and applies update review rules.
+    async fn update_plugin_git(
+        &self,
+        _id: String,
+    ) -> std::result::Result<crate::plugin_state::PluginOverviewData, String> {
+        Err("plugin update is unavailable".to_string())
+    }
+    /// Adds a marketplace from local path or git URL.
+    async fn add_marketplace(
+        &self,
+        _source: String,
+    ) -> std::result::Result<crate::plugin_state::PluginOverviewData, String> {
+        Err("marketplace add is unavailable".to_string())
+    }
+    /// Updates (pull or re-read) a marketplace.
+    async fn update_marketplace(
+        &self,
+        _name: String,
+    ) -> std::result::Result<crate::plugin_state::PluginOverviewData, String> {
+        Err("marketplace update is unavailable".to_string())
+    }
+    /// Removes a marketplace registration (keeps files on disk).
+    async fn remove_marketplace(
+        &self,
+        _name: String,
+    ) -> std::result::Result<crate::plugin_state::PluginOverviewData, String> {
+        Err("marketplace remove is unavailable".to_string())
+    }
+    /// Installs a plugin from a marketplace entry.
+    async fn install_marketplace_entry(
+        &self,
+        _marketplace_name: String,
+        _entry_name: String,
+    ) -> std::result::Result<crate::plugin_state::PluginOverviewData, String> {
+        Err("marketplace install is unavailable".to_string())
+    }
+    /// Enables or disables external command hook execution trust for a plugin.
+    async fn set_plugin_command_trust(
+        &self,
+        _id: String,
+        _trust: bool,
+    ) -> std::result::Result<crate::plugin_state::PluginOverviewData, String> {
+        Err("plugin trust toggle is unavailable".to_string())
+    }
+    /// Accepts updated plugin capabilities after review (clears review pause).
+    async fn apply_plugin_capability_update(
+        &self,
+        _id: String,
+    ) -> std::result::Result<crate::plugin_state::PluginOverviewData, String> {
+        Err("plugin capability review is unavailable".to_string())
+    }
     /// Lists masked MCP server configs and current health text.
     async fn mcp_list(
         &self,
@@ -672,6 +772,16 @@ pub struct RootView {
     pub(crate) models_dir_error: Option<String>,
     pub(crate) models_dir_busy: bool,
     pub(crate) plugin_items: Vec<crate::plugin_state::PluginItem>,
+    pub(crate) plugin_marketplaces: Vec<crate::plugin_state::MarketplaceItem>,
+    pub(crate) plugin_commands: Vec<crate::plugin_state::PluginCommandItem>,
+    pub(crate) plugins_tab: crate::plugin_state::PluginsTab,
+    pub(crate) plugins_error: Option<String>,
+    pub(crate) plugins_notice: Option<String>,
+    pub(crate) plugin_folder_input: gpui::Entity<gpui_component::input::InputState>,
+    pub(crate) plugin_git_url_input: gpui::Entity<gpui_component::input::InputState>,
+    pub(crate) plugin_git_ref_input: gpui::Entity<gpui_component::input::InputState>,
+    pub(crate) plugin_external_input: gpui::Entity<gpui_component::input::InputState>,
+    pub(crate) plugin_marketplace_input: gpui::Entity<gpui_component::input::InputState>,
     /// The loaded system prompt has not reached the Textarea yet (applied at
     /// render time, where the window is available).
     settings_prompt_dirty: bool,
@@ -926,6 +1036,31 @@ impl RootView {
             models_dir_error: None,
             models_dir_busy: false,
             plugin_items: Vec::new(),
+            plugin_marketplaces: Vec::new(),
+            plugin_commands: Vec::new(),
+            plugins_tab: crate::plugin_state::PluginsTab::default(),
+            plugins_error: None,
+            plugins_notice: None,
+            plugin_folder_input: cx.new(|cx| {
+                gpui_component::input::InputState::new(window, cx)
+                    .placeholder("Absolute path to plugin folder to copy")
+            }),
+            plugin_git_url_input: cx.new(|cx| {
+                gpui_component::input::InputState::new(window, cx)
+                    .placeholder("https://github.com/owner/plugin.git or file://...")
+            }),
+            plugin_git_ref_input: cx.new(|cx| {
+                gpui_component::input::InputState::new(window, cx)
+                    .placeholder("Optional branch or tag (empty = default)")
+            }),
+            plugin_external_input: cx.new(|cx| {
+                gpui_component::input::InputState::new(window, cx)
+                    .placeholder("Existing plugin folder path (linked in place)")
+            }),
+            plugin_marketplace_input: cx.new(|cx| {
+                gpui_component::input::InputState::new(window, cx)
+                    .placeholder("Marketplace folder, marketplace.json or git URL")
+            }),
             settings_prompt_dirty: false,
             rename_input,
             preset: LoadPreset::Balanced,
