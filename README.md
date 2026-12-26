@@ -49,6 +49,16 @@ To produce the macOS app bundle `target/Tessari Chat.app` (app name `Tessari Cha
 sh deploy/macos/build-app-bundle.sh
 ```
 
+To build a local installer disk image `target/Tessari-Chat-<version>.dmg` from source (the recipe rebuilds the release binary and `Tessari Chat.app` first):
+
+```sh
+just dmg
+# or directly after building the bundle:
+sh deploy/macos/build-dmg.sh
+```
+
+Open the `.dmg` and drag `Tessari Chat` into `Applications`. The local bundle is ad-hoc signed and **not** Apple-notarized; if macOS quarantines it, open it once via right-click **Open** in Finder.
+
 After pulling new commits, quit and reopen the app (or run `cargo run -p tessari-chat-app` again) so the window runs the freshly built binary. Full build notes are in [Development and data locations](docs/development.md).
 
 ## Usage

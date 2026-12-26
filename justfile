@@ -16,6 +16,10 @@ run: build
 bundle: release
     sh deploy/macos/build-app-bundle.sh
 
+# Build the local installable DMG image (implies release + bundle)
+dmg: bundle
+    sh deploy/macos/build-dmg.sh
+
 # Build the bundle and open it
 launch: bundle
     open "target/Tessari Chat.app"
