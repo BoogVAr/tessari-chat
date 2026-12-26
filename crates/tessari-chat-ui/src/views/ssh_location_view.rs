@@ -32,7 +32,7 @@ pub(crate) fn render_location_chip(
         .aria_label("Working location")
         .cursor_pointer()
         .flex_none()
-        .w(px(124.0))
+        .w(px(136.0))
         .h(px(24.0))
         .px_2()
         .rounded(px(theme.radius_interactive))
@@ -92,6 +92,9 @@ pub(crate) fn render_location_panel(
     let mut panel = v_flex()
         .id("ssh-location-panel")
         .debug_selector(|| "ssh-location-menu".to_string())
+        .absolute()
+        .bottom(px(theme.space_3 * 2.0 + theme.space_1))
+        .right_0()
         .w(px(380.0))
         .rounded(px(theme.radius_card))
         .border_1()
@@ -273,6 +276,11 @@ impl RootView {
     /// Toggles the `Local`/`Remote` location picker panel below `folder_bar`.
     pub(crate) fn ssh_toggle_location_picker(&mut self, cx: &mut Context<Self>) {
         let open = !self.ssh_ui.picker_open;
+        if open {
+            if let Some(cur) = self.state.composer_menu {
+                self.dispatch(crate::app::Message::ToggleComposerMenu(cur), cx);
+            }
+        }
         let effects = reduce_ssh_ui(&mut self.ssh_ui, SshUiMsg::PickerSetOpen(open));
         self.run_ssh_effects(effects, cx);
         cx.notify();

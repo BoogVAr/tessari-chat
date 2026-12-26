@@ -108,7 +108,7 @@ fn worktree_strategy_window_chip_default_local_and_menu_subtitles_and_non_overla
     );
     assert_eq!(
         view.read_with(vtc, |v, _| chip_label(&v.worktree_strategy)),
-        "Local"
+        "Local dir"
     );
     open_strategy_menu(&view, vtc);
     vtc.run_until_parked();
@@ -191,7 +191,7 @@ fn worktree_strategy_window_non_git_reason_exact_and_click_zero_create_calls(
     );
     assert_eq!(
         view.read_with(vtc, |v, _| chip_label(&v.worktree_strategy)),
-        "Local"
+        "Local dir"
     );
     assert_eq!(crate::app::sidebar_more_nav().len(), 5);
 }
@@ -286,7 +286,7 @@ fn worktree_strategy_window_git_scripted_failure_keeps_local_and_shows_error(
     );
     assert_eq!(
         view.read_with(vtc, |v, _| chip_label(&v.worktree_strategy)),
-        "Local"
+        "Local dir"
     );
     let err = view.read_with(vtc, |v, _| v.worktree_strategy.error.clone());
     assert!(

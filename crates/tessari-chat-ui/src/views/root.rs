@@ -712,6 +712,16 @@ pub struct RootView {
     pub(crate) server_tool_search_synced: String,
     /// Scroll handle of the conversation column (auto-stick to the bottom).
     pub(crate) messages_scroll: gpui::ScrollHandle,
+    pub(crate) active_model_scroll: gpui::ScrollHandle,
+    pub(crate) model_menu_scroll: gpui::ScrollHandle,
+    pub(crate) draft_menu_scroll: gpui::ScrollHandle,
+    pub(crate) context_menu_scroll: gpui::ScrollHandle,
+    pub(crate) settings_scroll: gpui::ScrollHandle,
+    pub(crate) mcp_tools_list_scroll: gpui::ScrollHandle,
+    pub(crate) user_question_scroll: gpui::ScrollHandle,
+    pub(crate) send_queue_list_scroll: gpui::ScrollHandle,
+    pub(crate) error_full_text_scroll: gpui::ScrollHandle,
+    pub(crate) palette_options_scroll: gpui::ScrollHandle,
     pub(crate) sidebar_marquee: crate::sidebar_marquee::MarqueeState,
     pub(crate) catalog_results_scroll: gpui::ScrollHandle,
     pub(crate) strata_variant_scroll: gpui::ScrollHandle,
@@ -940,6 +950,16 @@ impl RootView {
             server_search_synced: String::new(),
             server_tool_search_synced: String::new(),
             messages_scroll: gpui::ScrollHandle::default(),
+            active_model_scroll: gpui::ScrollHandle::default(),
+            model_menu_scroll: gpui::ScrollHandle::default(),
+            draft_menu_scroll: gpui::ScrollHandle::default(),
+            context_menu_scroll: gpui::ScrollHandle::default(),
+            settings_scroll: gpui::ScrollHandle::default(),
+            mcp_tools_list_scroll: gpui::ScrollHandle::default(),
+            user_question_scroll: gpui::ScrollHandle::default(),
+            send_queue_list_scroll: gpui::ScrollHandle::default(),
+            error_full_text_scroll: gpui::ScrollHandle::default(),
+            palette_options_scroll: gpui::ScrollHandle::default(),
             sidebar_marquee: crate::sidebar_marquee::MarqueeState::default(),
             catalog_results_scroll: gpui::ScrollHandle::default(),
             strata_variant_scroll: gpui::ScrollHandle::default(),
@@ -2741,6 +2761,7 @@ fn composer_bar(
                 &this.palette_search,
                 &rows,
                 this.palette_index,
+                &this.palette_options_scroll,
                 theme,
                 cx,
             ))
@@ -2976,12 +2997,32 @@ fn folder_bar(
                     this.pick_working_folder(cx);
                 })),
         )
-        .child(super::worktree_strategy_view::render_strategy_chip(
-            this, theme, cx,
-        ))
-        .child(super::ssh_location_view::render_location_chip(
-            this, theme, cx,
-        ))
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .child(super::worktree_strategy_view::render_strategy_chip(
+                    this, theme, cx,
+                ))
+                .children(
+                    (this.state.composer_menu == Some(crate::app::ComposerMenu::Strategy)).then(
+                        || super::worktree_strategy_view::render_strategy_menu(this, theme, cx),
+                    ),
+                ),
+        )
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .child(super::ssh_location_view::render_location_chip(
+                    this, theme, cx,
+                ))
+                .children(
+                    this.ssh_ui
+                        .picker_open
+                        .then(|| super::ssh_location_view::render_location_panel(this, theme, cx)),
+                ),
+        )
         .children(dir.map(|dir| {
             div()
                 .id("working-folder-open")
@@ -2996,11 +3037,7 @@ fn folder_bar(
                     this.open_working_folder(dir.clone(), cx);
                 }))
         }));
-    v_flex().w_full().child(row).children(
-        this.ssh_ui
-            .picker_open
-            .then(|| super::ssh_location_view::render_location_panel(this, theme, cx)),
-    )
+    row
 }
 
 impl RootView {
@@ -3282,9 +3319,8 @@ fn composer_menu(
         ComposerMenu::Attach => attach_menu(theme, cx),
         ComposerMenu::Effort => effort_menu(this, theme, cx),
         ComposerMenu::Mode => mode_menu(this, theme, cx),
-        ComposerMenu::Strategy => {
-            super::worktree_strategy_view::render_strategy_menu(this, theme, cx)
-        }
+        // Strategy menu renders anchored above its chip inside folder_bar.
+        ComposerMenu::Strategy => div().into_any_element(),
     }
 }
 
@@ -4363,6 +4399,12 @@ impl RootView {
                         .w_full()
                         .min_w(px(0.0))
                         .max_h(px(240.0))
+                        .track_scroll(&self.error_full_text_scroll)
+                        .on_scroll(
+                            |_: &gpui::ScrollEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+                                cx.stop_propagation();
+                            },
+                        )
                         .overflow_y_scroll()
                         .text_xs()
                         .text_color(t.error)

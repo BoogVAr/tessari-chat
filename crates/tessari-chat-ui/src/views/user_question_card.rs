@@ -27,6 +27,12 @@ pub(crate) fn render_user_question_card(
         .aria_label("Question from assistant")
         .w_full()
         .max_h(px(320.0))
+        .track_scroll(&view.user_question_scroll)
+        .on_scroll(
+            |_: &gpui::ScrollEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+                cx.stop_propagation();
+            },
+        )
         .overflow_y_scroll()
         .rounded(px(theme.radius_card))
         .border_1()

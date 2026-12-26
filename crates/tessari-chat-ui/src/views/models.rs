@@ -428,6 +428,7 @@ pub(super) fn active_model_panel(
         .flex_1()
         .h_full()
         .overflow_y_scroll()
+        .track_scroll(&this.active_model_scroll)
         .p_6()
         .gap(px(theme.space_4))
         .child(
@@ -980,6 +981,12 @@ fn model_menu(
         .id("model-menu")
         // Inline expansion under the select (bounded, scrollable): an
         // upward overlay ran off the window when the select sat high.
+        .track_scroll(&this.model_menu_scroll)
+        .on_scroll(
+            |_: &gpui::ScrollEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+                cx.stop_propagation();
+            },
+        )
         .max_h(px(190.0))
         .overflow_y_scroll()
         .rounded(px(theme.radius_card))
@@ -1082,6 +1089,12 @@ fn draft_menu(
     v_flex()
         .id("draft-menu")
         // Inline expansion under the select (bounded, scrollable).
+        .track_scroll(&this.draft_menu_scroll)
+        .on_scroll(
+            |_: &gpui::ScrollEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+                cx.stop_propagation();
+            },
+        )
         .max_h(px(190.0))
         .overflow_y_scroll()
         .rounded(px(theme.radius_card))
@@ -1280,6 +1293,12 @@ fn context_menu(
     let mut menu = v_flex()
         .id("context-menu")
         // Inline expansion under the select (bounded, scrollable).
+        .track_scroll(&this.context_menu_scroll)
+        .on_scroll(
+            |_: &gpui::ScrollEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+                cx.stop_propagation();
+            },
+        )
         .max_h(px(190.0))
         .overflow_y_scroll()
         .rounded(px(theme.radius_card))

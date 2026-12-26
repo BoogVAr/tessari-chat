@@ -121,7 +121,7 @@ fn sh4_window_folder_bar_remote_picker_validation_and_local_switch(cx: &mut Test
         });
         location_chip_label(target.as_ref(), &[])
     };
-    assert_eq!(chip_text, "Local");
+    assert_eq!(chip_text, "Local machine");
 }
 
 #[gpui::test]

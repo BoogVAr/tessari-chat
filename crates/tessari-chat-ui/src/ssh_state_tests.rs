@@ -247,7 +247,7 @@ fn sh4_reducer_status_text_non_color_and_delete_confirmation_flow() {
 #[test]
 fn sh4_reducer_location_picker_validates_absolute_dir_and_emits_exact_effects() {
     let mut st = SshUiState::default();
-    assert_eq!(location_chip_label(None, &st.hosts), "Local");
+    assert_eq!(location_chip_label(None, &st.hosts), "Local machine");
 
     assert_eq!(
         reduce_ssh_ui(&mut st, SshUiMsg::PickerSetOpen(true)),

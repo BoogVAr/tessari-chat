@@ -76,8 +76,8 @@ pub(crate) fn render_strategy_menu(
         .id("strategy-menu")
         .debug_selector(|| "strategy-menu".to_string())
         .absolute()
-        .bottom(px(168.0))
-        .left(px(12.0))
+        .bottom(px(theme.space_3 * 2.0 + theme.space_1))
+        .left_0()
         .w(px(280.0))
         .flex_none()
         .rounded(px(theme.radius_card))
@@ -251,6 +251,11 @@ impl RootView {
         self.sync_worktree_strategy_from_chat();
         self.dispatch(Message::ToggleComposerMenu(ComposerMenu::Strategy), cx);
         if self.state.composer_menu == Some(ComposerMenu::Strategy) {
+            let effects = crate::ssh_state::reduce_ssh_ui(
+                &mut self.ssh_ui,
+                crate::ssh_state::SshUiMsg::PickerSetOpen(false),
+            );
+            self.run_ssh_effects(effects, cx);
             self.strategy_check_git_eligibility(cx);
         }
         cx.notify();

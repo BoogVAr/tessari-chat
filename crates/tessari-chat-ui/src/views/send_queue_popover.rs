@@ -212,6 +212,7 @@ fn render_pill(
 
 fn render_card(
     items: &[QueuedItem],
+    scroll_handle: &gpui::ScrollHandle,
     theme: &crate::theme::Theme,
     cx: &mut Context<RootView>,
 ) -> gpui::AnyElement {
@@ -297,6 +298,12 @@ fn render_card(
                         .id("send-queue-list")
                         .w_full()
                         .max_h(px(popover_max_height_px()))
+                        .track_scroll(scroll_handle)
+                        .on_scroll(
+                            |_: &gpui::ScrollEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+                                cx.stop_propagation();
+                            },
+                        )
                         .overflow_y_scroll()
                         .gap(px(theme.space_1))
                         .children(rows),
@@ -322,6 +329,6 @@ pub(crate) fn render_send_queue_area(
     if this.send_queue.collapsed() {
         Some(render_pill(items.len(), theme, cx))
     } else {
-        Some(render_card(&items, theme, cx))
+        Some(render_card(&items, &this.send_queue_list_scroll, theme, cx))
     }
 }

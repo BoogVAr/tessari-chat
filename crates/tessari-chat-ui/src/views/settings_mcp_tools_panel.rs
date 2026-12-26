@@ -265,6 +265,12 @@ pub(super) fn mcp_tools_section(
         .items_start()
         .gap(px(theme.space_1))
         .max_h(px(240.0))
+        .track_scroll(&this.mcp_tools_list_scroll)
+        .on_scroll(
+            |_: &gpui::ScrollEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+                cx.stop_propagation();
+            },
+        )
         .overflow_y_scroll();
     for (idx, tool) in this.mcp_tool_panel.tools.iter().enumerate() {
         let enabled = this.mcp_tool_panel.is_tool_enabled(tool);

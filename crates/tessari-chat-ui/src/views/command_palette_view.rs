@@ -17,6 +17,7 @@ pub(crate) fn render_command_palette(
     search_input: &Entity<InputState>,
     rows: &[(String, String, &'static str)],
     selected_index: usize,
+    scroll_handle: &gpui::ScrollHandle,
     theme: &Theme,
     cx: &mut Context<RootView>,
 ) -> gpui::AnyElement {
@@ -104,6 +105,12 @@ pub(crate) fn render_command_palette(
         .id("command-palette-options")
         .w_full()
         .max_h(px(200.0))
+        .track_scroll(scroll_handle)
+        .on_scroll(
+            |_: &gpui::ScrollEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+                cx.stop_propagation();
+            },
+        )
         .overflow_y_scroll()
         .py(px(2.0))
         .children(options);

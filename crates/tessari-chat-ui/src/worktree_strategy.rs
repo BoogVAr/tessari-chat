@@ -105,7 +105,7 @@ pub fn chip_label(state: &StrategyUiState) -> &'static str {
         return "Preparing...";
     }
     match state.strategy {
-        ExecutionStrategy::Local => "Local",
+        ExecutionStrategy::Local => "Local dir",
         ExecutionStrategy::Worktree => "Worktree",
     }
 }

@@ -161,7 +161,7 @@ pub fn candidate_subtitle(c: &SshConfigCandidate) -> String {
 /// Chip label on the chat folder bar for current location choice.
 pub fn location_chip_label(target: Option<&RemoteTarget>, hosts: &[SshHost]) -> String {
     match target {
-        None => "Local".to_string(),
+        None => "Local machine".to_string(),
         Some(rt) => match hosts.iter().find(|h| h.id == rt.host_id) {
             Some(h) => format!("Remote: {}", h.name),
             None => "Remote".to_string(),

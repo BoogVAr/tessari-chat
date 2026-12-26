@@ -11,7 +11,7 @@ use crate::worktree_strategy::{
 fn worktree_strategy_default_is_local_and_chip_label() {
     let s = StrategyUiState::default();
     assert_eq!(s.strategy, ExecutionStrategy::Local);
-    assert_eq!(chip_label(&s), "Local");
+    assert_eq!(chip_label(&s), "Local dir");
     assert!(!s.pending);
     assert!(s.error.is_none());
     assert_eq!(s.worktree_dir, None);
@@ -71,7 +71,7 @@ fn worktree_strategy_non_git_select_worktree_ignored_zero_effects() {
         assert!(eff.is_empty(), "non-git click must emit 0 effects: {eff:?}");
         assert_eq!(s.strategy, ExecutionStrategy::Local);
         assert!(!s.pending);
-        assert_eq!(chip_label(&s), "Local");
+        assert_eq!(chip_label(&s), "Local dir");
     }
 }
 
@@ -136,7 +136,7 @@ fn worktree_strategy_failure_preserves_prior_strategy_and_sets_error_text() {
         err.contains("Local") && (err.contains("try") || err.contains("retry")),
         "error gives next step: {err}"
     );
-    assert_eq!(chip_label(&s), "Local");
+    assert_eq!(chip_label(&s), "Local dir");
 }
 
 #[test]
@@ -149,7 +149,7 @@ fn worktree_strategy_switch_back_local_updates_chip_keeps_worktree_dir() {
     s.worktree_dir = Some("/tmp/wt-kept".to_string());
     let eff = reduce_strategy(&mut s, StrategyMsg::SelectLocal);
     assert_eq!(s.strategy, ExecutionStrategy::Local);
-    assert_eq!(chip_label(&s), "Local");
+    assert_eq!(chip_label(&s), "Local dir");
     assert_eq!(s.worktree_dir.as_deref(), Some("/tmp/wt-kept"));
     assert_eq!(eff, vec![StrategyEffect::SetLocal]);
 }

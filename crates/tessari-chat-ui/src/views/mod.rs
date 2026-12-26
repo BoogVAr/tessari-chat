@@ -89,3 +89,9 @@ pub(crate) mod ssh_window_store;
 #[cfg(test)]
 pub(crate) mod strategy_window_store;
 pub(crate) mod worktree_strategy_view;
+
+#[cfg(test)]
+mod ui_scroll_isolation_window_tests;
+
+#[cfg(test)]
+mod composer_popover_window_tests;

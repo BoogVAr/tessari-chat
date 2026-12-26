@@ -120,6 +120,7 @@ pub(super) fn settings_panel(
                 .min_w_0()
                 .h_full()
                 .overflow_y_scroll()
+                .track_scroll(&this.settings_scroll)
                 .p_6()
                 .child(content),
         )
