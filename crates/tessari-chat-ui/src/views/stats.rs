@@ -1,6 +1,8 @@
 //! Header stats: live throughput and context occupancy figures (top row).
 
-use gpui::{div, px, AnyElement, FontWeight, IntoElement, ParentElement, Styled};
+use gpui::{
+    div, px, AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled,
+};
 use gpui_component::h_flex;
 
 use crate::app::AppState;
@@ -31,21 +33,16 @@ pub(super) fn top_bar_stats(state: &AppState, theme: &Theme) -> AnyElement {
                 .child(format!("{tok_per_second:.1} tok/s")),
         );
     }
-    if let Some(window) = state.context_window.filter(|window| *window > 0) {
-        let used = state
-            .streaming
-            .as_ref()
-            .map(|reply| reply.prompt_tokens.saturating_add(reply.tokens))
-            .or_else(|| {
-                state
-                    .last_usage
-                    .map(|(prompt, completion)| prompt.saturating_add(completion))
-            })
-            .unwrap_or(0);
+    if let (Some(window), Some((used, _estimated))) = (
+        state.context_window.filter(|window| *window > 0),
+        state.context_occupancy(),
+    ) {
         // Display-only ratio for the capacity bar: precision beyond f32 is meaningless here.
         let fraction = (used as f32 / window as f32).clamp(0.0, 1.0);
         row = row.child(
             h_flex()
+                .id("top-bar-context-meter")
+                .debug_selector(|| "top-bar-context-meter".to_string())
                 .gap(px(2.0))
                 .items_center()
                 .child(div().text_xs().text_color(t.text_secondary).child(format!(
@@ -61,6 +58,8 @@ pub(super) fn top_bar_stats(state: &AppState, theme: &Theme) -> AnyElement {
                         .bg(t.border)
                         .child(
                             div()
+                                .id("top-bar-context-bar-fill")
+                                .debug_selector(|| "top-bar-context-bar-fill".to_string())
                                 .h(px(4.0))
                                 .w(px(fraction * 60.0))
                                 .rounded(px(2.0))

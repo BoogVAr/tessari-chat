@@ -1,6 +1,8 @@
 //! tessari-chat UI: GPUI views over the typed application state.
 
 mod error;
+#[cfg(test)]
+mod issue3_tps_tests;
 pub mod theme;
 pub mod views;
 

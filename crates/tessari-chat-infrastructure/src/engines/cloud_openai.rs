@@ -37,12 +37,18 @@ struct CloudTool<'a> {
     function: CloudToolFunction<'a>,
 }
 
-/// Cloud chat body without local-only `stream_options`, `chat_template_kwargs` or sampling fields.
+#[derive(Serialize)]
+struct CloudStreamOptions {
+    include_usage: bool,
+}
+
+/// Cloud chat body with OpenAI `stream_options.include_usage` and without local-only `chat_template_kwargs` or sampling fields.
 #[derive(Serialize)]
 struct CloudChatBody<'a> {
     model: &'a str,
     messages: Vec<WireMessage>,
     stream: bool,
+    stream_options: CloudStreamOptions,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<CloudTool<'a>>,
 }
@@ -127,6 +133,9 @@ pub(crate) fn build_openai_body_json(
         model: model_id,
         messages,
         stream: true,
+        stream_options: CloudStreamOptions {
+            include_usage: true,
+        },
         tools,
     };
     serde_json::to_vec(&body).map_err(|e| {

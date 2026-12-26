@@ -46,6 +46,8 @@ mod cloud_models_loopback_tests;
 #[cfg(test)]
 mod cloud_models_tests;
 #[cfg(test)]
+mod cloud_openai_kimi_issue3_tests;
+#[cfg(test)]
 mod cloud_openai_loopback_tests;
 #[cfg(test)]
 mod cloud_openai_tests;

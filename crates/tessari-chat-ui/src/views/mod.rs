@@ -23,6 +23,8 @@ mod ext_tools_window_tests;
 mod fake_cloud_store;
 #[cfg(test)]
 mod fake_store_fixtures;
+#[cfg(test)]
+mod issue3_context_window_tests;
 mod launch_cloud_tab;
 #[cfg(test)]
 mod launch_cloud_window_tests;

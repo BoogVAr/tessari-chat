@@ -11,6 +11,8 @@ pub(crate) mod cloud_bridge;
 #[cfg(test)]
 mod cloud_bridge_tests;
 #[cfg(test)]
+mod cloud_context_window_issue3_tests;
+#[cfg(test)]
 mod cloud_engine_guard_tests;
 #[cfg(test)]
 mod cloud_engine_store_tests;

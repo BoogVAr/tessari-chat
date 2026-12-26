@@ -101,8 +101,14 @@ fn cloud_openai_body_binds_model_and_omits_sampling_and_thinking_fields() {
     let v: Value = serde_json::from_str(&raw).unwrap_or_else(|e| panic!("json: {e}"));
     assert_eq!(v.get("model").and_then(Value::as_str), Some("kimi-k2"));
     assert_eq!(v.get("stream").and_then(Value::as_bool), Some(true));
+    assert_eq!(
+        v.get("stream_options")
+            .and_then(|s| s.get("include_usage"))
+            .and_then(Value::as_bool),
+        Some(true),
+        "OpenAI-compatible cloud body requests top-level streaming usage: {raw}"
+    );
     for forbidden in [
-        "stream_options",
         "chat_template_kwargs",
         "temperature",
         "top_p",

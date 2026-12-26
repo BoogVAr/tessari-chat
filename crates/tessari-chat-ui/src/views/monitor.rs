@@ -145,14 +145,8 @@ pub(super) fn monitor_panel(
         .map(|reply| reply.tokens_per_second(now_millis()));
     let used = this
         .state
-        .streaming
-        .as_ref()
-        .map(|reply| reply.prompt_tokens.saturating_add(reply.tokens))
-        .or_else(|| {
-            this.state
-                .last_usage
-                .map(|(prompt, completion)| prompt.saturating_add(completion))
-        })
+        .context_occupancy()
+        .map(|(used, _estimated)| used)
         .unwrap_or(0);
 
     v_flex()

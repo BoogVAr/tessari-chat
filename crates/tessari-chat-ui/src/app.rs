@@ -201,8 +201,8 @@ pub struct AppState {
     /// Session token totals (prompt, completion) for the current chat.
     pub session_tokens: (u64, u64),
     /// Stats of the most recent finished reply: (tokens, tok/s, elapsed ms).
-    /// Final stats of the last finished reply: (visible tokens, tok/s of
-    /// visible tokens, elapsed ms, reasoning tokens kept apart).
+    /// Final stats of the last finished reply: (total output tokens, active-gen
+    /// tok/s, active generation elapsed ms, reasoning tokens kept apart).
     pub last_reply_stats: Option<(u64, f64, i64, u64)>,
     /// tok/s of the most recent finished reply (top bar figure after close).
     pub last_tok_per_second: Option<f64>,
@@ -522,15 +522,16 @@ pub struct StreamingReply {
     pub tokens: u64,
     /// Prompt tokens reported by the engine.
     pub prompt_tokens: u64,
-    /// Reasoning tokens reported inside the completion count — kept apart
-    /// so the visible-token stats and tok/s stay honest.
+    /// Reasoning tokens reported inside the completion count - kept apart
+    /// as the reasoning sub-count in reply stats (output tokens already include them).
     pub reasoning_tokens: u64,
-    /// Stream started at (for tok/s).
+    /// Active-generation timeline anchor in epoch ms: advanced by each completed
+    /// tool-wait pause duration on resume so `now - started_millis` excludes tool waits.
     pub started_millis: i64,
-    /// First/last VISIBLE token timestamps: tok/s is metered over this
-    /// window (pure generation speed, comparable to the Strata app), not
-    /// over the whole reply — reasoning pauses and tool rounds would
-    /// otherwise drag a 40 tok/s engine down to a misleading ~5.
+    /// Active-generation stopwatch state: `Some` while the model is generating
+    /// (from `ReplyStarted` / resumed on generation deltas), `None` while paused
+    /// for tool execution (after `ReplyTool`); `last_token_millis` then holds the
+    /// pause-begin timestamp so tok/s stays frozen during tool runs.
     pub first_token_millis: Option<i64>,
     pub last_token_millis: i64,
     /// Tools the model called during this reply.
@@ -575,17 +576,44 @@ impl StreamingReply {
             .unwrap_or("")
     }
 
-    /// Throughput of VISIBLE tokens over the active generation window
-    /// (first → last visible token; 100 ms floor so a one-token reply
-    /// doesn't divide by zero). Reasoning time and tool rounds are outside
-    /// the window — this is the generation speed figure, not a wall-clock
-    /// average over the whole reply.
-    pub fn tokens_per_second(&self, now_millis: i64) -> f64 {
-        let window_ms = match self.first_token_millis {
-            Some(first) => self.last_token_millis.saturating_sub(first).max(100),
-            None => now_millis.saturating_sub(self.started_millis).max(1),
+    /// Marks active model generation at `now_millis`: opens a generation span
+    /// (folding any elapsed tool-wait pause into `started_millis`) or keeps the
+    /// current active span running on a non-empty content delta.
+    pub fn note_generation_activity_at(&mut self, now_millis: i64) {
+        if self.first_token_millis.is_none() {
+            let pause_ms = now_millis.saturating_sub(self.last_token_millis).max(0);
+            self.started_millis = self.started_millis.saturating_add(pause_ms);
+            self.first_token_millis = Some(now_millis);
+        }
+        self.last_token_millis = now_millis;
+    }
+
+    /// Pauses active generation accounting for tool execution at `now_millis`;
+    /// no-op when already paused so the frozen window never shifts.
+    pub fn note_tool_wait_start_at(&mut self, now_millis: i64) {
+        if self.first_token_millis.is_some() {
+            self.last_token_millis = now_millis;
+            self.first_token_millis = None;
+        }
+    }
+
+    fn active_generation_ms(&self, now_millis: i64) -> i64 {
+        let span = match self.first_token_millis {
+            Some(_) => now_millis.saturating_sub(self.started_millis),
+            None => self.last_token_millis.saturating_sub(self.started_millis),
         };
-        self.visible_tokens() as f64 / (window_ms as f64 / 1000.0)
+        span.max(0)
+    }
+
+    /// Output tokens per second of active model generation time, excluding tool
+    /// execution pauses (100 ms floor). Numerator is `self.tokens` - total output
+    /// tokens including reasoning (reported completion plus unreported text and
+    /// reasoning estimates) - the same basis as the displayed token count.
+    pub fn tokens_per_second(&self, now_millis: i64) -> f64 {
+        let window_ms = self.active_generation_ms(now_millis).max(100);
+        let tokens_u32 = u32::try_from(self.tokens).unwrap_or(u32::MAX);
+        let ms_u32 = u32::try_from(window_ms).unwrap_or(u32::MAX);
+        f64::from(tokens_u32) / (f64::from(ms_u32) / 1000.0)
     }
 }
 
@@ -930,6 +958,31 @@ fn nearest_effort(current: ComposerEffort, levels: &[String]) -> ComposerEffort 
 }
 
 impl AppState {
+    /// Context occupancy (used tokens, estimated flag) against a positive
+    /// `context_window`: latest reported prompt/input tokens (or prior session
+    /// prompt / local estimate before first usage). Never mixes cumulative
+    /// multi-round completion tokens into occupancy. Shared by bottom meter,
+    /// top bar and Monitor context card.
+    pub fn context_occupancy(&self) -> Option<(u64, bool)> {
+        self.context_window.filter(|w| *w > 0)?;
+        Some(if let Some(reply) = self.streaming.as_ref() {
+            if reply.prompt_tokens > 0 {
+                (reply.prompt_tokens, false)
+            } else if self.session_tokens.0 > 0 {
+                (self.session_tokens.0, false)
+            } else {
+                let est = crate::tool_blocks::live::estimate_tokens(&reply.text)
+                    .saturating_add(crate::tool_blocks::live::estimate_tokens(&reply.reasoning))
+                    .max(1);
+                (est, true)
+            }
+        } else if let Some((p, _)) = self.last_usage {
+            (p, false)
+        } else {
+            (self.session_tokens.0.max(1), self.session_tokens.0 == 0)
+        })
+    }
+
     /// Applies a transition (deterministic, testable without a renderer).
     pub fn update(&mut self, message: Message) {
         match message {
@@ -1356,6 +1409,7 @@ impl AppState {
             Message::SelectSkillsTab(tab) => self.skills_tab = tab,
             Message::ReplyStarted => {
                 self.context_notice = None;
+                let now = now_millis();
                 self.streaming = Some(StreamingReply {
                     text: String::new(),
                     reasoning: String::new(),
@@ -1365,9 +1419,9 @@ impl AppState {
                     tokens: 0,
                     prompt_tokens: 0,
                     reasoning_tokens: 0,
-                    started_millis: now_millis(),
-                    first_token_millis: None,
-                    last_token_millis: 0,
+                    started_millis: now,
+                    first_token_millis: Some(now),
+                    last_token_millis: now,
                     tools_used: Vec::new(),
                     live_drafts: Vec::new(),
                     tasks: Vec::new(),
@@ -1383,12 +1437,9 @@ impl AppState {
             Message::ReplyToken { delta } => {
                 if let Some(reply) = &mut self.streaming {
                     let now = now_millis();
-                    if reply.first_token_millis.is_none() {
-                        reply.first_token_millis = Some(now);
-                    }
-                    reply.last_token_millis = now;
                     reply.text.push_str(&delta);
                     if !delta.is_empty() {
+                        reply.note_generation_activity_at(now);
                         match reply.live_segments.last_mut() {
                             Some(crate::tool_blocks::live::LiveSegment::Text { text, .. }) => {
                                 text.push_str(&delta);
@@ -1408,6 +1459,7 @@ impl AppState {
                 if let Some(reply) = &mut self.streaming {
                     reply.reasoning.push_str(&delta);
                     if !delta.is_empty() {
+                        reply.note_generation_activity_at(now_millis());
                         match reply.live_segments.last_mut() {
                             Some(crate::tool_blocks::live::LiveSegment::Thinking {
                                 text, ..
@@ -1436,6 +1488,7 @@ impl AppState {
                 arguments,
             } => {
                 if let Some(reply) = &mut self.streaming {
+                    reply.note_tool_wait_start_at(now_millis());
                     let line = if target.is_empty() {
                         name.clone()
                     } else {
@@ -1578,15 +1631,13 @@ impl AppState {
                 // The worker persisted the full reply through the store;
                 // the ephemeral buffer simply closes. Its final throughput
                 // and totals stay visible under the message list.
-                if let Some(reply) = &self.streaming {
-                    let elapsed = now_millis().saturating_sub(reply.started_millis);
-                    self.last_tok_per_second = Some(reply.tokens_per_second(now_millis()));
-                    self.last_reply_stats = Some((
-                        reply.visible_tokens(),
-                        reply.tokens_per_second(now_millis()),
-                        elapsed,
-                        reply.reasoning_tokens,
-                    ));
+                if let Some(reply) = &mut self.streaming {
+                    let now = now_millis();
+                    let tps = reply.tokens_per_second(now);
+                    let active_ms = reply.active_generation_ms(now).max(0);
+                    self.last_tok_per_second = Some(tps);
+                    self.last_reply_stats =
+                        Some((reply.tokens, tps, active_ms, reply.reasoning_tokens));
                 }
                 self.streaming = None;
                 self.pending_user = None;
@@ -1767,10 +1818,9 @@ mod tests {
         let reply = state.streaming.as_ref().unwrap();
         assert_eq!(reply.text, "hello");
         assert_eq!(reply.tokens, 2);
-        // tok/s is metered over the first→last visible-token window (with a
-        // 100 ms floor), NOT the whole reply: two tokens inside one instant
-        // window give 2 / 0.1 s = 20 tok/s regardless of the 1 s wall clock.
-        assert_eq!(reply.tokens_per_second(reply.started_millis + 1000), 20.0);
+        // ISSUE-20261226-3: tok/s is total output tokens over active generation
+        // time (span open from ReplyStarted to now): 2 tokens over 1.0 s = 2.0.
+        assert_eq!(reply.tokens_per_second(reply.started_millis + 1000), 2.0);
         state.update(Message::ReplyFinished);
         assert!(state.streaming.is_none());
     }

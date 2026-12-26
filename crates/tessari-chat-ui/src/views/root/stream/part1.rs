@@ -224,25 +224,7 @@ impl RootView {
         }
 
         if let Some(window) = self.state.context_window.filter(|w| *w > 0) {
-            let (used, estimated) = if let Some(reply) = self.state.streaming.as_ref() {
-                if reply.prompt_tokens > 0 {
-                    (reply.prompt_tokens, false)
-                } else if self.state.session_tokens.0 > 0 {
-                    (self.state.session_tokens.0, false)
-                } else {
-                    let est = crate::tool_blocks::live::estimate_tokens(&reply.text)
-                        .saturating_add(crate::tool_blocks::live::estimate_tokens(&reply.reasoning))
-                        .max(1);
-                    (est, true)
-                }
-            } else if let Some((p, _)) = self.state.last_usage {
-                (p, false)
-            } else {
-                (
-                    self.state.session_tokens.0.max(1),
-                    self.state.session_tokens.0 == 0,
-                )
-            };
+            let (used, estimated) = self.state.context_occupancy().unwrap_or((0, true));
             let pct = (used.saturating_mul(100) / window.max(1)).min(100);
             let used_str = if estimated {
                 format!("~{}", format_count(used))

@@ -126,8 +126,12 @@ async fn openai_paths_headers_bound_model_and_thinking_off() {
             "wire model is bound model_id, never label"
         );
         assert!(
-            !raw.contains("chat_template_kwargs") && !raw.contains("stream_options"),
-            "thinking_off extras omitted: {raw}"
+            !raw.contains("chat_template_kwargs")
+                && v.get("stream_options")
+                    .and_then(|s| s.get("include_usage"))
+                    .and_then(Value::as_bool)
+                    == Some(true),
+            "local-only thinking_off extras omitted while include_usage requested: {raw}"
         );
     }
 }

@@ -96,7 +96,10 @@ impl RootView {
             _ => None,
         };
         let entered_server = matches!(&message, Message::Nav(crate::app::NavSection::Server));
-        let model_loaded = matches!(&message, Message::ModelLoadFinished(_));
+        let engine_changed = matches!(
+            &message,
+            Message::ModelLoadFinished(_) | Message::EngineLabel(_)
+        );
         let strategy_sync = matches!(
             &message,
             Message::ChatsLoaded(_)
@@ -128,7 +131,7 @@ impl RootView {
         if entered_server {
             self.enter_server_page(cx);
         }
-        if model_loaded {
+        if engine_changed {
             self.refresh_context_window(cx);
         }
         if let Some(tab) = selected_catalog_tab {
