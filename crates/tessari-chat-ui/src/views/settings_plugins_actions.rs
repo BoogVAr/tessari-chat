@@ -27,6 +27,13 @@ pub(crate) enum PluginActionRequest {
     ToggleMcpItem(String, String, bool),
 }
 
+/// Local folder purpose for native directory picker on Add plugin forms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PluginFolderChoice {
+    InstallCopy,
+    LinkExternal,
+}
+
 impl PluginActionRequest {
     fn opens_installed_tab(&self) -> bool {
         matches!(
@@ -69,6 +76,79 @@ impl RootView {
             });
         })
         .detach();
+    }
+
+    /// Opens the native single-directory picker for a folder plugin action.
+    pub(crate) fn choose_plugin_folder(
+        &mut self,
+        kind: PluginFolderChoice,
+        cx: &mut Context<Self>,
+    ) {
+        let prompt_text = match kind {
+            PluginFolderChoice::InstallCopy => "Choose a plugin folder to install",
+            PluginFolderChoice::LinkExternal => "Choose a plugin folder to link",
+        };
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(prompt_text.into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let picked = match receiver.await {
+                Ok(Ok(Some(mut paths))) => paths.pop(),
+                _ => None,
+            };
+            if let Some(path) = picked {
+                let raw = path.to_string_lossy().into_owned();
+                let _ = this.update(&mut *cx, |v, cx| {
+                    match kind {
+                        PluginFolderChoice::InstallCopy => {
+                            v.plugin_install_folder_selected = Some(raw);
+                        }
+                        PluginFolderChoice::LinkExternal => {
+                            v.plugin_link_folder_selected = Some(raw);
+                        }
+                    }
+                    v.plugins_error = None;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Dispatches folder install/link for the chosen folder, or shows non-color error when none chosen.
+    pub(crate) fn confirm_chosen_plugin_folder(
+        &mut self,
+        kind: PluginFolderChoice,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = match kind {
+            PluginFolderChoice::InstallCopy => self.plugin_install_folder_selected.clone(),
+            PluginFolderChoice::LinkExternal => self.plugin_link_folder_selected.clone(),
+        };
+        match selected.filter(|p| !p.trim().is_empty()) {
+            Some(path) => {
+                let req = match kind {
+                    PluginFolderChoice::InstallCopy => PluginActionRequest::InstallFolder(path),
+                    PluginFolderChoice::LinkExternal => PluginActionRequest::LinkExternal(path),
+                };
+                self.run_plugin_action(req, cx);
+            }
+            None => {
+                self.plugins_error = Some(
+                    match kind {
+                        PluginFolderChoice::InstallCopy => {
+                            "Choose a plugin folder to install first"
+                        }
+                        PluginFolderChoice::LinkExternal => "Choose a plugin folder to link first",
+                    }
+                    .to_string(),
+                );
+                cx.notify();
+            }
+        }
     }
 
     /// Runs a plugin/marketplace store operation and refreshes state from its result.
@@ -138,6 +218,15 @@ impl RootView {
                 match result {
                     Ok(ov) => {
                         v.apply_plugin_overview(&ov);
+                        match &req {
+                            PluginActionRequest::InstallFolder(_) => {
+                                v.plugin_install_folder_selected = None;
+                            }
+                            PluginActionRequest::LinkExternal(_) => {
+                                v.plugin_link_folder_selected = None;
+                            }
+                            _ => {}
+                        }
                         if switch_tab {
                             v.plugins_tab = PluginsTab::Installed;
                         }

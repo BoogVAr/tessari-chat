@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use gpui::{
-    div, px, Context, FontWeight, InteractiveElement, ParentElement, Role,
-    StatefulInteractiveElement, Styled,
+    div, px, Context, FontWeight, InteractiveElement, ParentElement, StatefulInteractiveElement,
+    Styled,
 };
 use gpui_component::{h_flex, v_flex};
 
@@ -133,26 +133,18 @@ pub(super) fn plugin_blocks_view(
                             .child(format!("Plugin: {plugin_name} | {status}")),
                     )
                     .child(
-                        div()
-                            .id(format!("plugin-skill-toggle-{}", s.id))
-                            .role(Role::Button)
-                            .aria_label(format!("{toggle_label} {}", s.name))
-                            .cursor_pointer()
-                            .rounded(px(theme.radius_interactive))
-                            .border_1()
-                            .border_color(t.border)
-                            .px_2()
-                            .py_1()
-                            .text_xs()
-                            .text_color(t.text_primary)
-                            .child(toggle_label)
-                            .on_click(cx.listener({
-                                let sid = s.id.clone();
-                                let next = !s.enabled;
-                                move |this, _e, _w, cx| {
-                                    this.toggle_skill(sid.clone(), next, cx);
-                                }
-                            })),
+                        super::settings_plugins_widgets::plugin_button(
+                            &format!("plugin-skill-toggle-{}", s.id),
+                            toggle_label,
+                            theme,
+                        )
+                        .on_click(cx.listener({
+                            let sid = s.id.clone();
+                            let next = !s.enabled;
+                            move |this, _e, _w, cx| {
+                                this.toggle_skill(sid.clone(), next, cx);
+                            }
+                        })),
                     ),
             );
         }

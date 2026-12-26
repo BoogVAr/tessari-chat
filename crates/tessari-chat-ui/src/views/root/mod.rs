@@ -189,10 +189,10 @@ pub struct RootView {
     pub(crate) plugins_tab: crate::plugin_state::PluginsTab,
     pub(crate) plugins_error: Option<String>,
     pub(crate) plugins_notice: Option<String>,
-    pub(crate) plugin_folder_input: gpui::Entity<gpui_component::input::InputState>,
+    pub(crate) plugin_install_folder_selected: Option<String>,
     pub(crate) plugin_git_url_input: gpui::Entity<gpui_component::input::InputState>,
     pub(crate) plugin_git_ref_input: gpui::Entity<gpui_component::input::InputState>,
-    pub(crate) plugin_external_input: gpui::Entity<gpui_component::input::InputState>,
+    pub(crate) plugin_link_folder_selected: Option<String>,
     pub(crate) plugin_marketplace_input: gpui::Entity<gpui_component::input::InputState>,
     /// The loaded system prompt has not reached the Textarea yet (applied at
     /// render time, where the window is available).

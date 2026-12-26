@@ -154,10 +154,7 @@ impl RootView {
             plugins_tab: crate::plugin_state::PluginsTab::default(),
             plugins_error: None,
             plugins_notice: None,
-            plugin_folder_input: cx.new(|cx| {
-                gpui_component::input::InputState::new(window, cx)
-                    .placeholder("Absolute path to plugin folder to copy")
-            }),
+            plugin_install_folder_selected: None,
             plugin_git_url_input: cx.new(|cx| {
                 gpui_component::input::InputState::new(window, cx)
                     .placeholder("https://github.com/owner/plugin.git or file://...")
@@ -166,10 +163,7 @@ impl RootView {
                 gpui_component::input::InputState::new(window, cx)
                     .placeholder("Optional branch or tag (empty = default)")
             }),
-            plugin_external_input: cx.new(|cx| {
-                gpui_component::input::InputState::new(window, cx)
-                    .placeholder("Existing plugin folder path (linked in place)")
-            }),
+            plugin_link_folder_selected: None,
             plugin_marketplace_input: cx.new(|cx| {
                 gpui_component::input::InputState::new(window, cx)
                     .placeholder("Marketplace folder, marketplace.json or git URL")

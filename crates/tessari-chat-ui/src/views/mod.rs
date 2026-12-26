@@ -90,6 +90,10 @@ mod tool_presenter_views;
 mod tool_presenters_window_tests;
 mod tool_table_view;
 mod user_question_card;
+#[cfg(test)]
+mod w12_plugin_button_style_tests;
+#[cfg(test)]
+mod w12_plugin_folder_picker_tests;
 mod widgets;
 
 pub use models::{Accelerators, LoadPreset, ModelListItem};

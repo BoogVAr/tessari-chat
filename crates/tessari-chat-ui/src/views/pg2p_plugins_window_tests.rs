@@ -124,12 +124,14 @@ fn pg2p_plugins_ui_tabs_and_three_install_forms_render() {
     );
     for sel in [
         "plugins-install-folder-btn",
-        "plugins-install-folder-input",
+        "plugins-install-folder-choose-btn",
+        "plugins-install-folder-selected",
         "plugins-git-clone-btn",
         "plugins-git-url-input",
         "plugins-git-ref-input",
         "plugins-link-external-btn",
-        "plugins-external-folder-input",
+        "plugins-external-folder-choose-btn",
+        "plugins-external-folder-selected",
         "plugins-home-drop-hint",
     ] {
         assert!(has_bounds(vtc, sel), "Add plugin control {sel} rendered");
@@ -151,8 +153,11 @@ fn pg2p_plugins_ui_three_install_methods_and_marketplace_install_dispatch() {
     let (view, vtc, store) = mount_plugins(&mut cx, PluginOverviewData::default());
 
     click_selector(vtc, "plugins-tab-add");
-    let folder_entity = view.read_with(vtc, |v, _| v.plugin_folder_input.clone());
-    set_input(vtc, &folder_entity, "/tmp/source-plugin-folder");
+    click_selector(vtc, "plugins-install-folder-choose-btn");
+    vtc.simulate_path_prompt_response(|_| {
+        Some(vec![std::path::PathBuf::from("/tmp/source-plugin-folder")])
+    });
+    vtc.run_until_parked();
     click_selector(vtc, "plugins-install-folder-btn");
     vtc.run_until_parked();
     draw_now(vtc);
@@ -188,8 +193,13 @@ fn pg2p_plugins_ui_three_install_methods_and_marketplace_install_dispatch() {
     );
 
     click_selector(vtc, "plugins-tab-add");
-    let ext_input = view.read_with(vtc, |v, _| v.plugin_external_input.clone());
-    set_input(vtc, &ext_input, "/opt/work/code/ai-agent-framework");
+    click_selector(vtc, "plugins-external-folder-choose-btn");
+    vtc.simulate_path_prompt_response(|_| {
+        Some(vec![std::path::PathBuf::from(
+            "/opt/work/code/ai-agent-framework",
+        )])
+    });
+    vtc.run_until_parked();
     click_selector(vtc, "plugins-link-external-btn");
     vtc.run_until_parked();
     assert!(
@@ -376,8 +386,9 @@ fn pg2p_plugins_ui_store_error_shown_as_non_color_error_banner() {
         .fail_next
         .store(true, std::sync::atomic::Ordering::SeqCst);
     click_selector(vtc, "plugins-tab-add");
-    let folder_entity = view.read_with(vtc, |v, _| v.plugin_folder_input.clone());
-    set_input(vtc, &folder_entity, "/tmp/bad-plugin");
+    click_selector(vtc, "plugins-install-folder-choose-btn");
+    vtc.simulate_path_prompt_response(|_| Some(vec![std::path::PathBuf::from("/tmp/bad-plugin")]));
+    vtc.run_until_parked();
     click_selector(vtc, "plugins-install-folder-btn");
     vtc.run_until_parked();
     draw_now(vtc);
