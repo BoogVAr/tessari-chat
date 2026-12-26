@@ -7,16 +7,25 @@ use tessari_chat_core::Error as CoreError;
 
 use super::cloud_http::{redacted_excerpt, MAX_BODY_BYTES};
 
-pub(crate) const CHAT_TOTAL_TIMEOUT_SECS: u64 = 300;
-pub(crate) const CHAT_CONNECT_TIMEOUT_SECS: u64 = 10;
+pub(crate) const CHAT_CONNECT_TIMEOUT_SECS: u64 = 20;
+pub(crate) const CHAT_READ_TIMEOUT_SECS: u64 = 300;
 const ERR_BODY_READ_TIMEOUT_SECS: u64 = 10;
 const MAX_ERR_DETAIL_CHARS: usize = 300;
 
 pub(crate) fn build_chat_client() -> Result<reqwest::Client, CoreError> {
-    reqwest::Client::builder()
+    // No total request deadline: long reasoning streams are bounded by connect and
+    // per-read timeouts instead of a fixed 300 s wall-clock budget that aborts
+    // healthy long turns mid-body.
+    let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(CHAT_TOTAL_TIMEOUT_SECS))
-        .connect_timeout(Duration::from_secs(CHAT_CONNECT_TIMEOUT_SECS))
+        .connect_timeout(Duration::from_secs(chat_connect_timeout_secs()));
+    if let Some(secs) = chat_read_timeout_secs() {
+        builder = builder.read_timeout(Duration::from_secs(secs));
+    }
+    if let Some(total) = chat_total_timeout_secs() {
+        builder = builder.timeout(Duration::from_secs(total));
+    }
+    builder
         .build()
         .map_err(|e| CoreError::Engine(redacted_excerpt(&e.to_string(), "", MAX_ERR_DETAIL_CHARS)))
 }
@@ -80,4 +89,51 @@ pub(crate) fn redact_core_err(err: CoreError, secret: &str) -> CoreError {
         CoreError::Validation(msg) => CoreError::Validation(msg),
         CoreError::ChatNotFound => CoreError::ChatNotFound,
     }
+}
+
+pub(crate) fn chat_total_timeout_secs() -> Option<u64> {
+    None
+}
+
+pub(crate) fn chat_connect_timeout_secs() -> u64 {
+    CHAT_CONNECT_TIMEOUT_SECS
+}
+
+pub(crate) fn chat_read_timeout_secs() -> Option<u64> {
+    Some(CHAT_READ_TIMEOUT_SECS)
+}
+
+/// Formats an error with its `source()` chain so transport failures carry the
+/// real cause (`tcp connect error`, `operation timed out`, `connection closed`)
+/// instead of reqwest's top-level `error sending request for url (...)` alone.
+pub(crate) fn transport_error_chain(err: &dyn std::error::Error) -> String {
+    let mut text = err.to_string();
+    let mut cur = err.source();
+    let mut hops = 0usize;
+    while let Some(src) = cur {
+        if hops >= 8 {
+            break;
+        }
+        let seg = src.to_string();
+        if !seg.trim().is_empty() && !text.contains(&seg) {
+            text.push_str(": ");
+            text.push_str(&seg);
+        }
+        cur = src.source();
+        hops = hops.saturating_add(1);
+    }
+    text
+}
+
+/// Formats a reqwest transport error with its source chain and redacts the API key.
+pub(crate) fn redacted_reqwest_error(
+    err: &reqwest::Error,
+    api_key: &str,
+    max_chars: usize,
+) -> CoreError {
+    CoreError::Engine(redacted_excerpt(
+        &transport_error_chain(err),
+        api_key,
+        max_chars,
+    ))
 }

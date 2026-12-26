@@ -11,6 +11,7 @@ use tessari_chat_types::EngineId;
 
 use super::cloud_chat_common::{
     bounded_error_body_message, build_chat_client, post_json_bytes, redact_core_err,
+    redacted_reqwest_error,
 };
 use super::cloud_http::{
     build_chat_headers_openai, ensure_not_own_server, redacted_excerpt, validate_http_base_url,
@@ -205,7 +206,7 @@ impl Engine for CloudOpenAiEngine {
                                     ))
                                 }
                                 Err(error) => {
-                                    let err = redact_core_err(CoreError::Engine(error.to_string()), &key);
+                                    let err = redacted_reqwest_error(&error, &key, MAX_ERR_CHARS);
                                     Some((Some(Err(err)), (OaiStreamState::Failed, None)))
                                 }
                             }
@@ -243,7 +244,7 @@ impl Engine for CloudOpenAiEngine {
                                         }
                                     }
                                     Some(Err(error)) => {
-                                        let err = redact_core_err(CoreError::Engine(error.to_string()), &key);
+                                        let err = redacted_reqwest_error(&error, &key, MAX_ERR_CHARS);
                                         return Some((Some(Err(err)), (OaiStreamState::Failed, None)));
                                     }
                                     None => {

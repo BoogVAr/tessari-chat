@@ -200,9 +200,10 @@ async fn mcp_loop_mode_matrix_offers_and_gates_with_wire_adjacency() {
             offered.iter().all(|n| n.starts_with("mcp__mcp-e2e__")),
             "disabled server mcp-disabled must not contribute tools"
         );
+        // Auto native ceiling = AUTO_TURN_TOOL_BUDGET (13 content) + 1 tool_search meta.
         assert!(
-            builtin_tool_count_on_wire(&bodies[0]) <= 6,
-            "Auto built-in focus stays <=6"
+            builtin_tool_count_on_wire(&bodies[0]) <= 14,
+            "Auto built-in focus stays <=14 (13 content + tool_search meta)"
         );
 
         let calls: Vec<serde_json::Value> = read_events(&env.log_path)

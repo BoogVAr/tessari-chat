@@ -189,6 +189,35 @@ fn parse_supported_efforts(error: &str) -> Option<Vec<String>> {
 /// Streams one agent round, forwarding events live. Returns a typed
 /// `RoundOutcome` with protocol tool calls, unread-marker flag, finish reason
 /// and usage, or the engine's error string.
+#[derive(Default)]
+struct RoundAccum {
+    text: String,
+    reasoning: String,
+    saw_output: bool,
+}
+
+/// Pure transient-transport predicate: retries only connection/timeout transport
+/// failures and never HTTP 4xx validation/auth refusals.
+pub(crate) fn is_transient_transport_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("http 4")
+        || lower.contains("400")
+        || lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("404")
+        || lower.contains("422")
+        || lower.contains("validation")
+    {
+        return false;
+    }
+    lower.contains("error sending request")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("connection reset")
+        || lower.contains("connection closed")
+        || lower.contains("incomplete message")
+}
+
 pub(crate) async fn stream_round(
     engine: &Arc<dyn Engine>,
     request: ChatRequest,
@@ -3335,6 +3364,9 @@ impl ChatStore for StorageStore {
             use std::sync::atomic::Ordering;
 
             let mut offered_tools = crate::loop_guard::focus_tools_for_turn(mode, &turn_prompt_for_tools);
+            if mode == tessari_chat_ui::ComposerMode::Auto {
+                offered_tools.push(crate::loop_guard::tool_search_spec());
+            }
             let declared_names: Vec<String> =
                 tessari_chat_infrastructure::tools::tool_specs()
                     .iter()
@@ -3487,8 +3519,29 @@ impl ChatStore for StorageStore {
                     }
                 };
                 let mut attempt_with_effort = true;
+                let mut transport_retries: u32 = 0;
                 let outcome = loop {
-                    match stream_round(&engine, request, &send, &cancel).await {
+                    let round_acc = std::sync::Arc::new(std::sync::Mutex::new(RoundAccum::default()));
+                    let acc_for_send = std::sync::Arc::clone(&round_acc);
+                    let round_send = |ev: std::result::Result<StreamEvent, String>| {
+                        if let Ok(StreamEvent::Token(delta)) = &ev {
+                            if let Ok(mut a) = acc_for_send.lock() {
+                                a.text.push_str(delta);
+                                a.saw_output = true;
+                            }
+                        } else if let Ok(StreamEvent::Reasoning(delta)) = &ev {
+                            if let Ok(mut a) = acc_for_send.lock() {
+                                a.reasoning.push_str(delta);
+                                a.saw_output = true;
+                            }
+                        } else if let Ok(StreamEvent::ToolCall { .. }) = &ev {
+                            if let Ok(mut a) = acc_for_send.lock() {
+                                a.saw_output = true;
+                            }
+                        }
+                        send(ev);
+                    };
+                    match stream_round(&engine, request.clone(), &round_send, &cancel).await {
                         Ok(outcome) => break outcome,
                         Err(error) => {
                             if attempt_with_effort {
@@ -3504,6 +3557,57 @@ impl ChatStore for StorageStore {
                                     };
                                     continue;
                                 }
+                            }
+                            let (partial_text, partial_reasoning, saw_output) = round_acc
+                                .lock()
+                                .map(|a| (a.text.clone(), a.reasoning.clone(), a.saw_output))
+                                .unwrap_or_default();
+                            // Transient transport errors BEFORE any output of this round are safe
+                            // to retry: no token/call was streamed to UI and no tool ran yet.
+                            if !saw_output
+                                && transport_retries < 2
+                                && is_transient_transport_error(&error)
+                            {
+                                transport_retries = transport_retries.saturating_add(1);
+                                record_event(
+                                    &event_log,
+                                    &log_file,
+                                    "stream",
+                                    &format!("retrying transport error before output (attempt {transport_retries}): {error}"),
+                                );
+                                tokio::time::sleep(std::time::Duration::from_millis(
+                                    u64::from(transport_retries).saturating_mul(250),
+                                ))
+                                .await;
+                                continue;
+                            }
+                            // Persist partial output of the failed round so a network drop never
+                            // throws away the model's work (history must survive the error).
+                            let clean_partial = crate::loop_guard::clean_assistant_text(&partial_text);
+                            if !clean_partial.trim().is_empty() {
+                                if let Err(save_err) = append_chat_row_with_reasoning(
+                                    &chats,
+                                    chat_id,
+                                    Role::Assistant,
+                                    clean_partial,
+                                    0,
+                                    0,
+                                    &partial_reasoning,
+                                )
+                                .await
+                                {
+                                    record_event(
+                                        &event_log,
+                                        &log_file,
+                                        "error",
+                                        &format!("failed to persist partial reply on error: {save_err}"),
+                                    );
+                                }
+                            }
+                            // Send the store-truth chat before the error so UI replaces its stale
+                            // turn-start snapshot with every persisted round and partial row.
+                            if let Ok(fresh) = chats.get_chat(chat_id).await {
+                                send(Ok(StreamEvent::Chat(fresh)));
                             }
                             send(Err(error));
                             return;
@@ -3687,6 +3791,66 @@ impl ChatStore for StorageStore {
                     }
                     let name = call.name.as_str();
                     let arguments = call.arguments.as_str();
+                    if mode == tessari_chat_ui::ComposerMode::Auto
+                        && name == crate::loop_guard::TOOL_SEARCH_NAME
+                    {
+                        let parsed: serde_json::Value =
+                            serde_json::from_str(arguments).unwrap_or(serde_json::Value::Null);
+                        let load_all = parsed
+                            .get("load_all")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        let query = parsed
+                            .get("query")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let mode_pool = crate::loop_guard::offered_tools_for_mode(mode);
+                        let added = crate::loop_guard::search_catalog_tools(
+                            &mode_pool,
+                            &offered_tools,
+                            query,
+                            load_all,
+                        );
+                        let added_names: Vec<String> = added.iter().map(|s| s.name.clone()).collect();
+                        let n_added = added.len();
+                        for spec in added {
+                            offered_tools.push(spec);
+                        }
+                        let visible_native = offered_tools
+                            .iter()
+                            .filter(|s| s.name != crate::loop_guard::TOOL_SEARCH_NAME)
+                            .count();
+                        let result_text = if n_added == 0 {
+                            format!(
+                                "Matching tools are already visible ({visible_native} native tools currently offered). Call one of the offered tools or pass a broader query / load_all: true."
+                            )
+                        } else {
+                            format!(
+                                "Loaded {n_added} additional tools; now {visible_native} native tools visible. Newly loaded: {}",
+                                added_names.join(", ")
+                            )
+                        };
+                        record_event(
+                            &event_log,
+                            &log_file,
+                            "tool",
+                            &format!("tool {name} -> loaded {n_added} tools ({visible_native} visible)"),
+                        );
+                        if let Err(error) = append_chat_row(
+                            &chats,
+                            chat_id,
+                            Role::System,
+                            tool_result_message(name, arguments, &result_text),
+                            0,
+                            0,
+                        )
+                        .await
+                        {
+                            send(Err(error));
+                            return;
+                        }
+                        continue;
+                    }
                     let is_mcp_call = crate::mcp_tools::is_mcp_tool_name(name);
                     let declared = declared_names.iter().any(|n| n == name);
                     let tool_read_only = if is_mcp_call {
@@ -4270,11 +4434,11 @@ impl ChatStore for StorageStore {
                 .await
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| "cloud provider not found".to_string())?;
-            let context_window = record
-                .models_cache
-                .iter()
-                .find(|m| m.id == model_id)
-                .and_then(|m| m.context_length.map(u64::from));
+            let context_window = crate::cloud_bridge::cloud_context_window_for_model(
+                &record.models_cache,
+                &record.preset_id,
+                &model_id,
+            );
             let saved = crate::server_bridge::load_settings(&settings_svc).await;
             let st = mgr.status().await;
             let ports = crate::cloud_bridge::own_server_ports_from(saved.port, st.running, st.port);

@@ -73,6 +73,8 @@ mod remote_turn;
 mod ssh_bridge_tests;
 #[cfg(test)]
 mod store_models_dir_tests;
+#[cfg(test)]
+mod stream_error_survival_tests;
 mod subagents;
 pub(crate) mod tool_gate;
 mod workflow_bridge_util;

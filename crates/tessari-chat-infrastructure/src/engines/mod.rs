@@ -38,6 +38,8 @@ mod cloud_anthropic_tests;
 #[cfg(test)]
 mod cloud_catalog_expansion_tests;
 #[cfg(test)]
+mod cloud_chat_reliability_tests;
+#[cfg(test)]
 mod cloud_kimi_c7_tests;
 #[cfg(test)]
 mod cloud_models_loopback_tests;

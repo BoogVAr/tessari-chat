@@ -374,9 +374,21 @@ impl LoopGuard {
 
 mod focus_keywords;
 
-pub(crate) const AUTO_TURN_TOOL_BUDGET: usize = 6;
+pub(crate) const AUTO_TURN_TOOL_BUDGET: usize = 13;
 
-const FOCUS_CORE: [&str; 6] = ["read", "write", "edit", "glob", "grep", "bash"];
+/// Core tools are never starved by prompt keyword scoring: users expect file and
+/// shell tools (and basic skill/todo helpers) to stay callable on any task.
+pub(crate) const FOCUS_CORE: [&str; 9] = [
+    "read",
+    "write",
+    "edit",
+    "glob",
+    "grep",
+    "bash",
+    "skill",
+    "todo_write",
+    "read_skill_ref",
+];
 
 pub(crate) fn focus_tools_for_turn(mode: ComposerMode, prompt: &str) -> Vec<ToolSpec> {
     let pool = offered_tools_for_mode(mode);
@@ -384,31 +396,71 @@ pub(crate) fn focus_tools_for_turn(mode: ComposerMode, prompt: &str) -> Vec<Tool
         return pool;
     }
     let lower = prompt.to_ascii_lowercase();
-    let mut scored: Vec<(usize, ToolSpec, u32)> = pool
-        .into_iter()
-        .enumerate()
-        .map(|(idx, spec)| {
-            let mut score: u32 = if FOCUS_CORE.contains(&spec.name.as_str()) {
-                20
-            } else {
-                4
-            };
-            if lower.contains(&spec.name.to_ascii_lowercase()) {
-                score = score.saturating_add(100);
+    let mut core: Vec<ToolSpec> = Vec::new();
+    let mut extras: Vec<(usize, ToolSpec, u32)> = Vec::new();
+    for (idx, spec) in pool.into_iter().enumerate() {
+        if FOCUS_CORE.contains(&spec.name.as_str()) {
+            core.push(spec);
+            continue;
+        }
+        let mut score: u32 = 4;
+        if lower.contains(&spec.name.to_ascii_lowercase()) {
+            score = score.saturating_add(100);
+        }
+        for kw in focus_keywords::focus_keywords(&spec.name) {
+            if lower.contains(kw) {
+                score = score.saturating_add(30);
             }
-            for kw in focus_keywords::focus_keywords(&spec.name) {
-                if lower.contains(kw) {
-                    score = score.saturating_add(30);
-                }
+        }
+        extras.push((idx, spec, score));
+    }
+    extras.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+    let extra_budget = AUTO_TURN_TOOL_BUDGET.saturating_sub(core.len());
+    for (_, spec, _) in extras.into_iter().take(extra_budget) {
+        core.push(spec);
+    }
+    core
+}
+
+pub(crate) const TOOL_SEARCH_NAME: &str = "tool_search";
+
+/// Deferred-loading meta tool mirroring ToolSearch in modern agent harnesses: core
+/// tools are visible immediately and extra catalog tools load on demand.
+pub(crate) fn tool_search_spec() -> ToolSpec {
+    ToolSpec {
+        name: TOOL_SEARCH_NAME.to_string(),
+        description: "Load more tools that are not in your current tool list. Pass `query` (tool name or keywords) to load matching tools, or `load_all: true` to load the full tool list. Loaded tools become callable on the next round.".to_string(),
+        parameters_json: r#"{"type":"object","properties":{"query":{"type":"string","description":"Tool name or keywords to find"},"load_all":{"type":"boolean","description":"Load all tools"}}}"#.to_string(),
+    }
+}
+
+/// Pure catalog matching returning ONLY specs not already offered, never meta itself.
+pub(crate) fn search_catalog_tools(
+    pool: &[ToolSpec],
+    offered: &[ToolSpec],
+    query: &str,
+    load_all: bool,
+) -> Vec<ToolSpec> {
+    let q = query.trim().to_ascii_lowercase();
+    let terms: Vec<&str> = q.split_whitespace().collect();
+    pool.iter()
+        .filter(|spec| {
+            if spec.name == TOOL_SEARCH_NAME || offered.iter().any(|o| o.name == spec.name) {
+                return false;
             }
-            (idx, spec, score)
+            if load_all {
+                return true;
+            }
+            if terms.is_empty() {
+                return false;
+            }
+            let name = spec.name.to_ascii_lowercase();
+            let desc = spec.description.to_ascii_lowercase();
+            terms
+                .iter()
+                .any(|term| name.contains(term) || desc.contains(term))
         })
-        .collect();
-    scored.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
-    scored
-        .into_iter()
-        .take(AUTO_TURN_TOOL_BUDGET)
-        .map(|(_, spec, _)| spec)
+        .cloned()
         .collect()
 }
 

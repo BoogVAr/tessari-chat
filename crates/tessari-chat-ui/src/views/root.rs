@@ -1109,6 +1109,7 @@ impl RootView {
             _ => None,
         };
         let entered_server = matches!(&message, Message::Nav(crate::app::NavSection::Server));
+        let model_loaded = matches!(&message, Message::ModelLoadFinished(_));
         let strategy_sync = matches!(
             &message,
             Message::ChatsLoaded(_)
@@ -1139,6 +1140,9 @@ impl RootView {
         }
         if entered_server {
             self.enter_server_page(cx);
+        }
+        if model_loaded {
+            self.refresh_context_window(cx);
         }
         if let Some(tab) = selected_catalog_tab {
             match tab {
@@ -1687,6 +1691,17 @@ impl RootView {
                 Err(error) => Message::Error(error),
             };
             let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    pub(crate) fn refresh_context_window(&self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let window = store.context_window().await;
+            let _ = this.update(&mut *cx, |this, cx| {
+                this.dispatch(Message::ContextWindow(window), cx)
+            });
         })
         .detach();
     }
@@ -2604,7 +2619,7 @@ impl RootView {
     }
 
     /// Runs ONLY at stream channel close (worker quiescence), never on early UI flags.
-    fn finish_turn_quiesced(
+    pub(crate) fn finish_turn_quiesced(
         &mut self,
         gen: u64,
         chat_id: ChatId,
@@ -2612,6 +2627,10 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.dispatch(Message::ReplyFinished, cx);
+        // Always reload persisted chats at worker quiescence: after an error the
+        // in-memory list may still hold the turn-start snapshot (user + partial
+        // ephemeral buffer cleared), hiding rounds that ARE saved in storage.
+        self.reload_chats(cx);
         if self.reply_gen != gen {
             return;
         }

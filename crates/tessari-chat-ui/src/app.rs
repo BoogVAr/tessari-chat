@@ -1414,7 +1414,7 @@ impl AppState {
                 // size is the LATEST prompt, while generated tokens (incl.
                 // reasoning) genuinely accumulate.
                 self.session_tokens = (
-                    self.session_tokens.0.max(prompt_tokens),
+                    prompt_tokens,
                     self.session_tokens.1.saturating_add(completion_tokens),
                 );
             }

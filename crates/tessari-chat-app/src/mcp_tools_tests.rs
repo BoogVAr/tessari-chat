@@ -241,7 +241,14 @@ fn mcp_tools_wire_offer_budget_by_mode_and_prompt_focus_control_arm() {
         ComposerMode::Auto,
     ] {
         let built = focus_tools_for_turn(mode, "test");
-        assert!(built.len() <= if mode == ComposerMode::Auto { 6 } else { 39 });
+        assert!(
+            built.len()
+                <= if mode == ComposerMode::Auto {
+                    crate::loop_guard::AUTO_TURN_TOOL_BUDGET
+                } else {
+                    39
+                }
+        );
     }
 
     // inputSchema pass-through as valid JSON object preserving values.

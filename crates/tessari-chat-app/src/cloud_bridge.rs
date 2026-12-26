@@ -251,3 +251,37 @@ pub(crate) fn test_result_from_outcome(out: CloudTestOutcome) -> CloudTestResult
 pub(crate) fn error_string_from_fetch(err: &CloudFetchError) -> String {
     format!("{}: {}", err.category(), err)
 }
+
+pub(crate) const FALLBACK_CLOUD_CONTEXT_WINDOW: u64 = 131_072;
+
+/// Context window for a cloud model: live `models_cache` value first, then the
+/// preset's curated seed (`k3.2-flash` = 1 048 576), then conservative default so
+/// the context meter never vanishes on cloud providers.
+pub(crate) fn cloud_context_window_for_model(
+    models: &[tessari_chat_types::CloudModelOption],
+    preset_id: &str,
+    model_id: &str,
+) -> Option<u64> {
+    if let Some(w) = models
+        .iter()
+        .find(|m| m.id == model_id)
+        .and_then(|m| m.context_length)
+        .map(u64::from)
+        .filter(|w| *w > 0)
+    {
+        return Some(w);
+    }
+    if let Some(preset) = tessari_chat_types::cloud_preset(preset_id) {
+        if let Some(w) = preset
+            .curated_models
+            .iter()
+            .find(|m| m.id == model_id)
+            .and_then(|m| m.context_length)
+            .map(u64::from)
+            .filter(|w| *w > 0)
+        {
+            return Some(w);
+        }
+    }
+    Some(FALLBACK_CLOUD_CONTEXT_WINDOW)
+}

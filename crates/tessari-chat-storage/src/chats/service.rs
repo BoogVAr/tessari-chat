@@ -134,6 +134,13 @@ impl ChatService {
             let messages = self.messages_for(&row.id).await?;
             chats.push(Self::entity_to_chat(row, messages)?);
         }
+        chats.sort_by_key(|chat| {
+            (
+                std::cmp::Reverse(chat.updated_at()),
+                std::cmp::Reverse(chat.created_at()),
+                std::cmp::Reverse(chat.id()),
+            )
+        });
         Ok(chats)
     }
 
@@ -341,11 +348,13 @@ impl ChatService {
 
     fn entity_to_chat(entity: ChatEntity, messages: Vec<ChatMessage>) -> Result<Chat> {
         let chat_id = parse_chat_id(&entity.id)?;
+        let created_at = millis_to_system(entity.created_at_millis)?;
+        let updated_at = millis_to_system(entity.updated_at_millis)?.max(created_at);
         let mut chat = Chat::from_parts(
             chat_id,
             entity.title,
-            millis_to_system(entity.created_at_millis)?,
-            millis_to_system(entity.updated_at_millis)?,
+            created_at,
+            updated_at,
             messages,
             entity
                 .project_id

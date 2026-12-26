@@ -9,6 +9,8 @@ mod repository;
 mod service;
 mod tessarikv;
 #[cfg(test)]
+mod updated_at_invariant_tests;
+#[cfg(test)]
 mod worktree_binding_tests;
 
 pub(crate) use entity::{ChatEntity, MessageEntity, ProjectEntity};
