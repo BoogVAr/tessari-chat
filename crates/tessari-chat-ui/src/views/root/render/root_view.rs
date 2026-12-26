@@ -49,14 +49,21 @@ impl RootView {
                                 .id("messages-scroll")
                                 .debug_selector(|| "messages-scroll".to_string())
                                 .on_scroll(cx.listener(
-                                    |this, _event: &gpui::ScrollEvent, _window, _cx| {
-                                        let gap = (this.messages_scroll.max_offset().y
-                                            + this.messages_scroll.offset().y)
-                                            .max(gpui::px(0.0));
-                                        this.stick_to_bottom = crate::app::next_stick_to_bottom(
-                                            this.stick_to_bottom,
-                                            f64::from(f32::from(gap)),
-                                        );
+                                    |this, event: &gpui::ScrollEvent, window, cx| {
+                                        let delta_y =
+                                            event.delta.pixel_delta(window.line_height()).y;
+                                        if delta_y > gpui::px(0.0) {
+                                            this.stick_to_bottom = false;
+                                        } else {
+                                            let gap = (this.messages_scroll.max_offset().y
+                                                + this.messages_scroll.offset().y)
+                                                .max(gpui::px(0.0));
+                                            this.stick_to_bottom = crate::app::next_stick_to_bottom(
+                                                this.stick_to_bottom,
+                                                f64::from(f32::from(gap)),
+                                            );
+                                        }
+                                        cx.notify();
                                     },
                                 ))
                                 .flex_1()

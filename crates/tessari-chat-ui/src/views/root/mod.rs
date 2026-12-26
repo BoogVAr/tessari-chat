@@ -399,3 +399,7 @@ mod nested_scroll_tests;
 #[cfg(test)]
 #[path = "../user_question_view_tests.rs"]
 mod user_question_view_tests;
+
+#[cfg(test)]
+#[path = "../w8_scroll_freeze_window_tests.rs"]
+mod w8_scroll_freeze_window_tests;
