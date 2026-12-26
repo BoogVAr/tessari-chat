@@ -1,6 +1,7 @@
 //! Claude-compatible plugin and marketplace format parsers, command expansion and capability fingerprints.
 
 mod command_files;
+pub mod hooks;
 mod hooks_inventory;
 mod layout;
 mod manifest;

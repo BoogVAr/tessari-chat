@@ -769,6 +769,90 @@ pub enum StreamEvent {
     TodoList(Vec<crate::app::TaskItem>),
     /// Conversation state after persistence.
     Chat(Chat),
+    /// Non-error notice emitted by a plugin hook (`notify` / hook status).
+    PluginHookNotice(String),
+}
+
+fn stream_event_to_message(event: std::result::Result<StreamEvent, String>) -> (Message, bool) {
+    match event {
+        Ok(StreamEvent::Token(delta)) => (Message::ReplyToken { delta }, false),
+        Ok(StreamEvent::Reasoning(delta)) => (Message::ReplyReasoning { delta }, false),
+        Ok(StreamEvent::ToolApproval {
+            id,
+            name,
+            arguments,
+        }) => (
+            Message::ToolApproval {
+                id,
+                name,
+                arguments,
+            },
+            false,
+        ),
+        Ok(StreamEvent::TodoList(tasks)) => (Message::TodoList(tasks), false),
+        Ok(StreamEvent::UserQuestion(prompt)) => (Message::UserQuestionReceived(prompt), false),
+        Ok(StreamEvent::Usage {
+            prompt_tokens,
+            completion_tokens,
+            reasoning_tokens,
+        }) => (
+            Message::ReplyUsage {
+                prompt_tokens,
+                completion_tokens,
+                reasoning_tokens,
+            },
+            false,
+        ),
+        Ok(StreamEvent::Chat(chat)) => (Message::ChatUpserted(chat), false),
+        Ok(StreamEvent::ToolCall {
+            name,
+            target,
+            arguments,
+        }) => (
+            Message::ReplyTool {
+                name,
+                target,
+                arguments,
+            },
+            false,
+        ),
+        Ok(StreamEvent::ToolFinished {
+            name,
+            output,
+            failed,
+        }) => (
+            Message::ReplyToolFinished {
+                name,
+                output,
+                failed,
+            },
+            false,
+        ),
+        Ok(StreamEvent::ToolDraft {
+            index,
+            name,
+            target,
+            bytes,
+            lines,
+            tail,
+        }) => (
+            Message::ReplyToolDraft {
+                index,
+                name,
+                target,
+                bytes,
+                lines,
+                tail,
+            },
+            false,
+        ),
+        Ok(StreamEvent::SupportedEfforts(levels)) => (Message::SupportedEfforts(levels), false),
+        Ok(StreamEvent::ContextFill { used_pct, action }) => {
+            (Message::ContextFill { used_pct, action }, false)
+        }
+        Ok(StreamEvent::PluginHookNotice(text)) => (Message::SkillStatusNotice(Some(text)), false),
+        Err(error) => (Message::Error(error), true),
+    }
 }
 
 /// Events of a catalog file download.
@@ -2823,72 +2907,10 @@ impl RootView {
             use futures::StreamExt;
             let mut saw_error = false;
             while let Some(event) = stream.next().await {
-                let message = match event {
-                    Ok(StreamEvent::Token(delta)) => Message::ReplyToken { delta },
-                    Ok(StreamEvent::Reasoning(delta)) => Message::ReplyReasoning { delta },
-                    Ok(StreamEvent::ToolApproval {
-                        id,
-                        name,
-                        arguments,
-                    }) => Message::ToolApproval {
-                        id,
-                        name,
-                        arguments,
-                    },
-                    Ok(StreamEvent::TodoList(tasks)) => Message::TodoList(tasks),
-                    Ok(StreamEvent::UserQuestion(prompt)) => Message::UserQuestionReceived(prompt),
-                    Ok(StreamEvent::Usage {
-                        prompt_tokens,
-                        completion_tokens,
-                        reasoning_tokens,
-                    }) => Message::ReplyUsage {
-                        prompt_tokens,
-                        completion_tokens,
-                        reasoning_tokens,
-                    },
-                    Ok(StreamEvent::Chat(chat)) => Message::ChatUpserted(chat),
-                    Ok(StreamEvent::ToolCall {
-                        name,
-                        target,
-                        arguments,
-                    }) => Message::ReplyTool {
-                        name,
-                        target,
-                        arguments,
-                    },
-                    Ok(StreamEvent::ToolFinished {
-                        name,
-                        output,
-                        failed,
-                    }) => Message::ReplyToolFinished {
-                        name,
-                        output,
-                        failed,
-                    },
-                    Ok(StreamEvent::ToolDraft {
-                        index,
-                        name,
-                        target,
-                        bytes,
-                        lines,
-                        tail,
-                    }) => Message::ReplyToolDraft {
-                        index,
-                        name,
-                        target,
-                        bytes,
-                        lines,
-                        tail,
-                    },
-                    Ok(StreamEvent::SupportedEfforts(levels)) => Message::SupportedEfforts(levels),
-                    Ok(StreamEvent::ContextFill { used_pct, action }) => {
-                        Message::ContextFill { used_pct, action }
-                    }
-                    Err(error) => {
-                        saw_error = true;
-                        Message::Error(error)
-                    }
-                };
+                let (message, is_error) = stream_event_to_message(event);
+                if is_error {
+                    saw_error = true;
+                }
                 let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
             }
             let _ = this.update(&mut *cx, |this, cx| {
@@ -4108,6 +4130,10 @@ mod mcp_window_tests;
 #[cfg(test)]
 #[path = "pg3_plugins_window_tests.rs"]
 mod pg3_plugins_window_tests;
+
+#[cfg(test)]
+#[path = "pg6_hooks_window_tests.rs"]
+mod pg6_hooks_window_tests;
 
 #[cfg(test)]
 #[path = "mcp_restart_window_tests.rs"]

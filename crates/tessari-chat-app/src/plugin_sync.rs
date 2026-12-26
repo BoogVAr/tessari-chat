@@ -327,7 +327,7 @@ fn fnv1a_hex(text: &str) -> String {
     format!("{hash:016x}")
 }
 
-fn plugin_data_dir_from_root(plugins_root: &Path, plugin_id: &str) -> PathBuf {
+pub(crate) fn plugin_data_dir_from_root(plugins_root: &Path, plugin_id: &str) -> PathBuf {
     let slug = safe_folder_slug(plugin_id);
     plugins_root
         .join("data")

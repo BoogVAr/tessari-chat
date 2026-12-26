@@ -13,6 +13,7 @@ pub fn icon_asset_for_tool(name: &str) -> &'static str {
         "bash" | "shell" | "run_command" => "terminal",
         "skill" | "list_skills" | "load_workspace_dependencies" => "skill",
         "read_skill_ref" => "book",
+        "plugin_hook" => "workflow",
         "todo_write" => "todo",
         "job_output" | "job_list" | "job_kill" => "activity",
         "get_goal" | "create_goal" | "update_goal" => "goal",

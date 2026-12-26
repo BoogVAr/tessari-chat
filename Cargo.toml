@@ -35,6 +35,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 tar = "0.4"
 flate2 = "1"
 sha2 = "0.10"
+regex = "1"
 libc = "0.2"
 tessarikv = "=0.2.0"
 tessari-chat-constants = { path = "crates/tessari-chat-constants" }

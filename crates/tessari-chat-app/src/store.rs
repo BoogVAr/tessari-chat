@@ -579,6 +579,7 @@ pub struct StorageStore {
     ssh_hosts: Option<tessari_chat_storage::ssh_hosts::SshHostService>,
     plugins_service: Option<tessari_chat_storage::plugins::PluginsService>,
     plugins_root: PathBuf,
+    hook_handle: crate::hook_runtime::HookRuntimeHandle,
     ssh_config_path: Option<PathBuf>,
     ssh_transport: std::sync::Arc<dyn tessari_chat_infrastructure::ssh_transport::SshTransport>,
     /// Root of the installed engines (`<data root>/engines`).
@@ -807,6 +808,7 @@ impl StorageStore {
             ssh_hosts: None,
             plugins_service: None,
             plugins_root,
+            hook_handle: crate::hook_runtime::HookRuntimeHandle::default(),
             ssh_config_path: None,
             ssh_transport: std::sync::Arc::new(
                 tessari_chat_infrastructure::ssh_transport::SystemSshTransport::default(),
@@ -854,6 +856,21 @@ impl StorageStore {
     pub fn with_plugins_root(mut self, root: PathBuf) -> Self {
         self.plugins_root = root;
         self
+    }
+
+    /// Rebuilds the active declarative/command hook snapshot from enabled plugin rows.
+    pub async fn refresh_hook_runtime(&self) -> usize {
+        match &self.plugins_service {
+            Some(svc) => self.hook_handle.refresh(svc, &self.plugins_root).await,
+            None => 0,
+        }
+    }
+
+    /// Bounded snapshot of recent hook audit records (newest last).
+    pub fn hook_audit_snapshot(
+        &self,
+    ) -> Vec<tessari_chat_infrastructure::plugins::hooks::HookAuditItem> {
+        self.hook_handle.audit_snapshot()
     }
 
     /// Overrides the `~/.ssh/config` path read on explicit preview requests.
@@ -910,6 +927,35 @@ impl StorageStore {
     /// — the W-X5 CompactHistory policy applied immediately, ignoring the
     /// threshold. Returns whether a compaction actually happened.
     pub async fn compact_chat(&self, chat_id: ChatId) -> Result<bool, String> {
+        if self.plugins_service.is_some() {
+            let _ = self.refresh_hook_runtime().await;
+        }
+        if !self.hook_handle.is_empty() {
+            let cwd = self
+                .services
+                .chats
+                .get_chat(chat_id)
+                .await
+                .ok()
+                .and_then(|c| c.working_dir().map(PathBuf::from))
+                .unwrap_or_else(|| PathBuf::from("/tmp"));
+            let pc_out = self
+                .hook_handle
+                .fire(
+                    chat_id,
+                    crate::hook_runtime::HookEventInput::base(
+                        tessari_chat_infrastructure::plugins::hooks::HookEvent::PreCompact,
+                        cwd,
+                        "manual",
+                    )
+                    .with_trigger("manual"),
+                )
+                .await;
+            let _ = self
+                .hook_handle
+                .persist_emissions(&self.services.chats, chat_id, &pc_out.emissions)
+                .await;
+        }
         let (engine, engine_id) = {
             let active = self.active.read().await;
             match &active.engine {
@@ -3705,6 +3751,9 @@ impl ChatStore for StorageStore {
         let skill_search_dirs: Vec<PathBuf> =
             self.skill_dirs.iter().map(|(_, dir)| dir.clone()).collect();
         let fallback_model_label = self.engine_id.as_str().to_string();
+        let hook_handle = self.hook_handle.clone();
+        let hook_plugins_svc = self.plugins_service.clone();
+        let hook_plugins_root = self.plugins_root.clone();
         // Events are forwarded as they arrive (live tokens), not collected:
         // the worker sends into the channel right after each engine event.
         let (sender, receiver) = futures::channel::mpsc::unbounded();
@@ -3774,7 +3823,24 @@ impl ChatStore for StorageStore {
                     }
                 }
             }
-            send(Ok(StreamEvent::Chat(chat)));
+            send(Ok(StreamEvent::Chat(chat.clone())));
+            if let Some(svc) = &hook_plugins_svc {
+                let _ = hook_handle.refresh(svc, &hook_plugins_root).await;
+            }
+            if !hook_handle.is_empty() {
+                hook_handle.seed_injected_skills_from_messages(chat_id, &chat);
+                if let Some((skill_name, _)) = &skill {
+                    hook_handle.record_injected_skill(chat_id, skill_name);
+                }
+            }
+            let hook_cwd = working_dir.as_deref().map(PathBuf::from).unwrap_or_else(|| default_work_dir.clone());
+            let hook_mode = match mode {
+                tessari_chat_ui::ComposerMode::ChatOnly => "chat_only",
+                tessari_chat_ui::ComposerMode::AskFirst => "ask_first",
+                tessari_chat_ui::ComposerMode::ReadOnly => "read_only",
+                tessari_chat_ui::ComposerMode::Auto => "auto",
+            };
+            let context_window_tokens = engine.context_window().unwrap_or(0);
             // Skill catalog + tool entries come ONLY from our skill folders and
             // registered custom folders (never Strata's folders). The skill
             // tool also searches these folders live by name on cache miss.
@@ -3842,13 +3908,84 @@ impl ChatStore for StorageStore {
             let mut goal_authority =
                 tessari_chat_infrastructure::tools::GoalAuthority::DirectHuman;
             let supports_images = engine.supports_images();
+            let mut turn_hook_notes: Vec<String> = Vec::new();
+            let mut stop_continued = false;
+            if !hook_handle.is_empty() {
+                if hook_handle.try_mark_session_started(chat_id) {
+                    let mut ss_in = crate::hook_runtime::HookEventInput::base(
+                        tessari_chat_infrastructure::plugins::hooks::HookEvent::SessionStart,
+                        hook_cwd.clone(),
+                        hook_mode,
+                    );
+                    ss_in.session_source =
+                        if chat.messages().len() > 1 { "resume" } else { "startup" }.to_string();
+                    ss_in.prompt = turn_prompt_for_tools.clone();
+                    let ss_out = hook_handle.fire(chat_id, ss_in).await;
+                    crate::hook_delivery::deliver_hook_outcome(
+                        &ss_out,
+                        &mut turn_hook_notes,
+                        &hook_handle,
+                        &chats,
+                        chat_id,
+                        Some(&sender),
+                    )
+                    .await;
+                }
+                let mut up_in = crate::hook_runtime::HookEventInput::base(
+                    tessari_chat_infrastructure::plugins::hooks::HookEvent::UserPromptSubmit,
+                    hook_cwd.clone(),
+                    hook_mode,
+                );
+                up_in.prompt = turn_prompt_for_tools.clone();
+                up_in.session_source = "user_prompt".to_string();
+                let up_out = hook_handle.fire(chat_id, up_in).await;
+                if let Some(reason) = &up_out.deny_reason {
+                    for notice in &up_out.notices {
+                        let _ = sender.unbounded_send(Ok(StreamEvent::PluginHookNotice(notice.clone())));
+                    }
+                    let _ = hook_handle
+                        .persist_emissions(&chats, chat_id, &up_out.emissions)
+                        .await;
+                    if let Err(error) = append_chat_row(
+                        &chats,
+                        chat_id,
+                        Role::System,
+                        format!("[plugin hook blocked prompt] {reason}"),
+                        0,
+                        0,
+                    )
+                    .await
+                    {
+                        send(Err(error));
+                        return;
+                    }
+                    if let Ok(fresh) = chats.get_chat(chat_id).await {
+                        send(Ok(StreamEvent::Chat(fresh)));
+                    }
+                    return;
+                }
+                crate::hook_delivery::deliver_hook_outcome(
+                    &up_out,
+                    &mut turn_hook_notes,
+                    &hook_handle,
+                    &chats,
+                    chat_id,
+                    Some(&sender),
+                )
+                .await;
+            }
 
             loop {
                 if cancel.load(Ordering::Relaxed) {
                     break;
                 }
                 let mut history = match chats.get_chat(chat_id).await {
-                    Ok(chat) => chat.messages().to_vec(),
+                    Ok(chat) => chat
+                        .messages()
+                        .iter()
+                        .filter(|m| !m.content().starts_with("[tool plugin_hook "))
+                        .cloned()
+                        .collect::<Vec<_>>(),
                     Err(error) => {
                         send(Err(error.to_string()));
                         return;
@@ -3892,6 +4029,9 @@ impl ChatStore for StorageStore {
                     ));
                 }
                 if let Some(note) = &skills_note {
+                    standing_texts.push(note.clone());
+                }
+                for note in &turn_hook_notes {
                     standing_texts.push(note.clone());
                 }
                 if let Some((skill_name, skill_text)) = &skill {
@@ -4187,6 +4327,42 @@ impl ChatStore for StorageStore {
                         crate::subagents::shared_subagents()
                             .cancel_all_for_owner(&chat_id.to_string());
                     }
+                    if !hook_handle.is_empty()
+                        && !cancel.load(Ordering::Relaxed)
+                        && !stop_continued
+                    {
+                        let mut st_in = crate::hook_runtime::HookEventInput::base(
+                            tessari_chat_infrastructure::plugins::hooks::HookEvent::Stop,
+                            hook_cwd.clone(),
+                            hook_mode,
+                        );
+                        st_in.last_assistant_message = outcome.text.clone();
+                        st_in.context_text = turn_prompt_for_tools.clone();
+                        st_in.context_tokens = Some(last_prompt_tokens);
+                        st_in.context_window_tokens = context_window_tokens;
+                        let st_out = hook_handle.fire(chat_id, st_in).await;
+                        let mut stop_notes: Vec<String> = Vec::new();
+                        crate::hook_delivery::deliver_hook_outcome(
+                            &st_out,
+                            &mut stop_notes,
+                            &hook_handle,
+                            &chats,
+                            chat_id,
+                            Some(&sender),
+                        )
+                        .await;
+                        if let Some(d) = st_out.deny_reason {
+                            if rounds_done < crate::loop_guard::ABSOLUTE_MAX_ROUNDS {
+                                stop_continued = true;
+                                for n in stop_notes {
+                                    pending_notices.push(n);
+                                }
+                                pending_notices.push(d);
+                                rounds_done = rounds_done.saturating_add(1);
+                                continue;
+                            }
+                        }
+                    }
                     break;
                 }
 
@@ -4324,21 +4500,54 @@ impl ChatStore for StorageStore {
                             .unwrap_or(false),
                         cancel.load(Ordering::Relaxed),
                     );
-                    let gate_denial: Option<String> = if !declared && !is_mcp_call {
+                    let mut gate_denial: Option<String> = if !declared && !is_mcp_call {
                         Some(format!(
                             "error: {}",
                             crate::loop_guard::no_such_tool_correction(name, &declared_names)
                         ))
                     } else {
                         match gate_decision {
-                            crate::tool_gate::ToolGateDecision::Run => None,
+                            crate::tool_gate::ToolGateDecision::Run
+                            | crate::tool_gate::ToolGateDecision::NeedApproval => None,
                             crate::tool_gate::ToolGateDecision::DenyChatOnly
                             | crate::tool_gate::ToolGateDecision::DenyReadOnly
                             | crate::tool_gate::ToolGateDecision::DenyCancelled => {
                                 Some(gate_decision.refusal_text().to_string())
                             }
-                            crate::tool_gate::ToolGateDecision::NeedApproval => {
-                                let decided = {
+                        }
+                    };
+                    if gate_denial.is_none() && !hook_handle.is_empty() {
+                        let mut pre_in = crate::hook_runtime::HookEventInput::base(
+                            tessari_chat_infrastructure::plugins::hooks::HookEvent::PreToolUse,
+                            working_dir.as_deref().map(PathBuf::from).unwrap_or_else(|| hook_cwd.clone()),
+                            hook_mode,
+                        );
+                        pre_in.tool_name = name.to_string();
+                        pre_in.tool_input_json = arguments.to_string();
+                        pre_in.prompt = turn_prompt_for_tools.clone();
+                        pre_in.context_tokens = Some(last_prompt_tokens);
+                        pre_in.context_window_tokens = context_window_tokens;
+                        let pre_out = hook_handle.fire(chat_id, pre_in).await;
+                        crate::hook_delivery::deliver_hook_outcome(
+                            &pre_out,
+                            &mut pending_notices,
+                            &hook_handle,
+                            &chats,
+                            chat_id,
+                            Some(&sender),
+                        )
+                        .await;
+                        if let Some(hd) = pre_out.deny_reason {
+                            gate_denial = Some(format!("error: {hd}"));
+                        }
+                    }
+                    if gate_denial.is_none()
+                        && matches!(
+                            gate_decision,
+                            crate::tool_gate::ToolGateDecision::NeedApproval
+                        )
+                    {
+                        let decided = {
                             let id = format!("ap-{rounds_done}-{index}");
                             let (tx, mut rx) = tokio::sync::oneshot::channel();
                             *tool_approval_slot.lock().await = Some(PendingApproval {
@@ -4383,20 +4592,20 @@ impl ChatStore for StorageStore {
                                     cancel.load(Ordering::Relaxed),
                                 );
                                 if final_decision == crate::tool_gate::ToolGateDecision::DenyCancelled {
-                                    Some("error: tool call aborted before dispatch".to_string())
+                                    gate_denial = Some(
+                                        "error: tool call aborted before dispatch".to_string(),
+                                    );
                                 } else if decided && !cancel.load(Ordering::Relaxed) {
-                                    None
+                                    gate_denial = None;
                                 } else {
                                     let refusal = final_decision.refusal_text();
-                                    if refusal.is_empty() {
+                                    gate_denial = if refusal.is_empty() {
                                         Some("error: not approved by the user".to_string())
                                     } else {
                                         Some(refusal.to_string())
-                                    }
+                                    };
                                 }
-                            }
-                        }
-                    };
+                    }
                     let output: String = if let Some(denial) = gate_denial {
                         denial
                     } else if let Some(target) = turn_remote_target.as_ref() {
@@ -4634,6 +4843,32 @@ impl ChatStore for StorageStore {
                         send(Err(error));
                         return;
                     }
+                    if !hook_handle.is_empty() {
+                        hook_handle.record_tool_outcome(
+                            chat_id, name, arguments, &output, failed,
+                        );
+                        let mut post_in = crate::hook_runtime::HookEventInput::base(
+                            tessari_chat_infrastructure::plugins::hooks::HookEvent::PostToolUse,
+                            working_dir.as_deref().map(PathBuf::from).unwrap_or_else(|| hook_cwd.clone()),
+                            hook_mode,
+                        );
+                        post_in.tool_name = name.to_string();
+                        post_in.tool_input_json = arguments.to_string();
+                        post_in.tool_output = output.clone();
+                        post_in.prompt = turn_prompt_for_tools.clone();
+                        post_in.context_tokens = Some(last_prompt_tokens);
+                        post_in.context_window_tokens = context_window_tokens;
+                        let post_out = hook_handle.fire(chat_id, post_in).await;
+                        crate::hook_delivery::deliver_hook_outcome(
+                            &post_out,
+                            &mut pending_notices,
+                            &hook_handle,
+                            &chats,
+                            chat_id,
+                            Some(&sender),
+                        )
+                        .await;
+                    }
                 }
 
                 if cancelled_mid_tools || cancel.load(Ordering::Relaxed) {
@@ -4685,6 +4920,27 @@ impl ChatStore for StorageStore {
                     if policy.action
                         == tessari_chat_ui::app_settings::ContextFillAction::CompactHistory
                     {
+                        if !hook_handle.is_empty() {
+                            let mut ac_in = crate::hook_runtime::HookEventInput::base(
+                                tessari_chat_infrastructure::plugins::hooks::HookEvent::PreCompact,
+                                hook_cwd.clone(),
+                                hook_mode,
+                            )
+                            .with_trigger("auto");
+                            ac_in.context_tokens = Some(last_prompt_tokens);
+                            ac_in.context_window_tokens = window;
+                            let ac_out = hook_handle.fire(chat_id, ac_in).await;
+                            let mut ac_notes: Vec<String> = Vec::new();
+                            crate::hook_delivery::deliver_hook_outcome(
+                                &ac_out,
+                                &mut ac_notes,
+                                &hook_handle,
+                                &chats,
+                                chat_id,
+                                Some(&sender),
+                            )
+                            .await;
+                        }
                         compact_history_for_chat(
                             &chats,
                             &engine,

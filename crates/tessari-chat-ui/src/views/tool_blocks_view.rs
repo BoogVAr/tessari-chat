@@ -311,7 +311,7 @@ fn render_call_row(
                 "{} {} - {}",
                 item.verb,
                 item.target,
-                item.status.label()
+                crate::tool_blocks::hook_row_status_label(item)
             ))
             .cursor_pointer()
             .rounded(px(theme.radius_interactive))
@@ -351,7 +351,7 @@ fn render_call_row(
                     .child(div().text_xs().text_color(status_color).child(format!(
                         "{} {}",
                         item.status.marker(),
-                        item.status.label()
+                        crate::tool_blocks::hook_row_status_label(item)
                     )))
                     .child(icon(
                         block_icon_bytes(if row_open {

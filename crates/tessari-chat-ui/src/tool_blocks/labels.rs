@@ -13,7 +13,7 @@ fn kind_of(name: &str) -> Option<usize> {
         "glob" | "grep" | "find_files" | "search_in_files" => 4,
         "web_fetch" | "web_search" => 5,
         "subagent" | "subagent_fork" => 6,
-        "todo_write" | "present" | "ReportFindings" => return None,
+        "todo_write" | "present" | "ReportFindings" | "plugin_hook" => return None,
         _ => 7,
     })
 }
@@ -54,9 +54,22 @@ pub fn group_line_for_tools(tool_names: &[&str], failed: usize) -> String {
         };
         parts.push(format!("{verb} {qty} {noun}"));
     }
+    let hook_count = tool_names
+        .iter()
+        .filter(|name| **name == "plugin_hook")
+        .count();
+    if hook_count == 1 {
+        parts.push("1 hook fired".to_string());
+    } else if hook_count > 1 {
+        parts.push(format!("{hook_count} hooks fired"));
+    }
     let mut line = parts.join(", ");
     if failed > 0 && !line.is_empty() {
-        line = format!("{line} ({failed} failed)");
+        if hook_count == tool_names.len() {
+            line = format!("{line} ({failed} blocked)");
+        } else {
+            line = format!("{line} ({failed} failed)");
+        }
     }
     line
 }
@@ -73,6 +86,7 @@ pub fn row_verb(name: &str) -> String {
         "skill" => "Skill".to_string(),
         "list_skills" => "Skills".to_string(),
         "read_skill_ref" => "Skill ref".to_string(),
+        "plugin_hook" => "Hook fired".to_string(),
         "todo_write" => "Todo".to_string(),
         "job_output" => "Job output".to_string(),
         "job_list" => "Jobs".to_string(),

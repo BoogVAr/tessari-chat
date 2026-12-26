@@ -105,11 +105,48 @@ pub fn is_tool_result_text(content: &str) -> bool {
     parse_stored_tool_result(content).is_some()
 }
 
+pub const HOOK_TOOL_NAME: &str = "plugin_hook";
+
+pub fn format_hook_chat_row(target: &str, body: &str) -> String {
+    format!("[tool {HOOK_TOOL_NAME} {target}] {body}")
+}
+
+pub fn hook_chat_row_body(event: &str, kind: &str, text: &str) -> String {
+    let prefix = if kind == "blocked" {
+        "blocked"
+    } else {
+        "fired"
+    };
+    format!("{prefix}: {text}\nEvent: {event}")
+        .chars()
+        .take(4_000)
+        .collect()
+}
+
+pub fn hook_row_status_label(item: &ToolCallItem) -> &'static str {
+    if item.name == HOOK_TOOL_NAME {
+        if item.status == CallStatus::Failed {
+            "blocked"
+        } else {
+            "fired"
+        }
+    } else {
+        item.status.label()
+    }
+}
+
 pub(crate) use labels::write_size_label;
 pub use labels::{group_line_for_tools, row_verb, target_from_args};
 mod labels;
 
 pub(crate) fn status_of(name: &str, output: &str) -> CallStatus {
+    if name == HOOK_TOOL_NAME {
+        return if output.starts_with("blocked:") {
+            CallStatus::Failed
+        } else {
+            CallStatus::Done
+        };
+    }
     if output.starts_with("error:") {
         return CallStatus::Failed;
     }

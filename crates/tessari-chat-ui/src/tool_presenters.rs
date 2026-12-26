@@ -242,6 +242,7 @@ pub fn present_item(item: &ToolCallItem, expanded: bool) -> RowPresenter {
             let cap = if expanded { 80 } else { 0 };
             head_text_body(&item.output, cap)
         }
+        "plugin_hook" => head_text_body(&item.output, if expanded { 40 } else { 4 }),
         "todo_write" => {
             let args = parse_json(&item.arguments);
             if let Some(todos) = args.get("todos").and_then(Value::as_array) {

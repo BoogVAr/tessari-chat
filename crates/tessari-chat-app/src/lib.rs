@@ -25,6 +25,19 @@ mod cloud_models_store_tests;
 pub mod data_layout;
 mod delegation_loop;
 mod error;
+#[cfg(test)]
+mod hook_bgv_fixture_tests;
+#[cfg(test)]
+mod hook_bgv_live_tests;
+mod hook_command_batch;
+mod hook_delivery;
+mod hook_runtime;
+#[cfg(test)]
+mod hook_test_support;
+#[cfg(test)]
+mod hook_worker_more_tests;
+#[cfg(test)]
+mod hook_worker_tests;
 mod loop_guard;
 pub(crate) mod mcp_bridge;
 #[cfg(test)]
