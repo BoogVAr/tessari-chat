@@ -290,7 +290,7 @@ fn all_8_targeted_inner_scroll_containers_have_stop_propagation_guard() {
     let settings_tools_src = include_str!("settings_mcp_tools_panel.rs");
     let uq_src = include_str!("user_question_card.rs");
     let sq_src = include_str!("send_queue_popover.rs");
-    let root_src = include_str!("root.rs");
+    let root_src = include_str!("root/render/root_view.rs");
     let pal_src = include_str!("command_palette_view.rs");
 
     let pairs: [(&str, &str); 8] = [

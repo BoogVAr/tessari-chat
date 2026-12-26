@@ -1,0 +1,269 @@
+//! Store chat units (pure code-motion split from store.rs).
+
+use super::*;
+
+/// CompactHistory (W-X5): asks the model to summarize the older part of the
+/// history, then records a `Compaction` so the following rounds only see the
+/// kept tail plus an ephemeral summary note. Nothing is deleted from
+/// storage; a chat that was already compacted is left alone.
+pub(crate) async fn compact_history_for_chat(
+    chats: &tessari_chat_storage::chats::ChatService,
+    engine: &Arc<dyn Engine>,
+    engine_id: EngineId,
+    chat_id: ChatId,
+    model: String,
+    keep_recent: usize,
+    compactions: &Arc<std::sync::Mutex<std::collections::HashMap<ChatId, Compaction>>>, // bgv-allow(shared-map-lock): same map as the store field — single stream_reply worker, guard dropped before every `.await`
+) -> bool {
+    if compactions
+        .lock()
+        .ok()
+        .is_some_and(|map| map.contains_key(&chat_id))
+    {
+        return false;
+    }
+    let chat = match chats.get_chat(chat_id).await {
+        Ok(chat) => chat,
+        Err(_) => return false,
+    };
+    let messages = chat.messages();
+    if messages.len() <= keep_recent {
+        return false;
+    }
+    let keep_from = messages[messages.len() - keep_recent].created_at();
+    let transcript = messages[..messages.len() - keep_recent]
+        .iter()
+        .map(|message| format!("{:?}: {}", message.role(), message.content()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let transcript: String = transcript
+        .chars()
+        .rev()
+        .take(100_000)
+        .collect::<Vec<_>>()
+        .iter()
+        .rev()
+        .collect();
+    let mut history = Vec::new();
+    for (role, text) in [
+        (
+            tessari_chat_core::chats::Role::System,
+            "Summarize the conversation so far in a few sentences. Keep the facts, names, decisions and open tasks; write in the conversation's language.".to_string(),
+        ),
+        (tessari_chat_core::chats::Role::User, transcript),
+    ] {
+        if let Ok(message) = tessari_chat_core::chats::ChatMessage::new(
+            tessari_chat_types::MessageId::new(),
+            chat_id,
+            role,
+            text,
+            std::time::SystemTime::now(),
+        ) {
+            history.push(message);
+        }
+    }
+    let Ok(request) = ChatRequest::new(chat_id, engine_id, history, model) else {
+        return false;
+    };
+    let request = request.with_effort(None);
+    // The summary round must not leak tokens into the live reply stream.
+    let quiet = |_event: std::result::Result<StreamEvent, String>| {};
+    let summary_cancel = std::sync::atomic::AtomicBool::new(false);
+    let outcome = stream_round(engine, request, &quiet, &summary_cancel).await;
+    let mut compacted = false;
+    if let Ok(outcome) = outcome {
+        let summary = outcome.text.trim().to_string();
+        if !summary.is_empty() {
+            let _ = compactions.lock().map(|mut map| {
+                map.insert(chat_id, Compaction { summary, keep_from });
+            });
+            compacted = true;
+        }
+    }
+    compacted
+}
+
+impl StorageStore {
+    /// `/compact` (composer command): compacts the chat's history on demand
+    /// — the W-X5 CompactHistory policy applied immediately, ignoring the
+    /// threshold. Returns whether a compaction actually happened.
+    pub async fn compact_chat(&self, chat_id: ChatId) -> Result<bool, String> {
+        if self.plugins_service.is_some() {
+            let _ = self.refresh_hook_runtime().await;
+        }
+        if !self.hook_handle.is_empty() {
+            let cwd = self
+                .services
+                .chats
+                .get_chat(chat_id)
+                .await
+                .ok()
+                .and_then(|c| c.working_dir().map(PathBuf::from))
+                .unwrap_or_else(|| PathBuf::from("/tmp"));
+            let pc_out = self
+                .hook_handle
+                .fire(
+                    chat_id,
+                    crate::hook_runtime::HookEventInput::base(
+                        tessari_chat_infrastructure::plugins::hooks::HookEvent::PreCompact,
+                        cwd,
+                        "manual",
+                    )
+                    .with_trigger("manual"),
+                )
+                .await;
+            let _ = self
+                .hook_handle
+                .persist_emissions(&self.services.chats, chat_id, &pc_out.emissions)
+                .await;
+        }
+        let (engine, engine_id) = {
+            let active = self.active.read().await;
+            match &active.engine {
+                Some(engine) => (engine.clone(), active.id.clone()),
+                None => (self.engine.clone(), self.engine_id.clone()),
+            }
+        };
+        let model = self
+            .services
+            .chats
+            .get_chat(chat_id)
+            .await
+            .map(|chat| chat.title().to_string())
+            .unwrap_or_else(|_| "chat".to_string());
+        let settings = self.load_app_settings().await;
+        Ok(compact_history_for_chat(
+            &self.services.chats,
+            &engine,
+            engine_id,
+            chat_id,
+            model,
+            usize::from(settings.context.keep_recent_messages.max(1)),
+            &self.compactions,
+        )
+        .await)
+    }
+
+    pub(crate) async fn load_chats_impl(&self) -> std::result::Result<Vec<Chat>, String> {
+        self.services
+            .chats
+            .list_chats()
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) async fn create_chat_impl(
+        &self,
+        project_id: Option<tessari_chat_types::ProjectId>,
+    ) -> std::result::Result<Chat, String> {
+        self.services
+            .chats
+            .create_chat(None, project_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) async fn rename_chat_impl(
+        &self,
+        chat_id: ChatId,
+        title: String,
+    ) -> std::result::Result<Chat, String> {
+        self.services
+            .chats
+            .rename_chat(chat_id, title)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) async fn load_projects_impl(
+        &self,
+    ) -> std::result::Result<Vec<tessari_chat_core::chats::ChatProject>, String> {
+        self.services
+            .chats
+            .list_projects()
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) async fn create_project_impl(
+        &self,
+        name: String,
+    ) -> std::result::Result<tessari_chat_core::chats::ChatProject, String> {
+        self.services
+            .chats
+            .create_project(Some(name))
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) async fn rename_project_impl(
+        &self,
+        project_id: tessari_chat_types::ProjectId,
+        name: String,
+    ) -> std::result::Result<tessari_chat_core::chats::ChatProject, String> {
+        self.services
+            .chats
+            .rename_project(project_id, name)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) async fn delete_project_impl(
+        &self,
+        project_id: tessari_chat_types::ProjectId,
+    ) -> std::result::Result<(), String> {
+        self.services
+            .chats
+            .delete_project(project_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) async fn append_user_message_impl(
+        &self,
+        chat_id: ChatId,
+        content: String,
+        attachments: Vec<String>,
+    ) -> std::result::Result<Chat, String> {
+        self.services
+            .chats
+            .append_message(chat_id, Role::User, content, attachments)
+            .await
+            .map_err(|error| error.to_string())?;
+        self.services
+            .chats
+            .get_chat(chat_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) async fn set_chat_working_dir_impl(
+        &self,
+        chat_id: ChatId,
+        working_dir: String,
+    ) -> std::result::Result<Chat, String> {
+        self.services
+            .chats
+            .set_chat_working_dir(chat_id, working_dir)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) async fn delete_chat_impl(
+        &self,
+        chat_id: ChatId,
+    ) -> std::result::Result<(), String> {
+        self.services
+            .chats
+            .delete_chat(chat_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) async fn compact_chat_impl(
+        &self,
+        chat_id: ChatId,
+    ) -> std::result::Result<bool, String> {
+        StorageStore::compact_chat(self, chat_id).await
+    }
+}

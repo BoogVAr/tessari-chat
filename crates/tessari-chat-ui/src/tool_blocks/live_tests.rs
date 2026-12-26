@@ -311,7 +311,25 @@ fn w2ux_write_size_label_never_returns_zero_kb_for_empty_body() {
 
 #[test]
 fn w2ux_source_live_view_uses_shared_tree_and_drops_maxw_640_and_flat_tool_list() {
-    let root_src = include_str!("../views/root.rs");
+    let root_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/views/root");
+    let mut root_src = String::new();
+    let mut stack = vec![root_dir];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read_dir {dir:?}: {e}")) {
+            let entry = entry.unwrap_or_else(|e| panic!("dir entry: {e}"));
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                root_src.push_str(
+                    &std::fs::read_to_string(&path)
+                        .unwrap_or_else(|e| panic!("read {path:?}: {e}")),
+                );
+                root_src.push('\n');
+            }
+        }
+    }
+
     assert!(
         !root_src.contains("reply.tools_used.iter()"),
         "live rendering must not render the ad-hoc flat tools_used dot list"

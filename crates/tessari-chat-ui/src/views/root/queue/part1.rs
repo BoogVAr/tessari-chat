@@ -1,0 +1,149 @@
+//! Queue slice of `RootView` (pure code motion from `views/root.rs`).
+
+use super::*;
+
+impl RootView {
+    pub(crate) fn queue_toggle_collapse(&mut self, cx: &mut Context<Self>) {
+        let next = !self.send_queue.collapsed();
+        self.send_queue.set_collapsed(next);
+        cx.notify();
+    }
+
+    pub(crate) fn queue_item_action(
+        &mut self,
+        kind: QueueActionKind,
+        item_id: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(cid) = self
+            .state
+            .current
+            .or_else(|| self.state.chats.first().map(|c| c.id()))
+        {
+            self.queue_action_for_chat(kind, item_id, cid, cx);
+        }
+    }
+
+    pub(crate) fn queue_action_for_chat(
+        &mut self,
+        kind: QueueActionKind,
+        item_id: u64,
+        chat_id: ChatId,
+        cx: &mut Context<Self>,
+    ) {
+        let busy = self.state.streaming.is_some() || self.active_turn_chat.is_some();
+        let effs = match kind {
+            QueueActionKind::Delete => {
+                self.send_queue.delete(chat_id, item_id);
+                Vec::new()
+            }
+            QueueActionKind::SendAll => self.send_queue.send_all(chat_id, busy),
+            QueueActionKind::SendUpTo => self.send_queue.send_up_to(chat_id, item_id, busy),
+            QueueActionKind::SendNow => {
+                let out = self.send_queue.send_now(chat_id, item_id, busy);
+                if out.contains(&QueueEffect::CancelActive) {
+                    self.store.cancel_reply();
+                    self.turn_cancel_kind = TurnCancelKind::SendNow;
+                    self.dispatch(Message::ReplyFinished, cx);
+                    if self.active_turn_chat.is_none() {
+                        if let Some(QueueEffect::Start(item)) =
+                            self.send_queue.on_turn_quiesced(chat_id, true)
+                        {
+                            self.launch_queued(item, cx);
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
+                out
+            }
+            QueueActionKind::Collapse | QueueActionKind::Expand => {
+                self.queue_toggle_collapse(cx);
+                return;
+            }
+        };
+        for eff in effs {
+            if let QueueEffect::Start(item) = eff {
+                self.launch_queued(item, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn launch_queued(&mut self, item: QueuedItem, cx: &mut Context<Self>) {
+        self.begin_reply_for(
+            Some(item.chat_id),
+            item.text,
+            item.attachments,
+            item.skill,
+            cx,
+        );
+    }
+
+    /// Ensures per-question custom input entities match the open question prompt.
+    pub(crate) fn ensure_user_question_inputs(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let wanted_id = self
+            .state
+            .pending_user_question
+            .as_ref()
+            .map(|card| card.prompt.id.clone());
+        if self.user_question_inputs_for == wanted_id {
+            return;
+        }
+        self.user_question_inputs.clear();
+        self.user_question_inputs_for = wanted_id;
+        if let Some(card) = &self.state.pending_user_question {
+            for (at, item) in card.prompt.questions.iter().enumerate() {
+                let placeholder = if item.options.is_empty() {
+                    "Type your answer..."
+                } else {
+                    "Custom answer (optional)..."
+                };
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+                cx.subscribe(&input, move |this, entity, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let text = entity.read(cx).value().to_string();
+                        this.dispatch(Message::SetUserQuestionCustom { question: at, text }, cx);
+                    }
+                })
+                .detach();
+                self.user_question_inputs.push(input);
+            }
+        }
+    }
+
+    /// Validates (or skips) the open question card and delivers answers to the store bridge.
+    pub(crate) fn submit_user_question(&mut self, skip: bool, cx: &mut Context<Self>) {
+        let Some(mut card) = self.state.pending_user_question.clone() else {
+            return;
+        };
+        if !skip {
+            for (i, input) in self.user_question_inputs.iter().enumerate() {
+                if i < card.custom.len() {
+                    card.custom[i] = input.read(cx).value().to_string();
+                }
+            }
+        }
+        let outcome = if skip {
+            Ok(crate::user_questions::skipped_answers(&card))
+        } else {
+            crate::user_questions::build_submission(&card)
+        };
+        match outcome {
+            Ok(answers) => {
+                self.dispatch(Message::UserQuestionCleared, cx);
+                let store = self.store.clone();
+                cx.spawn(async move |_this, _cx| {
+                    store.resolve_user_question(answers).await;
+                })
+                .detach();
+            }
+            Err(message) => self.dispatch(Message::UserQuestionValidationFailed(message), cx),
+        }
+        cx.notify();
+    }
+}

@@ -1,0 +1,373 @@
+//! Lifecycle slice of `RootView` (pure code motion from `views/root.rs`).
+
+use super::*;
+
+impl RootView {
+    pub(crate) fn dispatch(&mut self, message: Message, cx: &mut Context<Self>) {
+        match &message {
+            // A fresh slash-word typed in the chat composer opens the palette,
+            // which moves focus and search text into its own search input.
+            Message::DraftChanged(text) => {
+                if !self.palette_open && crate::commands::palette_open_for_draft(text, false) {
+                    let query = crate::commands::palette_query_from_draft(text);
+                    self.palette_open = true;
+                    self.palette_index = 0;
+                    self.palette_seed = Some(query);
+                }
+            }
+            // Opening the Engines or Monitor page refreshes the probe that
+            // backs its Ollama row / log view.
+            Message::Nav(crate::app::NavSection::Engines) => {
+                self.refresh_ollama_status(cx);
+                self.refresh_strata_status(cx);
+            }
+            Message::Nav(crate::app::NavSection::Monitor) => self.refresh_event_log(cx),
+            Message::Nav(crate::app::NavSection::CloudProviders) => {
+                self.cloud_refresh_rows(cx);
+            }
+            Message::Nav(crate::app::NavSection::Settings)
+                if self.state.settings_screen == crate::app::SettingsScreen::Mcp =>
+            {
+                self.refresh_mcp(cx);
+            }
+            Message::SetSettingsScreen(screen) if *screen == crate::app::SettingsScreen::Mcp => {
+                self.refresh_mcp(cx);
+            }
+            Message::SetSettingsScreen(screen)
+                if *screen == crate::app::SettingsScreen::Plugins =>
+            {
+                self.refresh_plugins(cx);
+            }
+            // Models arrived: restore the last selected model (and through
+            // it the saved launch settings) so a restart doesn't reset the
+            // context size and accelerators to defaults.
+            Message::ModelsLoaded(models) => {
+                if self.selected_model_path.is_none() {
+                    let last = self.state.app_settings.last_model_path.clone();
+                    if !last.is_empty() && models.iter().any(|model| model.path == last) {
+                        self.selected_model_path = Some(last.clone());
+                        self.apply_model_settings(last, cx);
+                    }
+                }
+            }
+            // The settings row moved: apply it, then persist it.
+            Message::AppSettingsChanged(settings) => {
+                self.state.app_settings = settings.clone();
+                let store = self.store.clone();
+                let settings = settings.clone();
+                cx.spawn(async move |_this, _cx| {
+                    let _ = store.save_app_settings(&settings).await;
+                })
+                .detach();
+            }
+            Message::SupportedEfforts(levels) => {
+                // Persist the learned levels under this model's path so the
+                // menu survives app restarts and model switches.
+                let key = self
+                    .state
+                    .loaded_model_path
+                    .clone()
+                    .unwrap_or_else(|| "default".to_string());
+                let mut settings = self.state.app_settings.clone();
+                settings.effort_levels.insert(key, levels.clone());
+                self.state.app_settings = settings.clone();
+                let store = self.store.clone();
+                cx.spawn(async move |_this, _cx| {
+                    let _ = store.save_app_settings(&settings).await;
+                })
+                .detach();
+            }
+            Message::AppSettingsLoaded(settings) => {
+                // Apply the saved composer/load defaults on launch. The
+                // prompt Textarea is filled at render time (window lives there).
+                self.state.effort = settings.defaults.effort;
+                self.state.mode = settings.defaults.mode;
+                self.preset = settings.defaults.preset;
+                self.settings_prompt_dirty = true;
+            }
+            _ => {}
+        }
+        let selected_catalog_tab = match &message {
+            Message::SelectCatalogTab(tab) => Some(*tab),
+            _ => None,
+        };
+        let selected_chat = match &message {
+            Message::SelectChat(id) => Some(*id),
+            _ => None,
+        };
+        let entered_server = matches!(&message, Message::Nav(crate::app::NavSection::Server));
+        let model_loaded = matches!(&message, Message::ModelLoadFinished(_));
+        let strategy_sync = matches!(
+            &message,
+            Message::ChatsLoaded(_)
+                | Message::SelectChat(_)
+                | Message::ChatUpserted(_)
+                | Message::NewChat
+        );
+        let strategy_check = matches!(&message, Message::ChatsLoaded(_) | Message::SelectChat(_));
+        self.state.update(message);
+        if strategy_sync {
+            self.sync_worktree_strategy_from_chat();
+        }
+        if strategy_check {
+            self.strategy_check_git_eligibility(cx);
+        }
+        if let Some(selected_id) = selected_chat {
+            let slot_busy = self.state.streaming.is_some() || self.active_turn_chat.is_some();
+            if !slot_busy {
+                if let Some(QueueEffect::Start(item)) = self
+                    .send_queue
+                    .kick_if_idle(selected_id, false)
+                    .into_iter()
+                    .next()
+                {
+                    self.launch_queued(item, cx);
+                }
+            }
+        }
+        if entered_server {
+            self.enter_server_page(cx);
+        }
+        if model_loaded {
+            self.refresh_context_window(cx);
+        }
+        if let Some(tab) = selected_catalog_tab {
+            match tab {
+                crate::model_tabs::ModelTab::Strata => {
+                    if !self.state.strata_catalog_loaded && !self.state.strata_catalog_loading {
+                        self.load_strata_catalog(cx);
+                    }
+                }
+                _ => self.run_catalog_search(cx),
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn reload_models(&self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.discover_models().await {
+                Ok(models) => Message::ModelsLoaded(models),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    /// Reloads the Monitor log view.
+    pub(crate) fn refresh_event_log(&self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.event_log().await {
+                Ok(events) => Message::EventLogLoaded(events),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    pub(crate) fn reload_chats(&self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let settings = store.load_app_settings().await;
+            let _ = this.update(&mut *cx, |this, cx| {
+                this.dispatch(Message::AppSettingsLoaded(settings), cx)
+            });
+        })
+        .detach();
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let result = store.load_chats().await;
+            let message = match result {
+                Ok(chats) => Message::ChatsLoaded(chats),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    pub(crate) fn reload_projects(&self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let result = store.load_projects().await;
+            let message = match result {
+                Ok(projects) => Message::ProjectsLoaded(projects),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    pub(crate) fn new_chat(
+        &mut self,
+        _: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.new_chat_in(None, window, cx);
+    }
+
+    /// Opens a new conversation, optionally inside a project, and shows it.
+    pub(crate) fn new_chat_in(
+        &mut self,
+        project_id: Option<ProjectId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dispatch(Message::NewChat, cx);
+        self.dispatch(Message::Nav(crate::app::NavSection::Chats), cx);
+        self.composer
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.create_chat(project_id).await {
+                Ok(chat) => Message::ChatUpserted(chat),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    /// Deletes a conversation from storage and the sidebar.
+    pub(crate) fn delete_chat(&mut self, chat_id: ChatId, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.delete_chat(chat_id).await {
+                Ok(()) => Message::ChatDeleted(chat_id),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    /// Deletes a project from storage; its chats become ungrouped.
+    pub(crate) fn delete_project(&mut self, project_id: ProjectId, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match store.delete_project(project_id).await {
+                Ok(()) => Message::ProjectDeleted(project_id),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    /// Starts inline-renaming a sidebar item with the shared rename input.
+    pub(crate) fn begin_rename(
+        &mut self,
+        subject: RenameSubject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = match subject {
+            RenameSubject::Chat(id) => self
+                .state
+                .chats
+                .iter()
+                .find(|chat| chat.id() == id)
+                .map(|chat| chat.title().to_string()),
+            RenameSubject::Project(id) => self
+                .state
+                .projects
+                .iter()
+                .find(|project| project.id() == id)
+                .map(|project| project.name().to_string()),
+        };
+        let Some(current) = current else { return };
+        self.rename_input.update(cx, |input, cx| {
+            input.set_value(current, window, cx);
+            input.focus(window, cx);
+        });
+        self.dispatch(Message::StartRename(subject), cx);
+    }
+
+    /// Applies the rename input to the sidebar item being renamed.
+    pub(crate) fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(subject) = self.state.renaming else {
+            return;
+        };
+        let name = self.rename_input.read(cx).value().trim().to_string();
+        self.rename_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        if name.is_empty() {
+            self.dispatch(Message::CancelRename, cx);
+            return;
+        }
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let message = match subject {
+                RenameSubject::Chat(id) => match store.rename_chat(id, name).await {
+                    Ok(chat) => Message::ChatUpserted(chat),
+                    Err(error) => Message::Error(error),
+                },
+                RenameSubject::Project(id) => match store.rename_project(id, name).await {
+                    Ok(project) => Message::ProjectUpserted(project),
+                    Err(error) => Message::Error(error),
+                },
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    /// Cancels an in-progress inline rename.
+    pub(crate) fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+        self.dispatch(Message::CancelRename, cx);
+    }
+
+    /// Executes the deletion the modal dialog confirmed.
+    pub(crate) fn confirm_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(subject) = self.state.confirm_delete.clone() else {
+            return;
+        };
+        self.dispatch(Message::CancelDelete, cx);
+        match subject {
+            DeleteSubject::Chat(id) => self.delete_chat(id, cx),
+            DeleteSubject::Project(id) => self.delete_project(id, cx),
+            DeleteSubject::Model(path) => self.delete_model(path, cx),
+        }
+    }
+
+    /// Opens the native folder picker and stores the choice on the chat.
+    pub(crate) fn pick_working_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = self.state.current_chat().cloned() else {
+            return;
+        };
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose the chat's working folder".into()),
+        });
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let picked = match receiver.await {
+                Ok(Ok(Some(mut paths))) => paths.pop(),
+                _ => None,
+            };
+            let Some(path) = picked else { return };
+            let message = match store
+                .set_chat_working_dir(chat.id(), path.to_string_lossy().into_owned())
+                .await
+            {
+                Ok(chat) => Message::ChatUpserted(chat),
+                Err(error) => Message::Error(error),
+            };
+            let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+        })
+        .detach();
+    }
+
+    /// Reveals the chat's working folder in the system file manager.
+    pub(crate) fn open_working_folder(&mut self, dir: String, cx: &mut Context<Self>) {
+        cx.open_url(&format!("file://{dir}"));
+    }
+}

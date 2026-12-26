@@ -1,0 +1,1258 @@
+//! Store stream units (pure code-motion split from store.rs).
+
+use super::*;
+
+impl StorageStore {
+    pub(crate) fn stream_reply_impl(
+        &self,
+        chat_id: ChatId,
+        content: String,
+        attachments: Vec<String>,
+        mode: tessari_chat_ui::ComposerMode,
+        effort: tessari_chat_ui::ComposerEffort,
+        skill: Option<(String, String)>,
+    ) -> futures::stream::BoxStream<'static, std::result::Result<StreamEvent, String>> {
+        let chats = self.services.chats.clone();
+        let skills_service = self.services.skills.clone();
+        let settings_service = self.services.settings.clone();
+        let fallback = (self.engine.clone(), self.engine_id.clone());
+        let active_slot = self.active.clone();
+        let cancel = self.reply_cancel.clone();
+        let tool_approval_slot = self.tool_approval.clone();
+        let user_question_slot = self.user_question.clone();
+        let always_allowed = self.always_allow.clone();
+        let compactions = self.compactions.clone();
+        let event_log = self.event_log.clone();
+        let log_file = self.log_file.clone();
+        let mcp_manager = self.mcp_manager.clone();
+        let mcp_settings_svc = self.services.settings.clone();
+        let ssh_hosts_for_tools = self.ssh_hosts.clone();
+        let ssh_transport_for_tools = self.ssh_transport.clone();
+        // Default sandbox for chats that never got a working directory: the
+        // process cwd of a GUI app is "/" (LaunchServices), and a model let
+        // loose on the filesystem root just loops directory probes until the
+        // round cap kills the reply (seen in the event log).
+        let default_work_dir = self
+            .engines_root
+            .parent()
+            .map(|parent| parent.join("work"))
+            .unwrap_or_else(|| PathBuf::from("/tmp/tessari-chat-work"));
+        // Our skill folders (`system-skills`, `skills`) are searchable by the skill tool itself.
+        let skill_search_dirs: Vec<PathBuf> =
+            self.skill_dirs.iter().map(|(_, dir)| dir.clone()).collect();
+        let fallback_model_label = self.engine_id.as_str().to_string();
+        let hook_handle = self.hook_handle.clone();
+        let hook_plugins_svc = self.plugins_service.clone();
+        let hook_plugins_root = self.plugins_root.clone();
+        // Events are forwarded as they arrive (live tokens), not collected:
+        // the worker sends into the channel right after each engine event.
+        let (sender, receiver) = futures::channel::mpsc::unbounded();
+        let _worker = tokio_runtime().spawn(async move {
+            cancel.store(false, std::sync::atomic::Ordering::SeqCst);
+            let send = |event: std::result::Result<StreamEvent, String>| {
+                // Every engine error lands in the event log before it reaches
+                // the UI — a chat that "just breaks off" leaves a trail.
+                if let Err(error) = &event {
+                    record_event(&event_log, &log_file, "error", &format!("stream: {error}"));
+                }
+                let _ = sender.unbounded_send(event);
+            };
+            let (engine, engine_id, active_label) = {
+                let active = active_slot.read().await;
+                match &active.engine {
+                    Some(engine) => (engine.clone(), active.id.clone(), active.label.clone()),
+                    None => (fallback.0.clone(), fallback.1.clone(), String::new()),
+                }
+            };
+            let turn_prompt_for_tools = content.clone();
+            if let Err(error) = chats
+                .append_message(chat_id, Role::User, content, attachments)
+                .await
+                .map_err(|error| error.to_string())
+            {
+                send(Err(error));
+                return;
+            }
+            let mut chat = match chats.get_chat(chat_id).await {
+                Ok(chat) => chat,
+                Err(error) => {
+                    send(Err(error.to_string()));
+                    return;
+                }
+            };
+            let model = request_model_name(&active_label, &fallback_model_label);
+            // Agent loop: the model may call tools; each call is executed
+            // inside the chat's working directory and fed back as a system
+            // message, until a round produces no tool calls (bounded).
+            let turn_strategy = chat.execution_strategy();
+            let turn_remote_target = chat.remote_target().cloned();
+            let turn_plan = match crate::worktree_turn::plan_turn_working_dir(
+                chat.working_dir(),
+                turn_strategy,
+                chat.worktree_dir(),
+                &default_work_dir,
+                chat.worktree_dir().is_some_and(|d| std::path::Path::new(d).is_dir()),
+            ) {
+                Ok(plan) => plan,
+                Err(notice) => {
+                    send(Err(notice));
+                    return;
+                }
+            };
+            if turn_plan.persist_project_default {
+                std::fs::create_dir_all(&turn_plan.effective_dir).ok();
+            }
+            let mut working_dir = Some(turn_plan.effective_dir);
+            if turn_plan.persist_project_default {
+                if let Some(dir) = &working_dir {
+                    if let Ok(updated) = chats
+                        .set_chat_working_dir(chat_id, dir.clone())
+                        .await
+                    {
+                        chat = updated;
+                    }
+                }
+            }
+            send(Ok(StreamEvent::Chat(chat.clone())));
+            if let Some(svc) = &hook_plugins_svc {
+                let _ = hook_handle.refresh(svc, &hook_plugins_root).await;
+            }
+            if !hook_handle.is_empty() {
+                hook_handle.seed_injected_skills_from_messages(chat_id, &chat);
+                if let Some((skill_name, _)) = &skill {
+                    hook_handle.record_injected_skill(chat_id, skill_name);
+                }
+            }
+            let hook_cwd = working_dir.as_deref().map(PathBuf::from).unwrap_or_else(|| default_work_dir.clone());
+            let hook_mode = match mode {
+                tessari_chat_ui::ComposerMode::ChatOnly => "chat_only",
+                tessari_chat_ui::ComposerMode::AskFirst => "ask_first",
+                tessari_chat_ui::ComposerMode::ReadOnly => "read_only",
+                tessari_chat_ui::ComposerMode::Auto => "auto",
+            };
+            let context_window_tokens = engine.context_window().unwrap_or(0);
+            // Skill catalog + tool entries come ONLY from our skill folders and
+            // registered custom folders (never Strata's folders). The skill
+            // tool also searches these folders live by name on cache miss.
+            let search_dirs = skill_search_dirs.clone();
+            let records = skills_service.list().await.unwrap_or_default();
+            let (entries, custom_skill_folders) =
+                build_turn_skill_entries(&records, &search_dirs);
+            let mut skill_roots = search_dirs.clone();
+            for entry in &entries {
+                if !skill_roots.contains(&entry.folder) {
+                    skill_roots.push(entry.folder.clone());
+                }
+            }
+            let skill_entries = enabled_skill_entries_only(&records, entries);
+            let disabled_skill_folders: Vec<std::path::PathBuf> = records
+                .iter()
+                .filter(|r| !r.enabled)
+                .map(|r| std::path::PathBuf::from(&r.path))
+                .collect();
+            let disabled_skill_names: Vec<String> = records
+                .iter()
+                .filter(|r| !r.enabled)
+                .map(|r| r.name.clone())
+                .collect();
+            let skills_note = if skill_entries.is_empty() {
+                None
+            } else {
+                Some(skills_context_note_for_entries(&skill_entries))
+            };
+            // The default system prompt (Settings screen) leads the history
+            // when the chat itself does not start with a system message.
+            let app_settings: tessari_chat_ui::AppSettings = settings_service
+                .get("app_settings")
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            use crate::loop_guard::{LoopGuard, LoopStop, RecoveryDecision};
+            use std::sync::atomic::Ordering;
+
+            let mut offered_tools = crate::loop_guard::focus_tools_for_turn(mode, &turn_prompt_for_tools);
+            if mode == tessari_chat_ui::ComposerMode::Auto {
+                offered_tools.push(crate::loop_guard::tool_search_spec());
+            }
+            let declared_names: Vec<String> =
+                tessari_chat_infrastructure::tools::tool_specs()
+                    .iter()
+                    .map(|spec| spec.name.clone())
+                    .collect();
+            let mcp_sources = mcp_manager.connected_tools_snapshot().await;
+            let mcp_tool_prefs = crate::mcp_tool_prefs::load_tool_prefs(&mcp_settings_svc).await;
+            let mcp_offer = crate::mcp_tools::build_mcp_tool_offer(
+                &mcp_sources,
+                &declared_names,
+                mode,
+                &turn_prompt_for_tools,
+                &mcp_tool_prefs,
+            );
+            offered_tools.extend(mcp_offer.specs.iter().cloned());
+            let mut guard = LoopGuard::new();
+            let mut pending_notices: Vec<String> = Vec::new();
+            let mut rounds_done: u32 = 0;
+            let mut last_prompt_tokens: u64 = 0;
+            let goal_store = tessari_chat_infrastructure::tools::shared_goal_store();
+            let mut goal_authority =
+                tessari_chat_infrastructure::tools::GoalAuthority::DirectHuman;
+            let supports_images = engine.supports_images();
+            let mut turn_hook_notes: Vec<String> = Vec::new();
+            let mut stop_continued = false;
+            if !hook_handle.is_empty() {
+                if hook_handle.try_mark_session_started(chat_id) {
+                    let mut ss_in = crate::hook_runtime::HookEventInput::base(
+                        tessari_chat_infrastructure::plugins::hooks::HookEvent::SessionStart,
+                        hook_cwd.clone(),
+                        hook_mode,
+                    );
+                    ss_in.session_source =
+                        if chat.messages().len() > 1 { "resume" } else { "startup" }.to_string();
+                    ss_in.prompt = turn_prompt_for_tools.clone();
+                    let ss_out = hook_handle.fire(chat_id, ss_in).await;
+                    crate::hook_delivery::deliver_hook_outcome(
+                        &ss_out,
+                        &mut turn_hook_notes,
+                        &hook_handle,
+                        &chats,
+                        chat_id,
+                        Some(&sender),
+                    )
+                    .await;
+                }
+                let mut up_in = crate::hook_runtime::HookEventInput::base(
+                    tessari_chat_infrastructure::plugins::hooks::HookEvent::UserPromptSubmit,
+                    hook_cwd.clone(),
+                    hook_mode,
+                );
+                up_in.prompt = turn_prompt_for_tools.clone();
+                up_in.session_source = "user_prompt".to_string();
+                let up_out = hook_handle.fire(chat_id, up_in).await;
+                if let Some(reason) = &up_out.deny_reason {
+                    for notice in &up_out.notices {
+                        let _ = sender.unbounded_send(Ok(StreamEvent::PluginHookNotice(notice.clone())));
+                    }
+                    let _ = hook_handle
+                        .persist_emissions(&chats, chat_id, &up_out.emissions)
+                        .await;
+                    if let Err(error) = append_chat_row(
+                        &chats,
+                        chat_id,
+                        Role::System,
+                        format!("[plugin hook blocked prompt] {reason}"),
+                        0,
+                        0,
+                    )
+                    .await
+                    {
+                        send(Err(error));
+                        return;
+                    }
+                    if let Ok(fresh) = chats.get_chat(chat_id).await {
+                        send(Ok(StreamEvent::Chat(fresh)));
+                    }
+                    return;
+                }
+                crate::hook_delivery::deliver_hook_outcome(
+                    &up_out,
+                    &mut turn_hook_notes,
+                    &hook_handle,
+                    &chats,
+                    chat_id,
+                    Some(&sender),
+                )
+                .await;
+            }
+
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let mut history = match chats.get_chat(chat_id).await {
+                    Ok(chat) => chat
+                        .messages()
+                        .iter()
+                        .filter(|m| !m.content().starts_with("[tool plugin_hook "))
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                    Err(error) => {
+                        send(Err(error.to_string()));
+                        return;
+                    }
+                };
+                // Compaction hides everything older than the kept tail and
+                // leads with the summary note (stored rows stay untouched).
+                let compaction = compactions
+                    .lock()
+                    .ok()
+                    .and_then(|map| map.get(&chat_id).cloned());
+                if let Some(compaction) = compaction {
+                    let keep_from = compaction.keep_from;
+                    history.retain(|message| message.created_at() >= keep_from);
+                    if let Ok(note) = tessari_chat_core::chats::ChatMessage::new(
+                        tessari_chat_types::MessageId::new(),
+                        chat_id,
+                        Role::System,
+                        format!("Summary of the earlier conversation: {}", compaction.summary),
+                        std::time::SystemTime::now(),
+                    ) {
+                        history.insert(0, note);
+                    }
+                }
+
+                // Standing instructions lead the history as one merged system
+                // block (user prompt, agent prompt matching mode, skills, skill
+                // command); wire_history merges contiguous leading System rows.
+                let mut standing_texts: Vec<String> = Vec::new();
+                // Built-in system prompt ALWAYS first; Settings prompt is additional
+                // (never replaces built-in, never skipped because a System row exists).
+                if let Some(builtin_prompt) =
+                    crate::loop_guard::agent_system_prompt_for(mode, working_dir.as_deref())
+                {
+                    standing_texts.push(builtin_prompt);
+                }
+                if !app_settings.system_prompt.trim().is_empty() {
+                    standing_texts.push(format!(
+                        "Additional user instructions:\n{}",
+                        app_settings.system_prompt.trim()
+                    ));
+                }
+                if let Some(note) = &skills_note {
+                    standing_texts.push(note.clone());
+                }
+                for note in &turn_hook_notes {
+                    standing_texts.push(note.clone());
+                }
+                if let Some((skill_name, skill_text)) = &skill {
+                    standing_texts.push(format!("[skill {skill_name}]\n{skill_text}"));
+                }
+                let mut leading_messages: Vec<tessari_chat_core::chats::ChatMessage> =
+                    Vec::with_capacity(standing_texts.len());
+                for text in standing_texts {
+                    if let Ok(message) = tessari_chat_core::chats::ChatMessage::new(
+                        tessari_chat_types::MessageId::new(),
+                        chat_id,
+                        Role::System,
+                        text,
+                        std::time::SystemTime::now(),
+                    ) {
+                        leading_messages.push(message);
+                    }
+                }
+                leading_messages.append(&mut history);
+                let mut history = leading_messages;
+
+                // Per-turn reminders/nudges ride as trailing ephemeral System
+                // rows; wire_history turns non-leading System rows into
+                // role:"user" in place right after tool results (Strata rule).
+                for notice in pending_notices.drain(..) {
+                    if let Ok(message) = tessari_chat_core::chats::ChatMessage::new(
+                        tessari_chat_types::MessageId::new(),
+                        chat_id,
+                        Role::System,
+                        notice,
+                        std::time::SystemTime::now(),
+                    ) {
+                        history.push(message);
+                    }
+                }
+
+                let history_snapshot = history;
+                let build_request =
+                    |effort_level: Option<tessari_chat_core::engines::ReasoningEffort>| {
+                        ChatRequest::new(
+                            chat_id,
+                            engine_id.clone(),
+                            history_snapshot.clone(),
+                            model.clone(),
+                        )
+                        .map(|request| request.with_tools(offered_tools.clone()))
+                        .map(|request| request.with_effort(effort_level))
+                        .map(|request| {
+                            request.with_thinking_off(
+                                effort == tessari_chat_ui::ComposerEffort::Off,
+                            )
+                        })
+                        .map_err(|error| error.to_string())
+                    };
+                let map_effort = |effort_value: tessari_chat_ui::ComposerEffort| {
+                    match effort_value {
+                        tessari_chat_ui::ComposerEffort::Off => None,
+                        tessari_chat_ui::ComposerEffort::Low => {
+                            Some(tessari_chat_core::engines::ReasoningEffort::Low)
+                        }
+                        tessari_chat_ui::ComposerEffort::Medium => {
+                            Some(tessari_chat_core::engines::ReasoningEffort::Medium)
+                        }
+                        tessari_chat_ui::ComposerEffort::High => {
+                            Some(tessari_chat_core::engines::ReasoningEffort::High)
+                        }
+                        tessari_chat_ui::ComposerEffort::XHigh => {
+                            Some(tessari_chat_core::engines::ReasoningEffort::XHigh)
+                        }
+                    }
+                };
+                let mut request = match build_request(map_effort(effort)) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        send(Err(error));
+                        return;
+                    }
+                };
+                let mut attempt_with_effort = true;
+                let mut transport_retries: u32 = 0;
+                let outcome = loop {
+                    let round_acc = std::sync::Arc::new(std::sync::Mutex::new(RoundAccum::default()));
+                    let acc_for_send = std::sync::Arc::clone(&round_acc);
+                    let round_send = |ev: std::result::Result<StreamEvent, String>| {
+                        if let Ok(StreamEvent::Token(delta)) = &ev {
+                            if let Ok(mut a) = acc_for_send.lock() {
+                                a.text.push_str(delta);
+                                a.saw_output = true;
+                            }
+                        } else if let Ok(StreamEvent::Reasoning(delta)) = &ev {
+                            if let Ok(mut a) = acc_for_send.lock() {
+                                a.reasoning.push_str(delta);
+                                a.saw_output = true;
+                            }
+                        } else if let Ok(StreamEvent::ToolCall { .. }) = &ev {
+                            if let Ok(mut a) = acc_for_send.lock() {
+                                a.saw_output = true;
+                            }
+                        }
+                        send(ev);
+                    };
+                    match stream_round(&engine, request.clone(), &round_send, &cancel).await {
+                        Ok(outcome) => break outcome,
+                        Err(error) => {
+                            if attempt_with_effort {
+                                if let Some(levels) = parse_supported_efforts(&error) {
+                                    attempt_with_effort = false;
+                                    send(Ok(StreamEvent::SupportedEfforts(levels)));
+                                    request = match build_request(None) {
+                                        Ok(request) => request,
+                                        Err(error) => {
+                                            send(Err(error));
+                                            return;
+                                        }
+                                    };
+                                    continue;
+                                }
+                            }
+                            let (partial_text, partial_reasoning, saw_output) = round_acc
+                                .lock()
+                                .map(|a| (a.text.clone(), a.reasoning.clone(), a.saw_output))
+                                .unwrap_or_default();
+                            // Transient transport errors BEFORE any output of this round are safe
+                            // to retry: no token/call was streamed to UI and no tool ran yet.
+                            if !saw_output
+                                && transport_retries < 2
+                                && is_transient_transport_error(&error)
+                            {
+                                transport_retries = transport_retries.saturating_add(1);
+                                record_event(
+                                    &event_log,
+                                    &log_file,
+                                    "stream",
+                                    &format!("retrying transport error before output (attempt {transport_retries}): {error}"),
+                                );
+                                tokio::time::sleep(std::time::Duration::from_millis(
+                                    u64::from(transport_retries).saturating_mul(250),
+                                ))
+                                .await;
+                                continue;
+                            }
+                            // Persist partial output of the failed round so a network drop never
+                            // throws away the model's work (history must survive the error).
+                            let clean_partial = crate::loop_guard::clean_assistant_text(&partial_text);
+                            if !clean_partial.trim().is_empty() {
+                                if let Err(save_err) = append_chat_row_with_reasoning(
+                                    &chats,
+                                    chat_id,
+                                    Role::Assistant,
+                                    clean_partial,
+                                    0,
+                                    0,
+                                    &partial_reasoning,
+                                )
+                                .await
+                                {
+                                    record_event(
+                                        &event_log,
+                                        &log_file,
+                                        "error",
+                                        &format!("failed to persist partial reply on error: {save_err}"),
+                                    );
+                                }
+                            }
+                            // Send the store-truth chat before the error so UI replaces its stale
+                            // turn-start snapshot with every persisted round and partial row.
+                            if let Ok(fresh) = chats.get_chat(chat_id).await {
+                                send(Ok(StreamEvent::Chat(fresh)));
+                            }
+                            send(Err(error));
+                            return;
+                        }
+                    }
+                };
+                last_prompt_tokens = outcome.prompt_tokens;
+
+                // Repeat reminders (Strata DSH thresholds 3, 5, 8) queue for
+                // the next prompt so they arrive AFTER this round's results.
+                for call in &outcome.calls {
+                    if let Some(reminder) = guard.observe_call(&call.name, &call.arguments) {
+                        pending_notices.push(reminder);
+                    }
+                }
+
+                if outcome.calls.is_empty() && !outcome.unread {
+                    if !outcome.text.trim().is_empty() {
+                        if let Err(error) = append_chat_row_with_reasoning(
+                            &chats,
+                            chat_id,
+                            Role::Assistant,
+                            outcome.text.clone(),
+                            outcome.prompt_tokens,
+                            outcome.completion_tokens,
+                            &outcome.reasoning,
+                        )
+                        .await
+                        {
+                            send(Err(error));
+                            return;
+                        }
+                    }
+                    if outcome.finish_reason.as_deref() == Some("length")
+                        && !cancel.load(Ordering::Relaxed)
+                    {
+                        match guard.request_recovery(false) {
+                            RecoveryDecision::Nudge(nudge) => {
+                                pending_notices.push(nudge);
+                                continue;
+                            }
+                            RecoveryDecision::Stop(reason) => {
+                                let _ = append_chat_row(
+                                    &chats, chat_id, Role::Assistant, reason.note(), 0, 0,
+                                )
+                                .await;
+                                break;
+                            }
+                        }
+                    }
+                    // Automatic goal continuation (dsh goal-round driver): only in modes
+                    // that offer update_goal, never after Stop, bounded by the loop ceiling.
+                    if matches!(
+                        mode,
+                        tessari_chat_ui::ComposerMode::Auto | tessari_chat_ui::ComposerMode::AskFirst
+                    ) && !cancel.load(Ordering::Relaxed)
+                    {
+                        if let Some(next_goal) = tessari_chat_infrastructure::tools::start_next_goal_round(
+                            chat_id.to_string().as_str(),
+                            goal_store,
+                        ) {
+                            if rounds_done >= crate::loop_guard::ABSOLUTE_MAX_ROUNDS {
+                                let note = LoopStop::RoundCeiling.note();
+                                record_event(&event_log, &log_file, "stream", note.as_str());
+                                let _ = append_chat_row(
+                                    &chats, chat_id, Role::Assistant, note, 0, 0,
+                                )
+                                .await;
+                                break;
+                            }
+                            rounds_done = rounds_done.saturating_add(1);
+                            if let Some(reason) = guard.end_step() {
+                                record_event(&event_log, &log_file, "stream", reason.note().as_str());
+                                let _ = append_chat_row(
+                                    &chats, chat_id, Role::Assistant, reason.note(), 0, 0,
+                                )
+                                .await;
+                                break;
+                            }
+                            goal_authority =
+                                tessari_chat_infrastructure::tools::GoalAuthority::GoalRound {
+                                    goal_id: next_goal.goal_id,
+                                    revision: next_goal.revision,
+                                    round: next_goal.round,
+                                };
+                            pending_notices.push(next_goal.prompt);
+                            continue;
+                        }
+                    }
+                    if mode != tessari_chat_ui::ComposerMode::ChatOnly
+                        && !cancel.load(Ordering::Relaxed)
+                    {
+                        let sub_notices = crate::delegation_loop::collect_subagent_turn_end(
+                            &crate::subagents::shared_subagents(),
+                            chat_id.to_string().as_str(),
+                            cancel.as_ref(),
+                            std::time::Duration::from_secs(90),
+                        )
+                        .await;
+                        if !sub_notices.is_empty() {
+                            if rounds_done >= crate::loop_guard::ABSOLUTE_MAX_ROUNDS {
+                                let note = LoopStop::RoundCeiling.note();
+                                let _ = append_chat_row(
+                                    &chats, chat_id, Role::Assistant, note, 0, 0,
+                                )
+                                .await;
+                                break;
+                            }
+                            rounds_done = rounds_done.saturating_add(1);
+                            if let Some(reason) = guard.end_step() {
+                                record_event(&event_log, &log_file, "stream", reason.note().as_str());
+                                let _ = append_chat_row(
+                                    &chats, chat_id, Role::Assistant, reason.note(), 0, 0,
+                                )
+                                .await;
+                                break;
+                            }
+                            for n in sub_notices {
+                                pending_notices.push(n);
+                            }
+                            continue;
+                        }
+                    }
+                    if cancel.load(Ordering::Relaxed) {
+                        crate::subagents::shared_subagents()
+                            .cancel_all_for_owner(&chat_id.to_string());
+                    }
+                    if !hook_handle.is_empty()
+                        && !cancel.load(Ordering::Relaxed)
+                        && !stop_continued
+                    {
+                        let mut st_in = crate::hook_runtime::HookEventInput::base(
+                            tessari_chat_infrastructure::plugins::hooks::HookEvent::Stop,
+                            hook_cwd.clone(),
+                            hook_mode,
+                        );
+                        st_in.last_assistant_message = outcome.text.clone();
+                        st_in.context_text = turn_prompt_for_tools.clone();
+                        st_in.context_tokens = Some(last_prompt_tokens);
+                        st_in.context_window_tokens = context_window_tokens;
+                        let st_out = hook_handle.fire(chat_id, st_in).await;
+                        let mut stop_notes: Vec<String> = Vec::new();
+                        crate::hook_delivery::deliver_hook_outcome(
+                            &st_out,
+                            &mut stop_notes,
+                            &hook_handle,
+                            &chats,
+                            chat_id,
+                            Some(&sender),
+                        )
+                        .await;
+                        if let Some(d) = st_out.deny_reason {
+                            if rounds_done < crate::loop_guard::ABSOLUTE_MAX_ROUNDS {
+                                stop_continued = true;
+                                for n in stop_notes {
+                                    pending_notices.push(n);
+                                }
+                                pending_notices.push(d);
+                                rounds_done = rounds_done.saturating_add(1);
+                                continue;
+                            }
+                        }
+                    }
+                    break;
+                }
+
+                // Tool round: persist the machine ⚒ turn FIRST (preamble and
+                // engine call ids preserved inside), then each tool result
+                // immediately after — never a separate assistant text row
+                // between tool calls and results.
+                if !outcome.calls.is_empty() {
+                    let triples: Vec<(String, String, String)> = outcome
+                        .calls
+                        .iter()
+                        .map(|c| (c.id.clone(), c.name.clone(), c.arguments.clone()))
+                        .collect();
+                    let calls_line =
+                        tessari_chat_infrastructure::engines::encode_tool_turn_record(
+                            &outcome.text,
+                            &triples,
+                        );
+                    if let Err(error) = append_chat_row_with_reasoning(
+                        &chats,
+                        chat_id,
+                        Role::Assistant,
+                        calls_line,
+                        0,
+                        0,
+                        &outcome.reasoning,
+                    )
+                    .await
+                    {
+                        send(Err(error));
+                        return;
+                    }
+                }
+
+                let mut cancelled_mid_tools = false;
+                let chat_key_for_memory = chat_id.to_string();
+                for (index, call) in outcome.calls.iter().enumerate() {
+                    if cancel.load(Ordering::Relaxed) {
+                        for remaining in &outcome.calls[index..] {
+                            let row = tool_result_message(
+                                &remaining.name,
+                                &remaining.arguments,
+                                "error: tool call aborted before dispatch",
+                            );
+                            if let Err(error) =
+                                append_chat_row(&chats, chat_id, Role::System, row, 0, 0).await
+                            {
+                                send(Err(error));
+                                return;
+                            }
+                        }
+                        cancelled_mid_tools = true;
+                        break;
+                    }
+                    let name = call.name.as_str();
+                    let arguments = call.arguments.as_str();
+                    if mode == tessari_chat_ui::ComposerMode::Auto
+                        && name == crate::loop_guard::TOOL_SEARCH_NAME
+                    {
+                        let parsed: serde_json::Value =
+                            serde_json::from_str(arguments).unwrap_or(serde_json::Value::Null);
+                        let load_all = parsed
+                            .get("load_all")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        let query = parsed
+                            .get("query")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let mode_pool = crate::loop_guard::offered_tools_for_mode(mode);
+                        let added = crate::loop_guard::search_catalog_tools(
+                            &mode_pool,
+                            &offered_tools,
+                            query,
+                            load_all,
+                        );
+                        let added_names: Vec<String> = added.iter().map(|s| s.name.clone()).collect();
+                        let n_added = added.len();
+                        for spec in added {
+                            offered_tools.push(spec);
+                        }
+                        let visible_native = offered_tools
+                            .iter()
+                            .filter(|s| s.name != crate::loop_guard::TOOL_SEARCH_NAME)
+                            .count();
+                        let result_text = if n_added == 0 {
+                            format!(
+                                "Matching tools are already visible ({visible_native} native tools currently offered). Call one of the offered tools or pass a broader query / load_all: true."
+                            )
+                        } else {
+                            format!(
+                                "Loaded {n_added} additional tools; now {visible_native} native tools visible. Newly loaded: {}",
+                                added_names.join(", ")
+                            )
+                        };
+                        record_event(
+                            &event_log,
+                            &log_file,
+                            "tool",
+                            &format!("tool {name} -> loaded {n_added} tools ({visible_native} visible)"),
+                        );
+                        send(Ok(StreamEvent::ToolFinished {
+                            name: name.to_string(),
+                            output: result_text.clone(),
+                            failed: false,
+                        }));
+                        if let Err(error) = append_chat_row(
+                            &chats,
+                            chat_id,
+                            Role::System,
+                            tool_result_message(name, arguments, &result_text),
+                            0,
+                            0,
+                        )
+                        .await
+                        {
+                            send(Err(error));
+                            return;
+                        }
+                        continue;
+                    }
+                    let is_mcp_call = crate::mcp_tools::is_mcp_tool_name(name);
+                    let declared = declared_names.iter().any(|n| n == name);
+                    let tool_read_only = if is_mcp_call {
+                        false
+                    } else {
+                        tessari_chat_infrastructure::tools::is_read_only(name)
+                    };
+                    let gate_decision = crate::tool_gate::decide_tool_gate(
+                        mode,
+                        tool_read_only,
+                        always_allowed
+                            .lock()
+                            .map(|m| m.allows(&chat_key_for_memory, name))
+                            .unwrap_or(false),
+                        cancel.load(Ordering::Relaxed),
+                    );
+                    let mut gate_denial: Option<String> = if !declared && !is_mcp_call {
+                        Some(format!(
+                            "error: {}",
+                            crate::loop_guard::no_such_tool_correction(name, &declared_names)
+                        ))
+                    } else {
+                        match gate_decision {
+                            crate::tool_gate::ToolGateDecision::Run
+                            | crate::tool_gate::ToolGateDecision::NeedApproval => None,
+                            crate::tool_gate::ToolGateDecision::DenyChatOnly
+                            | crate::tool_gate::ToolGateDecision::DenyReadOnly
+                            | crate::tool_gate::ToolGateDecision::DenyCancelled => {
+                                Some(gate_decision.refusal_text().to_string())
+                            }
+                        }
+                    };
+                    if gate_denial.is_none() && !hook_handle.is_empty() {
+                        let mut pre_in = crate::hook_runtime::HookEventInput::base(
+                            tessari_chat_infrastructure::plugins::hooks::HookEvent::PreToolUse,
+                            working_dir.as_deref().map(PathBuf::from).unwrap_or_else(|| hook_cwd.clone()),
+                            hook_mode,
+                        );
+                        pre_in.tool_name = name.to_string();
+                        pre_in.tool_input_json = arguments.to_string();
+                        pre_in.prompt = turn_prompt_for_tools.clone();
+                        pre_in.context_tokens = Some(last_prompt_tokens);
+                        pre_in.context_window_tokens = context_window_tokens;
+                        let pre_out = hook_handle.fire(chat_id, pre_in).await;
+                        crate::hook_delivery::deliver_hook_outcome(
+                            &pre_out,
+                            &mut pending_notices,
+                            &hook_handle,
+                            &chats,
+                            chat_id,
+                            Some(&sender),
+                        )
+                        .await;
+                        if let Some(hd) = pre_out.deny_reason {
+                            gate_denial = Some(format!("error: {hd}"));
+                        }
+                    }
+                    if gate_denial.is_none()
+                        && matches!(
+                            gate_decision,
+                            crate::tool_gate::ToolGateDecision::NeedApproval
+                        )
+                    {
+                        let decided = {
+                            let id = format!("ap-{rounds_done}-{index}");
+                            let (tx, mut rx) = tokio::sync::oneshot::channel();
+                            *tool_approval_slot.lock().await = Some(PendingApproval {
+                                id: id.clone(),
+                                chat_key: chat_key_for_memory.clone(),
+                                name: name.to_string(),
+                                sender: tx,
+                            });
+                            send(Ok(StreamEvent::ToolApproval {
+                                id: id.clone(),
+                                name: name.to_string(),
+                                arguments: arguments.to_string(),
+                            }));
+                            let mut approved = false;
+                            loop {
+                                if cancel.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                match tokio::time::timeout(
+                                    std::time::Duration::from_millis(100),
+                                    &mut rx,
+                                )
+                                .await
+                                {
+                                    Ok(Ok(decision)) => {
+                                        approved = decision;
+                                        break;
+                                    }
+                                    Ok(Err(_)) => break,
+                                    Err(_) => continue,
+                                }
+                            }
+                            let mut slot = tool_approval_slot.lock().await;
+                            if slot.as_ref().map(|p| p.id == id).unwrap_or(false) {
+                                *slot = None;
+                            }
+                            drop(slot);
+                            approved
+                                };
+                                let final_decision = crate::tool_gate::post_wait_decision(
+                                    gate_decision,
+                                    cancel.load(Ordering::Relaxed),
+                                );
+                                if final_decision == crate::tool_gate::ToolGateDecision::DenyCancelled {
+                                    gate_denial = Some(
+                                        "error: tool call aborted before dispatch".to_string(),
+                                    );
+                                } else if decided && !cancel.load(Ordering::Relaxed) {
+                                    gate_denial = None;
+                                } else {
+                                    let refusal = final_decision.refusal_text();
+                                    gate_denial = if refusal.is_empty() {
+                                        Some("error: not approved by the user".to_string())
+                                    } else {
+                                        Some(refusal.to_string())
+                                    };
+                                }
+                    }
+                    let output: String = if let Some(denial) = gate_denial {
+                        denial
+                    } else if let Some(target) = turn_remote_target.as_ref() {
+                        crate::remote_turn::execute_remote_ssh_tool(
+                            name,
+                            arguments,
+                            target,
+                            ssh_hosts_for_tools.as_ref(),
+                            &ssh_transport_for_tools,
+                        )
+                        .await
+                    } else if is_mcp_call {
+                        crate::mcp_tools::execute_mcp_call(
+                            &mcp_manager,
+                            &mcp_offer.routes,
+                            name,
+                            arguments,
+                            cancel.clone(),
+                            &mcp_tool_prefs,
+                        )
+                        .await
+                    } else if name == "todo_write" {
+                        match tessari_chat_infrastructure::tools::execute_todo_write_or_summary(arguments) {
+                            Ok(summary) => {
+                                send(Ok(StreamEvent::TodoList(parse_todo_tasks(arguments))));
+                                summary
+                            }
+                            Err(error) => format!("error: {error}"),
+                        }
+                    } else if tessari_chat_infrastructure::tools::is_delegation_tool(name) {
+                        let wd_now = working_dir.clone().unwrap_or_else(|| {
+                            default_work_dir.to_string_lossy().into_owned()
+                        });
+                        let raw_hist = chats
+                            .get_chat(chat_id)
+                            .await
+                            .map(|c| c.messages().to_vec())
+                            .unwrap_or_default();
+                        let eng_id = engine_id.clone();
+                        let (providers, allowed_routes) = crate::delegation_loop::default_route_catalog(
+                            &model,
+                            &eng_id,
+                            &active_label,
+                        );
+                        let child_ctx = crate::child_agent::ChildContext {
+                            engine: engine.clone(),
+                            engine_id: eng_id,
+                            model: model.clone(),
+                            working_dir: wd_now,
+                            mode,
+                            owner: chat_id.to_string(),
+                            cancel: cancel.clone(),
+                            parent_history: raw_hist,
+                            skill_roots: skill_roots.clone(),
+                            providers,
+                            allowed_routes,
+                        };
+                        let parsed_args: serde_json::Value = serde_json::from_str(arguments)
+                            .unwrap_or_else(|_| serde_json::json!({}));
+                        match crate::delegation_loop::execute_delegation_loop_tool(
+                            name,
+                            &parsed_args,
+                            &child_ctx,
+                            &crate::subagents::shared_subagents(),
+                        )
+                        .await
+                        {
+                            Ok(out) => out,
+                            Err(e) => format!("error: {e}"),
+                        }
+                    } else if name == "ask_user_question" {
+                        match tessari_chat_infrastructure::tools::parse_ask_user_questions(arguments) {
+                            Err(error) => format!("error: {error}"),
+                            Ok(items) => {
+                                let qid = format!("uq-{rounds_done}-{index}");
+                                let questions: Vec<tessari_chat_ui::UserQuestionItem> = items
+                                    .iter()
+                                    .map(|q| tessari_chat_ui::UserQuestionItem {
+                                        id: q.id.clone(),
+                                        question: q.question.clone(),
+                                        header: q.header.clone(),
+                                        options: q
+                                            .options
+                                            .iter()
+                                            .map(|o| tessari_chat_ui::UserQuestionOption {
+                                                label: o.label.clone(),
+                                                description: o.description.clone(),
+                                            })
+                                            .collect(),
+                                        multi_select: q.multi_select,
+                                    })
+                                    .collect();
+                                run_user_question_bridge(
+                                    &user_question_slot,
+                                    &qid,
+                                    questions,
+                                    &send,
+                                    &cancel,
+                                )
+                                .await
+                            }
+                        }
+                    } else {
+                        let name_for_call = name.to_string();
+                        let arguments_for_call = arguments.to_string();
+                        let working_dir_for_call = working_dir.clone();
+                        let skill_roots = skill_roots.clone();
+                        let skill_entries = skill_entries.clone();
+                        let search_dirs_for_skill = search_dirs.clone();
+                        let custom_folders_for_skill = custom_skill_folders.clone();
+                        let disabled_folders_for_tool = disabled_skill_folders.clone();
+                        let disabled_names_for_tool = disabled_skill_names.clone();
+                        let owner_for_call = chat_id.to_string();
+                        let image_route_for_call = Some(
+                            tessari_chat_infrastructure::tools::ImageRouteInfo {
+                                model_label: model.clone(),
+                                supports_images,
+                            },
+                        );
+                        let authority_for_call = goal_authority.clone();
+                        let cancel_for_tool = cancel.clone();
+                        let join = tokio::task::spawn_blocking(move || {
+
+                            if tessari_chat_infrastructure::tools::is_skill_tool(
+                                &name_for_call,
+                            ) {
+                                return tessari_chat_infrastructure::tools::ToolSessionOutcome {
+                                    result: tessari_chat_infrastructure::tools::execute_skill_tool_searching(
+                                        &name_for_call,
+                                        &arguments_for_call,
+                                        &skill_entries,
+                                        &search_dirs_for_skill,
+                                        &custom_folders_for_skill,
+                                        &disabled_folders_for_tool,
+                                        &disabled_names_for_tool,
+                                    ),
+                                    new_working_dir: None,
+                                    deferred_notice: None,
+                                };
+                            }
+                            let ctx = tessari_chat_infrastructure::tools::ToolSessionContext {
+                                owner: Some(owner_for_call.as_str()),
+                                image_route: image_route_for_call,
+                                goal_authority: authority_for_call,
+                                goal_store,
+                                cancel: Some(cancel_for_tool),
+                            };
+                            tessari_chat_infrastructure::tools::execute_tool_session(
+                                &name_for_call,
+                                &arguments_for_call,
+                                working_dir_for_call.as_deref(),
+                                &skill_roots,
+                                &ctx,
+                            )
+                        });
+                        let joined_res = tokio::select! {
+                            biased;
+                            r = join => r.map_err(|e| format!("{e}")),
+                            _ = async {
+                                while !cancel.load(Ordering::Relaxed) {
+                                    let _ = tokio::time::timeout(
+                                        std::time::Duration::from_millis(25),
+                                        std::future::pending::<()>(),
+                                    )
+                                    .await;
+                                }
+                            } => Err("tool call aborted before dispatch".to_string()),
+                        };
+                        match joined_res {
+                            Ok(outcome) => {
+                                if let Some(dir) = outcome.new_working_dir {
+                                    working_dir = Some(dir.clone());
+                                    if crate::worktree_turn::persists_tool_cd_to_project(turn_strategy) {
+                                        if let Ok(updated) =
+                                            chats.set_chat_working_dir(chat_id, dir).await
+                                        {
+                                            chat = updated;
+                                            send(Ok(StreamEvent::Chat(chat.clone())));
+                                        }
+                                    }
+                                }
+                                if let Some(notice) = outcome.deferred_notice {
+                                    pending_notices.push(notice);
+                                }
+                                match outcome.result {
+                                    Ok(value) => value,
+                                    Err(error) => format!("error: {error}"),
+                                }
+                            }
+                            Err(error) => format!("error: {error}"),
+                        }
+                    };
+                    let failed = crate::loop_guard::is_tool_error_result(name, &output);
+                    let pruned = if is_mcp_call {
+                        output.clone()
+                    } else {
+                        tessari_chat_infrastructure::tools::prune_tool_output_for(name, &output)
+                    };
+                    let detail = if failed {
+                        let cut = pruned
+                            .char_indices()
+                            .nth(160)
+                            .map(|(idx, _)| idx)
+                            .unwrap_or(pruned.len());
+                        format!(": {}", &pruned[..cut])
+                    } else {
+                        String::new()
+                    };
+                    record_event(
+                        &event_log,
+                        &log_file,
+                        "tool",
+                        &format!(
+                            "{name} -> {} chars{}{detail}",
+                            pruned.len(),
+                            if failed { " (failed)" } else { "" }
+                        ),
+                    );
+                    send(Ok(StreamEvent::ToolFinished {
+                        name: name.to_string(),
+                        output: pruned.chars().take(4_000).collect(),
+                        failed,
+                    }));
+                    guard.observe_result(name, arguments, failed, &pruned);
+                    if let Err(error) = append_chat_row(
+                        &chats,
+                        chat_id,
+                        Role::System,
+                        tool_result_message(name, arguments, &pruned),
+                        0,
+                        0,
+                    )
+                    .await
+                    {
+                        send(Err(error));
+                        return;
+                    }
+                    if !hook_handle.is_empty() {
+                        hook_handle.record_tool_outcome(
+                            chat_id, name, arguments, &output, failed,
+                        );
+                        let mut post_in = crate::hook_runtime::HookEventInput::base(
+                            tessari_chat_infrastructure::plugins::hooks::HookEvent::PostToolUse,
+                            working_dir.as_deref().map(PathBuf::from).unwrap_or_else(|| hook_cwd.clone()),
+                            hook_mode,
+                        );
+                        post_in.tool_name = name.to_string();
+                        post_in.tool_input_json = arguments.to_string();
+                        post_in.tool_output = output.clone();
+                        post_in.prompt = turn_prompt_for_tools.clone();
+                        post_in.context_tokens = Some(last_prompt_tokens);
+                        post_in.context_window_tokens = context_window_tokens;
+                        let post_out = hook_handle.fire(chat_id, post_in).await;
+                        crate::hook_delivery::deliver_hook_outcome(
+                            &post_out,
+                            &mut pending_notices,
+                            &hook_handle,
+                            &chats,
+                            chat_id,
+                            Some(&sender),
+                        )
+                        .await;
+                    }
+                }
+
+                if cancelled_mid_tools || cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                if !outcome.calls.is_empty() {
+                    if let Some(reason) = guard.end_step() {
+                        record_event(&event_log, &log_file, "stream", reason.note().as_str());
+                        let _ = append_chat_row(
+                            &chats, chat_id, Role::Assistant, reason.note(), 0, 0,
+                        )
+                        .await;
+                        break;
+                    }
+                    rounds_done = rounds_done.saturating_add(1);
+                    if rounds_done >= crate::loop_guard::ABSOLUTE_MAX_ROUNDS {
+                        let note = LoopStop::RoundCeiling.note();
+                        record_event(&event_log, &log_file, "stream", note.as_str());
+                        let _ = append_chat_row(&chats, chat_id, Role::Assistant, note, 0, 0).await;
+                        break;
+                    }
+                }
+                if outcome.unread {
+                    match guard.request_recovery(true) {
+                        RecoveryDecision::Nudge(text) => pending_notices.push(text),
+                        RecoveryDecision::Stop(reason) => {
+                            let note = reason.note();
+                            record_event(&event_log, &log_file, "stream", note.as_str());
+                            let _ = append_chat_row(&chats, chat_id, Role::Assistant, note, 0, 0).await;
+                            break;
+                        }
+                    }
+                }
+            }
+            record_event(
+                &event_log,
+                &log_file,
+                "stream",
+                &format!("reply finished: last prompt {last_prompt_tokens} tokens"),
+            );
+            // W-X5 context policy: the last round's prompt size against the
+            // engine window decides whether the configured action fires.
+            if let Some(window) = engine.context_window() {
+                let used_pct = u8::try_from(last_prompt_tokens.saturating_mul(100) / window.max(1))
+                    .unwrap_or(100);
+                let policy = &app_settings.context;
+                let threshold = policy.compact_threshold_pct.min(90);
+                if used_pct >= 100u8.saturating_sub(threshold) {
+                    if policy.action
+                        == tessari_chat_ui::app_settings::ContextFillAction::CompactHistory
+                    {
+                        if !hook_handle.is_empty() {
+                            let mut ac_in = crate::hook_runtime::HookEventInput::base(
+                                tessari_chat_infrastructure::plugins::hooks::HookEvent::PreCompact,
+                                hook_cwd.clone(),
+                                hook_mode,
+                            )
+                            .with_trigger("auto");
+                            ac_in.context_tokens = Some(last_prompt_tokens);
+                            ac_in.context_window_tokens = window;
+                            let ac_out = hook_handle.fire(chat_id, ac_in).await;
+                            let mut ac_notes: Vec<String> = Vec::new();
+                            crate::hook_delivery::deliver_hook_outcome(
+                                &ac_out,
+                                &mut ac_notes,
+                                &hook_handle,
+                                &chats,
+                                chat_id,
+                                Some(&sender),
+                            )
+                            .await;
+                        }
+                        compact_history_for_chat(
+                            &chats,
+                            &engine,
+                            engine_id.clone(),
+                            chat_id,
+                            model.clone(),
+                            usize::from(policy.keep_recent_messages.max(1)),
+                            &compactions,
+                        )
+                        .await;
+                    }
+                    send(Ok(StreamEvent::ContextFill {
+                        used_pct,
+                        action: policy.action,
+                    }));
+                }
+            }
+            match chats.get_chat(chat_id).await {
+                Ok(chat) => send(Ok(StreamEvent::Chat(chat))),
+                Err(error) => send(Err(error.to_string())),
+            }
+        });
+        Box::pin(receiver)
+    }
+}

@@ -1,0 +1,290 @@
+//! Lifecycle slice of `RootView` (pure code motion from `views/root.rs`).
+
+use super::*;
+
+impl RootView {
+    /// Creates the view, wires the composer input and starts the initial load.
+    pub fn new(store: Arc<dyn ChatStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let composer = cx
+            .new(|cx| TextareaState::new(window, cx).placeholder(composer_placeholder_text(false)));
+        let settings_prompt_input = cx.new(|cx| {
+            TextareaState::new(window, cx).placeholder("System prompt applied to every chat…")
+        });
+        let palette_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search commands and skills..."));
+        cx.subscribe(&composer, |this, _, event: &InputEvent, cx| {
+            let text = this.composer.read(cx).value().to_string();
+            if matches!(event, InputEvent::Focus)
+                && this.palette_open
+                && this.palette_seed.is_none()
+            {
+                this.close_palette_popup();
+            }
+            this.dispatch(Message::DraftChanged(text), cx);
+        })
+        .detach();
+        cx.subscribe(&palette_search, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.palette_index = 0;
+                cx.notify();
+            }
+        })
+        .detach();
+        // The system-prompt editor feeds the settings row live.
+        cx.subscribe(
+            &settings_prompt_input,
+            |this, _, _event: &InputEvent, cx| {
+                let text = this.settings_prompt_input.read(cx).value().to_string();
+                if text != this.state.app_settings.system_prompt {
+                    let mut settings = this.state.app_settings.clone();
+                    settings.system_prompt = text;
+                    this.dispatch(Message::AppSettingsChanged(settings), cx);
+                }
+            },
+        )
+        .detach();
+        let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Name…"));
+        let context_custom = cx.new(|cx| InputState::new(window, cx).placeholder("Custom"));
+        let remote_url_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("http://127.0.0.1:11434/v1"));
+        let remote_model_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Model name (e.g. qwen2.5)"));
+        let catalog_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search models on Hugging Face…"));
+        let server_port_input = cx.new(|cx| InputState::new(window, cx).placeholder("48731"));
+        let server_prefix_input = cx.new(|cx| InputState::new(window, cx).placeholder("/v1"));
+        let server_key_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("API key (optional on loopback)"));
+        let server_cors_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Optional browser origin (e.g. http://localhost:3000)")
+        });
+        let server_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Client, model or request ID..."));
+        cx.subscribe(&server_port_input, |this, _i, _e: &InputEvent, cx| {
+            let v = this.server_port_input.read(cx).value().to_string();
+            this.server_last_synced[0] = v.clone();
+            this.dispatch(
+                Message::ServerDraftChanged(crate::server_state::ServerDraftField::Port, v),
+                cx,
+            );
+        })
+        .detach();
+        cx.subscribe(&server_prefix_input, |this, _i, _e: &InputEvent, cx| {
+            let v = this.server_prefix_input.read(cx).value().to_string();
+            this.server_last_synced[1] = v.clone();
+            this.dispatch(
+                Message::ServerDraftChanged(crate::server_state::ServerDraftField::Prefix, v),
+                cx,
+            );
+        })
+        .detach();
+        cx.subscribe(&server_key_input, |this, _i, _e: &InputEvent, cx| {
+            let v = this.server_key_input.read(cx).value().to_string();
+            this.server_last_synced[2] = v.clone();
+            this.dispatch(
+                Message::ServerDraftChanged(crate::server_state::ServerDraftField::ApiKey, v),
+                cx,
+            );
+        })
+        .detach();
+        cx.subscribe(&server_cors_input, |this, _i, _e: &InputEvent, cx| {
+            let v = this.server_cors_input.read(cx).value().to_string();
+            this.server_last_synced[3] = v.clone();
+            this.dispatch(
+                Message::ServerDraftChanged(crate::server_state::ServerDraftField::Cors, v),
+                cx,
+            );
+        })
+        .detach();
+        cx.subscribe(&server_search_input, |this, _i, _e: &InputEvent, cx| {
+            let v = this.server_search_input.read(cx).value().to_string();
+            this.server_search_synced = v.clone();
+            this.dispatch(Message::ServerSearchChanged(v), cx);
+        })
+        .detach();
+        let server_tool_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Find a tool..."));
+        cx.subscribe(
+            &server_tool_search_input,
+            |this, _i, _e: &InputEvent, cx| {
+                let v = this.server_tool_search_input.read(cx).value().to_string();
+                this.server_tool_search_synced = v.clone();
+                this.dispatch(Message::ServerToolSearchChanged(v), cx);
+            },
+        )
+        .detach();
+        cx.subscribe(&context_custom, |this, _input, _event: &InputEvent, cx| {
+            if this.state.context_custom_mode {
+                RootView::persist_launch_settings(this, cx);
+            }
+        })
+        .detach();
+        cx.subscribe(
+            &catalog_search_input,
+            |_this, _input, _event: &InputEvent, cx| {
+                cx.notify();
+            },
+        )
+        .detach();
+        let mut view = Self {
+            state: AppState::default(),
+            store: store.clone(),
+            composer,
+            settings_prompt_input,
+            mcp_inputs: crate::views::settings_mcp_form::McpFormInputs::new(window, cx),
+            mcp_market_inputs: crate::views::settings_mcp_market_inputs::McpMarketInputs::new(
+                window, cx,
+            ),
+            mcp_kv_rows: crate::views::settings_mcp_kv::KvRowsState::new(),
+            mcp_tool_panel: crate::mcp_tools_panel::McpToolPanelState::default(),
+            cloud_ui: crate::launch_cloud_state::LaunchCloudState::default(),
+            cloud_inputs: crate::views::cloud_providers_inputs::CloudInputs::new(window, cx),
+            models_dir_input: cx.new(|cx| {
+                gpui_component::input::InputState::new(window, cx)
+                    .placeholder("Default models folder")
+            }),
+            models_dir_pending_input: None,
+            models_dir_error: None,
+            models_dir_busy: false,
+            plugin_items: Vec::new(),
+            plugin_marketplaces: Vec::new(),
+            plugin_commands: Vec::new(),
+            plugin_detail_id: None,
+            plugins_tab: crate::plugin_state::PluginsTab::default(),
+            plugins_error: None,
+            plugins_notice: None,
+            plugin_folder_input: cx.new(|cx| {
+                gpui_component::input::InputState::new(window, cx)
+                    .placeholder("Absolute path to plugin folder to copy")
+            }),
+            plugin_git_url_input: cx.new(|cx| {
+                gpui_component::input::InputState::new(window, cx)
+                    .placeholder("https://github.com/owner/plugin.git or file://...")
+            }),
+            plugin_git_ref_input: cx.new(|cx| {
+                gpui_component::input::InputState::new(window, cx)
+                    .placeholder("Optional branch or tag (empty = default)")
+            }),
+            plugin_external_input: cx.new(|cx| {
+                gpui_component::input::InputState::new(window, cx)
+                    .placeholder("Existing plugin folder path (linked in place)")
+            }),
+            plugin_marketplace_input: cx.new(|cx| {
+                gpui_component::input::InputState::new(window, cx)
+                    .placeholder("Marketplace folder, marketplace.json or git URL")
+            }),
+            settings_prompt_dirty: false,
+            rename_input,
+            preset: LoadPreset::Balanced,
+            context_k: 16,
+            gpu_layers: tessari_chat_core::engines::GpuLayers::All,
+            threads: 0,
+            mlock: false,
+            token_limit_open: false,
+            draft_model_path: None,
+            draft_max_tokens: 3,
+            kv_cache: tessari_chat_core::engines::CacheType::F16,
+            flash_attn: false,
+            ssd_spill: true,
+            moe_cache_mib: 0,
+            experts_in_ram: false,
+            dflash2: false,
+            context_custom,
+            remote_url_input,
+            remote_model_input,
+            selected_model_path: None,
+            catalog_search_input,
+            server_port_input,
+            server_prefix_input,
+            server_key_input,
+            server_cors_input,
+            server_search_input,
+            server_tool_search_input,
+            server_refreshing: false,
+            server_seq_counter: 0,
+            server_polling_started: false,
+            server_tools_loading: false,
+            server_last_synced: vec![
+                "48731".to_string(),
+                "/v1".to_string(),
+                String::new(),
+                String::new(),
+            ]
+            .try_into()
+            .unwrap_or_else(|_| [String::new(), String::new(), String::new(), String::new()]),
+            server_search_synced: String::new(),
+            server_tool_search_synced: String::new(),
+            messages_scroll: gpui::ScrollHandle::default(),
+            active_model_scroll: gpui::ScrollHandle::default(),
+            model_menu_scroll: gpui::ScrollHandle::default(),
+            draft_menu_scroll: gpui::ScrollHandle::default(),
+            context_menu_scroll: gpui::ScrollHandle::default(),
+            settings_scroll: gpui::ScrollHandle::default(),
+            mcp_tools_list_scroll: gpui::ScrollHandle::default(),
+            user_question_scroll: gpui::ScrollHandle::default(),
+            send_queue_list_scroll: gpui::ScrollHandle::default(),
+            error_full_text_scroll: gpui::ScrollHandle::default(),
+            palette_options_scroll: gpui::ScrollHandle::default(),
+            sidebar_marquee: crate::sidebar_marquee::MarqueeState::default(),
+            catalog_results_scroll: gpui::ScrollHandle::default(),
+            strata_variant_scroll: gpui::ScrollHandle::default(),
+            file_select_scroll: gpui::ScrollHandle::default(),
+            stick_to_bottom: true,
+            seen_message_count: 0,
+            palette_index: 0,
+            palette_open: false,
+            palette_search,
+            palette_seed: None,
+            user_question_inputs: Vec::new(),
+            user_question_inputs_for: None,
+            pending_skill: None,
+            send_queue: SendQueue::new(),
+            worktree_strategy: crate::worktree_strategy::StrategyUiState::default(),
+            worktree_git: std::collections::HashMap::new(),
+            ssh_ui: crate::ssh_state::SshUiState::default(),
+            ssh_inputs: crate::views::settings_ssh::SshInputs::new(window, cx),
+            active_turn_chat: None,
+            turn_cancel_kind: TurnCancelKind::Normal,
+            reply_gen: 0,
+            download_tasks: std::collections::HashMap::new(),
+        };
+        view.reload_chats(cx);
+        view.reload_models(cx);
+        view.reload_projects(cx);
+        view.refresh_skills(cx);
+        view.sync_plugins_startup(cx);
+        view.refresh_engines(cx);
+        view.refresh_mcp(cx);
+        let store = view.store.clone();
+        cx.spawn(async move |this, cx| {
+            let label = store.engine_label().await;
+            let _ = this.update(&mut *cx, |this, cx| {
+                this.dispatch(Message::EngineLabel(label), cx)
+            });
+            let window = store.context_window().await;
+            let _ = this.update(&mut *cx, |this, cx| {
+                this.dispatch(Message::ContextWindow(window), cx)
+            });
+        })
+        .detach();
+        let connect_store = view.store.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = connect_store.connect_enabled_mcp().await;
+            if let Ok(rows) = connect_store.mcp_list().await {
+                let _ = this.update(&mut *cx, |v, cx| {
+                    v.dispatch(
+                        Message::McpPage(crate::mcp_state::McpPageMsg::Loaded(rows)),
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
+        view
+    }
+
+    pub(crate) fn theme(&self) -> Theme {
+        Theme::dark()
+    }
+}
