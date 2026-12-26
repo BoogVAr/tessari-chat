@@ -150,24 +150,16 @@ fn plugin_card(
         card = card.child(
             v_flex()
                 .gap(px(2.0))
-                .children(
-                    item.skills_preview
-                        .iter()
-                        .take(5)
-                        .map(|s| caption(format!("Skill: {s}"), theme).into_any_element()),
-                )
-                .children(
-                    item.commands_preview
-                        .iter()
-                        .take(5)
-                        .map(|c| caption(format!("Command: {c}"), theme).into_any_element()),
-                )
-                .children(
-                    item.mcp_names
-                        .iter()
-                        .take(5)
-                        .map(|m| caption(format!("MCP: {m}"), theme).into_any_element()),
-                ),
+                .children(item.skills_preview.iter().take(5).map(|s| {
+                    caption(format!("Skill: {s} | Plugin: {}", item.name), theme).into_any_element()
+                }))
+                .children(item.commands_preview.iter().take(5).map(|c| {
+                    caption(format!("Command: {c} | Plugin: {}", item.name), theme)
+                        .into_any_element()
+                }))
+                .children(item.mcp_names.iter().take(5).map(|m| {
+                    caption(format!("MCP: {m} | Plugin: {}", item.name), theme).into_any_element()
+                })),
         );
     }
 
@@ -208,6 +200,16 @@ fn plugin_card(
             let next = !item.enabled;
             cx.listener(move |this, _e, _w, cx| {
                 this.run_plugin_action(PluginActionRequest::SetEnabled(id.clone(), next), cx);
+            })
+        }),
+    );
+    buttons = buttons.child(
+        plugin_button(&format!("plugin-open-{idx}"), "Open details", theme).on_click({
+            let detail_id = id.clone();
+            cx.listener(move |this, _e, _w, cx| {
+                this.plugin_detail_id = Some(detail_id.clone());
+                this.plugins_error = None;
+                cx.notify();
             })
         }),
     );

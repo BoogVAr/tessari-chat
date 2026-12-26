@@ -1033,7 +1033,7 @@ pub(crate) fn tool_result_message(name: &str, arguments: &str, output: &str) -> 
 
 /// Formats the registered skills as Strata's `dsh-tool-skill` `<available_skills>`
 /// `<system-reminder>` catalog (loaded via the 1-step `skill` tool, never folder probing).
-fn skills_context_note_for_entries(
+pub(crate) fn skills_context_note_for_entries(
     entries: &[tessari_chat_infrastructure::tools::SkillEntry],
 ) -> String {
     let rows: Vec<String> = entries
@@ -1058,6 +1058,7 @@ fn skills_context_note_for_entries(
 async fn refresh_skills_inner(
     skills: tessari_chat_storage::skills::SkillsService,
     skill_dirs: Vec<(&'static str, PathBuf)>,
+    plugins: Option<tessari_chat_storage::plugins::PluginsService>,
 ) -> std::result::Result<Vec<tessari_chat_ui::SkillItem>, String> {
     for (source, dir) in &skill_dirs {
         let found = tessari_chat_infrastructure::skills::scan_skills_dir(dir);
@@ -1097,6 +1098,9 @@ async fn refresh_skills_inner(
         .prune_missing_custom(&existing)
         .await
         .map_err(|error| error.to_string())?;
+    if let Some(ps) = plugins {
+        crate::plugin_sync::sync_plugin_skills(&ps, &skills).await?;
+    }
     skills
         .list()
         .await
@@ -1110,6 +1114,36 @@ pub(crate) fn skill_markdown_gate(name: &str, enabled: bool) -> std::result::Res
     } else {
         Err(tessari_chat_ui::skill_toggle::disabled_skill_notice(name))
     }
+}
+
+pub(crate) fn build_turn_skill_entries(
+    records: &[tessari_chat_storage::skills::SkillRecord],
+    search_dirs: &[std::path::PathBuf],
+) -> (
+    Vec<tessari_chat_infrastructure::tools::SkillEntry>,
+    Vec<std::path::PathBuf>,
+) {
+    let custom_skill_folders: Vec<std::path::PathBuf> = records
+        .iter()
+        .filter(|record| {
+            record.enabled && record.source == tessari_chat_storage::skills::SkillSource::Custom
+        })
+        .map(|record| std::path::PathBuf::from(&record.path))
+        .collect();
+    let mut entries = tessari_chat_infrastructure::tools::discover_skill_entries(
+        search_dirs,
+        &custom_skill_folders,
+    );
+    for record in records {
+        if !entries.iter().any(|e| e.name == record.name) {
+            entries.push(tessari_chat_infrastructure::tools::SkillEntry {
+                name: record.name.clone(),
+                description: record.description.clone(),
+                folder: std::path::PathBuf::from(&record.path),
+            });
+        }
+    }
+    (entries, custom_skill_folders)
 }
 
 pub(crate) fn enabled_skill_entries_only(
@@ -1841,7 +1875,8 @@ impl ChatStore for StorageStore {
     async fn refresh_skills(&self) -> std::result::Result<Vec<tessari_chat_ui::SkillItem>, String> {
         let skills = self.services.skills.clone();
         let dirs = self.skill_dirs.clone();
-        bridge(async move { refresh_skills_inner(skills, dirs).await }).await
+        let plugins = self.plugins_service.clone();
+        bridge(async move { refresh_skills_inner(skills, dirs, plugins).await }).await
     }
 
     /// Reads a registered skill's SKILL.md by (case-insensitive) name for
@@ -1897,12 +1932,13 @@ impl ChatStore for StorageStore {
         let skills = self.services.skills.clone();
         let dirs = self.skill_dirs.clone();
         let installed = self.installed_skills_dir()?;
+        let plugins = self.plugins_service.clone();
         bridge(async move {
             tessari_chat_infrastructure::skills::import_skill_file(
                 std::path::Path::new(&file),
                 &installed,
             )?;
-            refresh_skills_inner(skills, dirs).await
+            refresh_skills_inner(skills, dirs, plugins).await
         })
         .await
     }
@@ -1913,6 +1949,7 @@ impl ChatStore for StorageStore {
     ) -> std::result::Result<Vec<tessari_chat_ui::SkillItem>, String> {
         let skills = self.services.skills.clone();
         let dirs = self.skill_dirs.clone();
+        let plugins = self.plugins_service.clone();
         bridge(async move {
             let skill_md = std::path::Path::new(&folder).join("SKILL.md");
             let text = std::fs::read_to_string(&skill_md)
@@ -1922,7 +1959,7 @@ impl ChatStore for StorageStore {
                 .register_custom(meta.name, meta.description, folder)
                 .await
                 .map_err(|error| error.to_string())?;
-            refresh_skills_inner(skills, dirs).await
+            refresh_skills_inner(skills, dirs, plugins).await
         })
         .await
     }
@@ -1963,10 +2000,35 @@ impl ChatStore for StorageStore {
         };
         let settings = self.services.settings.clone();
         let skills = self.services.skills.clone();
+        let mcp_svc = self.services.mcp_servers.clone();
+        let mgr = self.mcp_manager.clone();
         let root = self.plugins_root.clone();
         crate::runtime::bridge(async move {
             crate::plugin_install::scan_plugins_home(&svc, &root).await?;
-            crate::plugin_overview::build_overview(&svc, &settings, &root, Some(&skills)).await
+            crate::plugin_sync::sync_plugin_components(
+                &svc, &skills, &settings, &mcp_svc, &mgr, &root,
+            )
+            .await
+        })
+        .await
+    }
+
+    async fn sync_plugins_and_skills(
+        &self,
+    ) -> std::result::Result<tessari_chat_ui::plugin_state::PluginOverviewData, String> {
+        let Some(svc) = self.plugins_service.clone() else {
+            return Ok(tessari_chat_ui::plugin_state::PluginOverviewData::default());
+        };
+        let settings = self.services.settings.clone();
+        let skills = self.services.skills.clone();
+        let mcp_svc = self.services.mcp_servers.clone();
+        let mgr = self.mcp_manager.clone();
+        let root = self.plugins_root.clone();
+        crate::runtime::bridge(async move {
+            crate::plugin_sync::sync_plugin_components(
+                &svc, &skills, &settings, &mcp_svc, &mgr, &root,
+            )
+            .await
         })
         .await
     }
@@ -1979,9 +2041,15 @@ impl ChatStore for StorageStore {
             return Err("plugin registry unavailable".to_string());
         };
         let settings = self.services.settings.clone();
+        let skills = self.services.skills.clone();
+        let mcp_svc = self.services.mcp_servers.clone();
+        let mgr = self.mcp_manager.clone();
         let root = self.plugins_root.clone();
         crate::runtime::bridge(async move {
-            crate::plugin_install::install_folder_copy(&svc, &settings, &root, &path).await
+            let op =
+                crate::plugin_install::install_folder_copy(&svc, &settings, &root, &path).await;
+            crate::plugin_sync::after_plugin_op(&svc, &skills, &settings, &mcp_svc, &mgr, &root, op)
+                .await
         })
         .await
     }
@@ -1995,16 +2063,21 @@ impl ChatStore for StorageStore {
             return Err("plugin registry unavailable".to_string());
         };
         let settings = self.services.settings.clone();
+        let skills = self.services.skills.clone();
+        let mcp_svc = self.services.mcp_servers.clone();
+        let mgr = self.mcp_manager.clone();
         let root = self.plugins_root.clone();
         crate::runtime::bridge(async move {
-            crate::plugin_install::install_plugin_git(
+            let op = crate::plugin_install::install_plugin_git(
                 &svc,
                 &settings,
                 &root,
                 &url,
                 reference.as_deref(),
             )
-            .await
+            .await;
+            crate::plugin_sync::after_plugin_op(&svc, &skills, &settings, &mcp_svc, &mgr, &root, op)
+                .await
         })
         .await
     }
@@ -2017,9 +2090,15 @@ impl ChatStore for StorageStore {
             return Err("plugin registry unavailable".to_string());
         };
         let settings = self.services.settings.clone();
+        let skills = self.services.skills.clone();
+        let mcp_svc = self.services.mcp_servers.clone();
+        let mgr = self.mcp_manager.clone();
         let root = self.plugins_root.clone();
         crate::runtime::bridge(async move {
-            crate::plugin_install::register_external_plugin(&svc, &settings, &root, &path).await
+            let op = crate::plugin_install::register_external_plugin(&svc, &settings, &root, &path)
+                .await;
+            crate::plugin_sync::after_plugin_op(&svc, &skills, &settings, &mcp_svc, &mgr, &root, op)
+                .await
         })
         .await
     }
@@ -2033,9 +2112,16 @@ impl ChatStore for StorageStore {
             return Err("plugin registry unavailable".to_string());
         };
         let settings = self.services.settings.clone();
+        let skills = self.services.skills.clone();
+        let mcp_svc = self.services.mcp_servers.clone();
+        let mgr = self.mcp_manager.clone();
         let root = self.plugins_root.clone();
         crate::runtime::bridge(async move {
-            crate::plugin_install::set_plugin_enabled(&svc, &settings, &root, &id, enabled).await
+            let op =
+                crate::plugin_install::set_plugin_enabled(&svc, &settings, &root, &id, enabled)
+                    .await;
+            crate::plugin_sync::after_plugin_op(&svc, &skills, &settings, &mcp_svc, &mgr, &root, op)
+                .await
         })
         .await
     }
@@ -2048,9 +2134,14 @@ impl ChatStore for StorageStore {
             return Err("plugin registry unavailable".to_string());
         };
         let settings = self.services.settings.clone();
+        let skills = self.services.skills.clone();
+        let mcp_svc = self.services.mcp_servers.clone();
+        let mgr = self.mcp_manager.clone();
         let root = self.plugins_root.clone();
         crate::runtime::bridge(async move {
-            crate::plugin_install::remove_plugin(&svc, &settings, &root, &id).await
+            let op = crate::plugin_install::remove_plugin(&svc, &settings, &root, &id).await;
+            crate::plugin_sync::after_plugin_op(&svc, &skills, &settings, &mcp_svc, &mgr, &root, op)
+                .await
         })
         .await
     }
@@ -2063,9 +2154,14 @@ impl ChatStore for StorageStore {
             return Err("plugin registry unavailable".to_string());
         };
         let settings = self.services.settings.clone();
+        let skills = self.services.skills.clone();
+        let mcp_svc = self.services.mcp_servers.clone();
+        let mgr = self.mcp_manager.clone();
         let root = self.plugins_root.clone();
         crate::runtime::bridge(async move {
-            crate::plugin_install::update_plugin_git(&svc, &settings, &root, &id).await
+            let op = crate::plugin_install::update_plugin_git(&svc, &settings, &root, &id).await;
+            crate::plugin_sync::after_plugin_op(&svc, &skills, &settings, &mcp_svc, &mgr, &root, op)
+                .await
         })
         .await
     }
@@ -2124,16 +2220,21 @@ impl ChatStore for StorageStore {
             return Err("plugin registry unavailable".to_string());
         };
         let settings = self.services.settings.clone();
+        let skills = self.services.skills.clone();
+        let mcp_svc = self.services.mcp_servers.clone();
+        let mgr = self.mcp_manager.clone();
         let root = self.plugins_root.clone();
         crate::runtime::bridge(async move {
-            crate::plugin_marketplace::install_marketplace_entry(
+            let op = crate::plugin_marketplace::install_marketplace_entry(
                 &svc,
                 &settings,
                 &root,
                 &marketplace_name,
                 &entry_name,
             )
-            .await
+            .await;
+            crate::plugin_sync::after_plugin_op(&svc, &skills, &settings, &mcp_svc, &mgr, &root, op)
+                .await
         })
         .await
     }
@@ -2147,9 +2248,15 @@ impl ChatStore for StorageStore {
             return Err("plugin registry unavailable".to_string());
         };
         let settings = self.services.settings.clone();
+        let skills = self.services.skills.clone();
+        let mcp_svc = self.services.mcp_servers.clone();
+        let mgr = self.mcp_manager.clone();
         let root = self.plugins_root.clone();
         crate::runtime::bridge(async move {
-            crate::plugin_install::set_plugin_command_trust(&svc, &settings, &root, &id, trust)
+            let op =
+                crate::plugin_install::set_plugin_command_trust(&svc, &settings, &root, &id, trust)
+                    .await;
+            crate::plugin_sync::after_plugin_op(&svc, &skills, &settings, &mcp_svc, &mgr, &root, op)
                 .await
         })
         .await
@@ -2163,9 +2270,109 @@ impl ChatStore for StorageStore {
             return Err("plugin registry unavailable".to_string());
         };
         let settings = self.services.settings.clone();
+        let skills = self.services.skills.clone();
+        let mcp_svc = self.services.mcp_servers.clone();
+        let mgr = self.mcp_manager.clone();
         let root = self.plugins_root.clone();
         crate::runtime::bridge(async move {
-            crate::plugin_install::apply_plugin_capability_update(&svc, &settings, &root, &id).await
+            let op =
+                crate::plugin_install::apply_plugin_capability_update(&svc, &settings, &root, &id)
+                    .await;
+            crate::plugin_sync::after_plugin_op(&svc, &skills, &settings, &mcp_svc, &mgr, &root, op)
+                .await
+        })
+        .await
+    }
+
+    async fn render_plugin_command(
+        &self,
+        name: String,
+        args: String,
+    ) -> std::result::Result<String, String> {
+        let Some(svc) = self.plugins_service.clone() else {
+            return Err("plugin registry unavailable".to_string());
+        };
+        let root = self.plugins_root.clone();
+        crate::runtime::bridge(async move {
+            crate::plugin_sync::render_active_command(&svc, &root, &name, &args).await
+        })
+        .await
+    }
+
+    async fn set_plugin_hook_item_enabled(
+        &self,
+        plugin_id: String,
+        rule_key: String,
+        enabled: bool,
+    ) -> std::result::Result<tessari_chat_ui::plugin_state::PluginOverviewData, String> {
+        let Some(svc) = self.plugins_service.clone() else {
+            return Err("plugin registry unavailable".to_string());
+        };
+        let settings = self.services.settings.clone();
+        let skills = self.services.skills.clone();
+        let mcp_svc = self.services.mcp_servers.clone();
+        let mgr = self.mcp_manager.clone();
+        let root = self.plugins_root.clone();
+        crate::runtime::bridge(async move {
+            svc.set_hook_disabled(&plugin_id, &rule_key, !enabled)
+                .await
+                .map_err(|e| e.to_string())?;
+            crate::plugin_sync::sync_plugin_components(
+                &svc, &skills, &settings, &mcp_svc, &mgr, &root,
+            )
+            .await
+        })
+        .await
+    }
+
+    async fn set_plugin_command_item_enabled(
+        &self,
+        plugin_id: String,
+        entry_key: String,
+        enabled: bool,
+    ) -> std::result::Result<tessari_chat_ui::plugin_state::PluginOverviewData, String> {
+        let Some(svc) = self.plugins_service.clone() else {
+            return Err("plugin registry unavailable".to_string());
+        };
+        let settings = self.services.settings.clone();
+        let skills = self.services.skills.clone();
+        let mcp_svc = self.services.mcp_servers.clone();
+        let mgr = self.mcp_manager.clone();
+        let root = self.plugins_root.clone();
+        crate::runtime::bridge(async move {
+            svc.set_command_hook_disabled(&plugin_id, &entry_key, !enabled)
+                .await
+                .map_err(|e| e.to_string())?;
+            crate::plugin_sync::sync_plugin_components(
+                &svc, &skills, &settings, &mcp_svc, &mgr, &root,
+            )
+            .await
+        })
+        .await
+    }
+
+    async fn set_plugin_mcp_item_enabled(
+        &self,
+        plugin_id: String,
+        server_key: String,
+        enabled: bool,
+    ) -> std::result::Result<tessari_chat_ui::plugin_state::PluginOverviewData, String> {
+        let Some(svc) = self.plugins_service.clone() else {
+            return Err("plugin registry unavailable".to_string());
+        };
+        let settings = self.services.settings.clone();
+        let skills = self.services.skills.clone();
+        let mcp_svc = self.services.mcp_servers.clone();
+        let mgr = self.mcp_manager.clone();
+        let root = self.plugins_root.clone();
+        crate::runtime::bridge(async move {
+            svc.set_mcp_disabled(&plugin_id, &server_key, !enabled)
+                .await
+                .map_err(|e| e.to_string())?;
+            crate::plugin_sync::sync_plugin_components(
+                &svc, &skills, &settings, &mcp_svc, &mgr, &root,
+            )
+            .await
         })
         .await
     }
@@ -3573,24 +3780,8 @@ impl ChatStore for StorageStore {
             // tool also searches these folders live by name on cache miss.
             let search_dirs = skill_search_dirs.clone();
             let records = skills_service.list().await.unwrap_or_default();
-            let custom_skill_folders: Vec<std::path::PathBuf> = records
-                .iter()
-                .filter(|record| record.enabled)
-                .map(|record| std::path::PathBuf::from(&record.path))
-                .collect();
-            let mut entries = tessari_chat_infrastructure::tools::discover_skill_entries(
-                &search_dirs,
-                &custom_skill_folders,
-            );
-            for record in &records {
-                if !entries.iter().any(|e| e.name == record.name) {
-                    entries.push(tessari_chat_infrastructure::tools::SkillEntry {
-                        name: record.name.clone(),
-                        description: record.description.clone(),
-                        folder: std::path::PathBuf::from(&record.path),
-                    });
-                }
-            }
+            let (entries, custom_skill_folders) =
+                build_turn_skill_entries(&records, &search_dirs);
             let mut skill_roots = search_dirs.clone();
             for entry in &entries {
                 if !skill_roots.contains(&entry.folder) {

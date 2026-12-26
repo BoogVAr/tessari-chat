@@ -1,7 +1,7 @@
 //! Test-only ChatStore wrapper with scripted plugin overview for window tests.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::AtomicBool;
+use std::sync::Mutex;
 
 use tessari_chat_core::chats::{Chat, ChatProject};
 use tessari_chat_types::{ChatId, ProjectId};
@@ -16,47 +16,6 @@ pub(crate) struct PluginsWindowStore {
     pub(crate) overview: Mutex<PluginOverviewData>,
     pub(crate) calls: Mutex<Vec<String>>,
     pub(crate) fail_next: AtomicBool,
-}
-
-impl PluginsWindowStore {
-    pub(crate) fn new(chat: Chat, overview: PluginOverviewData) -> Self {
-        Self {
-            inner: FakeStore::with_chat_and_skills(chat, Vec::new()),
-            overview: Mutex::new(overview),
-            calls: Mutex::new(Vec::new()),
-            fail_next: AtomicBool::new(false),
-        }
-    }
-
-    fn ov(&self) -> MutexGuard<'_, PluginOverviewData> {
-        self.overview
-            .lock()
-            .unwrap_or_else(|e| panic!("overview lock: {e}"))
-    }
-
-    fn calls_lock(&self) -> MutexGuard<'_, Vec<String>> {
-        self.calls
-            .lock()
-            .unwrap_or_else(|e| panic!("calls lock: {e}"))
-    }
-
-    fn pre_call(&self, label: String) -> Option<Result<PluginOverviewData, String>> {
-        self.calls_lock().push(label);
-        if self.fail_next.load(Ordering::SeqCst) {
-            return Some(Err("scripted plugin store failure".to_string()));
-        }
-        None
-    }
-
-    fn upsert_item(&self, item: PluginItem) -> Result<PluginOverviewData, String> {
-        let mut ov = self.ov();
-        if let Some(existing) = ov.plugins.iter_mut().find(|p| p.id == item.id) {
-            *existing = item;
-        } else {
-            ov.plugins.push(item);
-        }
-        Ok(ov.clone())
-    }
 }
 
 #[async_trait::async_trait]
@@ -274,6 +233,7 @@ impl ChatStore for PluginsWindowStore {
         effort: crate::app::ComposerEffort,
         skill: Option<(String, String)>,
     ) -> futures::stream::BoxStream<'static, std::result::Result<StreamEvent, String>> {
+        self.calls_lock().push(format!("sent_prompt:{content}"));
         self.inner
             .stream_reply(chat_id, content, attachments, mode, effort, skill)
     }
@@ -465,5 +425,50 @@ impl ChatStore for PluginsWindowStore {
             }
         }
         Ok(ov.clone())
+    }
+    async fn render_plugin_command(&self, name: String, args: String) -> Result<String, String> {
+        self.calls_lock()
+            .push(format!("render_plugin_command:{name}:{args}"));
+        Ok(format!("EXPANDED FOR {args}"))
+    }
+
+    async fn set_plugin_hook_item_enabled(
+        &self,
+        plugin_id: String,
+        rule_key: String,
+        enabled: bool,
+    ) -> Result<PluginOverviewData, String> {
+        let label = format!("hook_item:{plugin_id}:{rule_key}:{enabled}");
+        self.apply_item_toggle("hook", &plugin_id, &rule_key, enabled, label)
+    }
+
+    async fn set_plugin_command_item_enabled(
+        &self,
+        plugin_id: String,
+        entry_key: String,
+        enabled: bool,
+    ) -> Result<PluginOverviewData, String> {
+        let label = format!("cmd_item:{plugin_id}:{entry_key}:{enabled}");
+        self.apply_item_toggle("cmd", &plugin_id, &entry_key, enabled, label)
+    }
+
+    async fn set_plugin_mcp_item_enabled(
+        &self,
+        plugin_id: String,
+        server_key: String,
+        enabled: bool,
+    ) -> Result<PluginOverviewData, String> {
+        let label = format!("mcp_item:{plugin_id}:{server_key}:{enabled}");
+        self.apply_item_toggle("mcp", &plugin_id, &server_key, enabled, label)
+    }
+
+    async fn set_skill_enabled(
+        &self,
+        id: String,
+        enabled: bool,
+    ) -> Result<Vec<crate::app::SkillItem>, String> {
+        self.calls_lock()
+            .push(format!("skill_toggle:{id}:{enabled}"));
+        self.inner.set_skill_enabled(id, enabled).await
     }
 }

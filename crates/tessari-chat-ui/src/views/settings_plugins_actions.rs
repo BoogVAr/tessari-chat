@@ -2,6 +2,7 @@
 
 use gpui::Context;
 
+use crate::app::Message;
 use crate::plugin_state::{PluginOverviewData, PluginsTab};
 use crate::views::RootView;
 
@@ -21,6 +22,9 @@ pub(crate) enum PluginActionRequest {
     InstallMarketplaceEntry(String, String),
     SetTrust(String, bool),
     ApplyReview(String),
+    ToggleHookItem(String, String, bool),
+    ToggleCommandItem(String, String, bool),
+    ToggleMcpItem(String, String, bool),
 }
 
 impl PluginActionRequest {
@@ -102,8 +106,30 @@ impl RootView {
                 PluginActionRequest::ApplyReview(id) => {
                     store.apply_plugin_capability_update(id.clone()).await
                 }
+                PluginActionRequest::ToggleHookItem(p, k, next) => {
+                    store
+                        .set_plugin_hook_item_enabled(p.clone(), k.clone(), *next)
+                        .await
+                }
+                PluginActionRequest::ToggleCommandItem(p, k, next) => {
+                    store
+                        .set_plugin_command_item_enabled(p.clone(), k.clone(), *next)
+                        .await
+                }
+                PluginActionRequest::ToggleMcpItem(p, k, next) => {
+                    store
+                        .set_plugin_mcp_item_enabled(p.clone(), k.clone(), *next)
+                        .await
+                }
+            };
+            let refreshed_skills = match &result {
+                Ok(_) => store.refresh_skills().await.ok(),
+                Err(_) => None,
             };
             let _ = this.update(&mut *cx, |v, cx| {
+                if let Some(sk) = refreshed_skills {
+                    v.dispatch(Message::SkillsLoaded(sk), cx);
+                }
                 match result {
                     Ok(ov) => {
                         v.apply_plugin_overview(&ov);
@@ -120,6 +146,67 @@ impl RootView {
                     Err(e) => v.plugins_error = Some(e),
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Syncs active plugin skills/commands/MCP once at startup and refreshes skill and MCP views.
+    pub(crate) fn sync_plugins_startup(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let ov = store.sync_plugins_and_skills().await;
+            let skills = store.refresh_skills().await.ok();
+            let mcp_rows = store.mcp_list().await.ok();
+            let _ = this.update(&mut *cx, |v, cx| {
+                if let Ok(o) = ov {
+                    v.apply_plugin_overview(&o);
+                }
+                if let Some(sk) = skills {
+                    v.dispatch(Message::SkillsLoaded(sk), cx);
+                }
+                if let Some(rows) = mcp_rows {
+                    v.dispatch(
+                        Message::McpPage(crate::mcp_state::McpPageMsg::Loaded(rows)),
+                        cx,
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Toggles one skill registry row from the plugin detail view and refreshes overview flags.
+    pub(crate) fn detail_toggle_skill(
+        &mut self,
+        skill_name: String,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let store = self.store.clone();
+        let row_id = self
+            .state
+            .skills
+            .iter()
+            .find(|s| s.name == skill_name)
+            .map(|s| s.id.clone())
+            .unwrap_or_else(|| skill_name.clone());
+        cx.spawn(async move |this, cx| {
+            let toggled = store.set_skill_enabled(row_id, enabled).await;
+            let ov = store.load_plugin_overview().await.ok();
+            let _ = this.update(&mut *cx, |v, cx| match toggled {
+                Ok(skills) => {
+                    v.dispatch(Message::SkillsLoaded(skills), cx);
+                    if let Some(o) = ov {
+                        v.apply_plugin_overview(&o);
+                    }
+                    cx.notify();
+                }
+                Err(e) => {
+                    v.plugins_error = Some(e);
+                    cx.notify();
+                }
             });
         })
         .detach();

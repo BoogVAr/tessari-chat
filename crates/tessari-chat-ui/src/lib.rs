@@ -8,6 +8,9 @@ mod app;
 pub mod app_settings;
 pub mod cloud_state;
 pub mod commands;
+pub mod commands_plugin;
+#[cfg(test)]
+mod commands_plugin_tests;
 pub(crate) mod launch_cloud_form_rules;
 pub(crate) mod launch_cloud_reducer;
 pub mod launch_cloud_state;

@@ -21,6 +21,8 @@ pub enum ComposerCommand {
         /// Text after the command word.
         args: String,
     },
+    /// `/<plugin>:<cmd> {args}` - expand plugin command template and send as user prompt.
+    PluginCommand { name: String, args: String },
 }
 
 /// Parsed `/mcp` subcommand action.
@@ -49,70 +51,7 @@ pub const BUILTIN_COMMANDS: &[(&str, &str)] = &[
 /// `Ok(None)` for normal message text, `Ok(Some(command))` for a known
 /// command or skill, `Err` for an unknown `/…` word (naming the options).
 pub fn parse(draft: &str, skill_names: &[String]) -> Result<Option<ComposerCommand>, String> {
-    let Some(word) = draft.split_whitespace().next() else {
-        return Ok(None);
-    };
-    if !word.starts_with('/') {
-        return Ok(None);
-    }
-    if word == "/compact" {
-        return Ok(Some(ComposerCommand::Compact));
-    }
-    if word == "/mcp" {
-        return parse_mcp_command(draft);
-    }
-    // Skill names may contain spaces ("SQL Pro"), so match against the
-    // draft's leading slash-path as a whole, longest name first, and only
-    // on a word boundary.
-    let lower = draft.to_lowercase();
-    let mut names: Vec<&String> = skill_names.iter().collect();
-    names.sort_by_key(|name| std::cmp::Reverse(name.len()));
-    let mut matched: Option<&String> = None;
-    for name in names {
-        let prefix = format!("/{}", name.to_lowercase());
-        let boundary = lower
-            .strip_prefix(&prefix)
-            .map(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
-            .unwrap_or(false);
-        if boundary {
-            matched = Some(name);
-            break;
-        }
-    }
-    if let Some(skill) = matched {
-        let args = draft[skill.len() + 1..].trim().to_string();
-        return Ok(Some(ComposerCommand::Skill {
-            name: skill.clone(),
-            args,
-        }));
-    }
-    let mut known: Vec<&str> = BUILTIN_COMMANDS.iter().map(|(name, _)| *name).collect();
-    known.extend(skill_names.iter().map(|name| name.as_str()));
-    Err(format!(
-        "unknown command {word} — known: {}",
-        known.join(", ")
-    ))
-}
-
-fn parse_mcp_command(draft: &str) -> Result<Option<ComposerCommand>, String> {
-    let tokens: Vec<&str> = draft.split_whitespace().collect();
-    let action = match tokens.as_slice() {
-        [_] | [_, "list"] => McpSlashAction::List,
-        [_, "status"] => McpSlashAction::Status,
-        [_, "test"] => McpSlashAction::TestAll,
-        [_, "test", name]
-            if !name.is_empty()
-                && name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') =>
-        {
-            McpSlashAction::TestOne((*name).to_string())
-        }
-        _ => {
-            return Err(crate::mcp_state::MCP_USAGE_TEXT.to_string());
-        }
-    };
-    Ok(Some(ComposerCommand::Mcp(action)))
+    crate::commands_plugin::parse_with_plugin_commands(draft, skill_names, &[])
 }
 
 /// Key handled by the open command palette before the textarea sees it.

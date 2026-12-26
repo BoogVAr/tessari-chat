@@ -77,10 +77,28 @@ pub(super) fn skills_panel(
         .child(
             h_flex()
                 .gap(px(theme.space_2))
-                .child(tab_button(this, SkillsTab::All, "All", theme, cx))
-                .child(tab_button(this, SkillsTab::Installed, "Installed", theme, cx))
-                .child(tab_button(this, SkillsTab::System, "System", theme, cx))
-                .child(tab_button(this, SkillsTab::Custom, "Custom", theme, cx)),
+                .children(
+                    [
+                        (SkillsTab::All, "skills-tab-all", "All"),
+                        (SkillsTab::Installed, "skills-tab-installed", "Installed"),
+                        (SkillsTab::System, "skills-tab-system", "System"),
+                        (SkillsTab::Custom, "skills-tab-custom", "Custom"),
+                        (SkillsTab::Plugins, "skills-tab-plugin", "Plugin skills"),
+                    ]
+                    .into_iter()
+                    .map(|(tab, sel_id, label)| {
+                        super::page_tabs::page_tab_button(
+                            sel_id,
+                            label,
+                            this.state.skills_tab == tab,
+                            theme,
+                        )
+                        .debug_selector(move || sel_id.to_string())
+                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                            this.dispatch(Message::SelectSkillsTab(tab), cx);
+                        }))
+                    }),
+                ),
         )
         .child(
             div()
@@ -97,7 +115,10 @@ pub(super) fn skills_panel(
                 .min_h_0()
                 .gap(px(theme.space_2))
                 .overflow_y_scroll()
-                .children(rows.iter().map(|skill| {
+                .children(if this.state.skills_tab == SkillsTab::Plugins {
+                    vec![super::skills_plugin_blocks::plugin_blocks_view(this, theme, cx).into_any_element()]
+                } else {
+                    rows.iter().map(|skill| {
                     let path = skill.path.clone();
                     let sid = crate::skill_toggle::skill_selector_id(&skill.id);
                     let card_sel = format!("skill-card-{sid}");
@@ -136,7 +157,23 @@ pub(super) fn skills_panel(
                                                 .text_color(t.text_primary)
                                                 .child(skill.name.clone()),
                                         )
-                                        .child(source_badge(&skill.source, theme)),
+                                        .child(source_badge(&skill.source, theme))
+                                        .children(if skill.source == "plugin" {
+                                            let pname = skill.name.split_once(':').map(|(p, _)| p).unwrap_or("").to_string();
+                                            let bsel = format!("skill-plugin-badge-{sid}");
+                                            Some(
+                                                div()
+                                                    .id(format!("skill-plugin-badge-{sid}"))
+                                                    .debug_selector(move || bsel.clone())
+                                                    .rounded(px(4.0))
+                                                    .border_1()
+                                                    .border_color(t.border)
+                                                    .px_1p5()
+                                                    .text_xs()
+                                                    .text_color(t.text_primary)
+                                                    .child(format!("Plugin: {pname}")),
+                                            )
+                                        } else { None }),
                                 )
                                 .child(
                                     div()
@@ -178,7 +215,10 @@ pub(super) fn skills_panel(
                                     this.toggle_skill(toggle_id.clone(), !current_enabled, cx);
                                 })),
                         )
-                })),
+                    })
+                    .map(|el| el.into_any_element())
+                    .collect::<Vec<_>>()
+                }),
         )
 }
 
@@ -188,36 +228,8 @@ fn tab_source(tab: SkillsTab) -> Option<&'static str> {
         SkillsTab::Installed => Some("installed"),
         SkillsTab::System => Some("system"),
         SkillsTab::Custom => Some("custom"),
+        SkillsTab::Plugins => Some("plugin"),
     }
-}
-
-fn tab_button(
-    this: &RootView,
-    tab: SkillsTab,
-    label: &'static str,
-    theme: &crate::theme::Theme,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    let t = theme.colors;
-    let selected = this.state.skills_tab == tab;
-    div()
-        .id(label)
-        .role(Role::Button)
-        .cursor_pointer()
-        .rounded(px(theme.radius_interactive))
-        .px_3()
-        .py_1p5()
-        .text_sm()
-        .bg(if selected { t.accent } else { t.surface_raised })
-        .text_color(if selected {
-            t.text_on_accent
-        } else {
-            t.text_primary
-        })
-        .child(label)
-        .on_click(cx.listener(move |this, _event, _window, cx| {
-            this.dispatch(Message::SelectSkillsTab(tab), cx);
-        }))
 }
 
 fn source_badge(source: &str, theme: &crate::theme::Theme) -> impl IntoElement {

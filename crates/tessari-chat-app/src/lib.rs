@@ -54,6 +54,13 @@ mod plugin_install_tests;
 mod plugin_market_install;
 mod plugin_marketplace;
 mod plugin_overview;
+mod plugin_sync;
+#[cfg(test)]
+mod plugin_w4_mcp_tests;
+#[cfg(test)]
+mod plugin_w4_test_support;
+#[cfg(test)]
+mod plugin_w4_tests;
 pub mod runtime;
 #[cfg(test)]
 mod send_queue_stream_tests;

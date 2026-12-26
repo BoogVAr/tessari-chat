@@ -510,6 +510,47 @@ pub trait ChatStore: Send + Sync {
     ) -> std::result::Result<crate::plugin_state::PluginOverviewData, String> {
         Err("plugin capability review is unavailable".to_string())
     }
+    /// Renders active plugin slash command body expanded with arguments.
+    async fn render_plugin_command(
+        &self,
+        _name: String,
+        _args: String,
+    ) -> std::result::Result<String, String> {
+        Err("plugin command execution is unavailable".to_string())
+    }
+    /// Syncs active plugin skills and MCP servers and returns fresh overview.
+    async fn sync_plugins_and_skills(
+        &self,
+    ) -> std::result::Result<crate::plugin_state::PluginOverviewData, String> {
+        self.load_plugin_overview().await
+    }
+    /// Persists per-rule declarative hook enable flag for a plugin.
+    async fn set_plugin_hook_item_enabled(
+        &self,
+        _plugin_id: String,
+        _rule_key: String,
+        _enabled: bool,
+    ) -> std::result::Result<crate::plugin_state::PluginOverviewData, String> {
+        Err("plugin hook item toggle is unavailable".to_string())
+    }
+    /// Persists per-entry command hook enable flag for a plugin.
+    async fn set_plugin_command_item_enabled(
+        &self,
+        _plugin_id: String,
+        _entry_key: String,
+        _enabled: bool,
+    ) -> std::result::Result<crate::plugin_state::PluginOverviewData, String> {
+        Err("plugin command item toggle is unavailable".to_string())
+    }
+    /// Persists per-server MCP enable flag for a plugin and reconciles live servers.
+    async fn set_plugin_mcp_item_enabled(
+        &self,
+        _plugin_id: String,
+        _server_key: String,
+        _enabled: bool,
+    ) -> std::result::Result<crate::plugin_state::PluginOverviewData, String> {
+        Err("plugin mcp item toggle is unavailable".to_string())
+    }
     /// Lists masked MCP server configs and current health text.
     async fn mcp_list(
         &self,
@@ -774,6 +815,7 @@ pub struct RootView {
     pub(crate) plugin_items: Vec<crate::plugin_state::PluginItem>,
     pub(crate) plugin_marketplaces: Vec<crate::plugin_state::MarketplaceItem>,
     pub(crate) plugin_commands: Vec<crate::plugin_state::PluginCommandItem>,
+    pub(crate) plugin_detail_id: Option<String>,
     pub(crate) plugins_tab: crate::plugin_state::PluginsTab,
     pub(crate) plugins_error: Option<String>,
     pub(crate) plugins_notice: Option<String>,
@@ -1038,6 +1080,7 @@ impl RootView {
             plugin_items: Vec::new(),
             plugin_marketplaces: Vec::new(),
             plugin_commands: Vec::new(),
+            plugin_detail_id: None,
             plugins_tab: crate::plugin_state::PluginsTab::default(),
             plugins_error: None,
             plugins_notice: None,
@@ -1140,6 +1183,7 @@ impl RootView {
         view.reload_models(cx);
         view.reload_projects(cx);
         view.refresh_skills(cx);
+        view.sync_plugins_startup(cx);
         view.refresh_engines(cx);
         view.refresh_mcp(cx);
         let store = view.store.clone();
@@ -2560,7 +2604,16 @@ impl RootView {
             .iter()
             .map(|skill| skill.name.clone())
             .collect();
-        match crate::commands::parse(&draft, &skill_names) {
+        let plugin_cmd_names: Vec<String> = self
+            .plugin_commands
+            .iter()
+            .map(|c| c.name.clone())
+            .collect();
+        match crate::commands_plugin::parse_with_plugin_commands(
+            &draft,
+            &skill_names,
+            &plugin_cmd_names,
+        ) {
             Ok(Some(crate::commands::ComposerCommand::Compact)) => {
                 self.composer
                     .update(cx, |input, cx| input.set_value("", window, cx));
@@ -2641,6 +2694,29 @@ impl RootView {
                         Err(error) => Message::Error(error),
                     };
                     let _ = this.update(&mut *cx, |this, cx| this.dispatch(message, cx));
+                })
+                .detach();
+                return;
+            }
+            Ok(Some(crate::commands::ComposerCommand::PluginCommand { name, args })) => {
+                self.composer
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.dispatch(Message::DraftChanged(String::new()), cx);
+                self.close_palette_popup();
+                let store = self.store.clone();
+                cx.spawn(async move |this, cx| {
+                    match store.render_plugin_command(name, args).await {
+                        Ok(expanded) => {
+                            let _ = this.update(&mut *cx, |this, cx| {
+                                this.enqueue_or_begin(chat_id, expanded, Vec::new(), None, cx);
+                            });
+                        }
+                        Err(error) => {
+                            let _ = this.update(&mut *cx, |this, cx| {
+                                this.dispatch(Message::Error(error), cx)
+                            });
+                        }
+                    }
                 })
                 .detach();
                 return;
@@ -3452,6 +3528,20 @@ impl RootView {
                     )
                 }),
         );
+        candidates.extend(self.plugin_commands.iter().map(|cmd| {
+            let hint = cmd
+                .argument_hint
+                .as_deref()
+                .map(|h| format!(" ({h})"))
+                .unwrap_or_default();
+            (
+                format!("/{}", cmd.name),
+                format!("[plugin: {}] {}{hint}", cmd.plugin_name, cmd.description),
+                "\u{29c9}",
+            )
+        }));
+        let mut seen_cmd = std::collections::BTreeSet::new();
+        candidates.retain(|(command, _, _)| seen_cmd.insert(command.clone()));
         let pairs: Vec<(String, String)> = candidates
             .iter()
             .map(|(command, description, _)| (command.clone(), description.clone()))
@@ -4014,6 +4104,10 @@ mod root_chatfix_tests;
 #[cfg(test)]
 #[path = "mcp_window_tests.rs"]
 mod mcp_window_tests;
+
+#[cfg(test)]
+#[path = "pg3_plugins_window_tests.rs"]
+mod pg3_plugins_window_tests;
 
 #[cfg(test)]
 #[path = "mcp_restart_window_tests.rs"]

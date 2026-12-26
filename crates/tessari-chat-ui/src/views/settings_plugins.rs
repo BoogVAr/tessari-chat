@@ -20,6 +20,11 @@ pub(crate) fn plugins_screen(
     theme: &Theme,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
+    if let Some(did) = this.plugin_detail_id.as_deref() {
+        if let Some(item) = this.plugin_items.iter().find(|p| p.id == did) {
+            return super::settings_plugin_detail::plugin_detail_screen(item, theme, cx);
+        }
+    }
     let t = theme.colors;
     let mut outer =
         v_flex()

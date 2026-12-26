@@ -16,6 +16,8 @@ pub enum SkillSource {
     Installed,
     /// Registered by pointing at a folder on the machine.
     Custom,
+    /// Contributed by an active plugin (`<plugin>:<name>`).
+    Plugin,
 }
 
 impl SkillSource {
@@ -25,6 +27,7 @@ impl SkillSource {
             Self::System => "system",
             Self::Installed => "installed",
             Self::Custom => "custom",
+            Self::Plugin => "plugin",
         }
     }
 
@@ -34,6 +37,7 @@ impl SkillSource {
             "system" => Some(Self::System),
             "installed" => Some(Self::Installed),
             "custom" => Some(Self::Custom),
+            "plugin" => Some(Self::Plugin),
             _ => None,
         }
     }

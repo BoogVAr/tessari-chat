@@ -414,6 +414,8 @@ pub enum SkillsTab {
     System,
     /// Skills registered by folder path.
     Custom,
+    /// Skills and components contributed by active plugins.
+    Plugins,
 }
 
 /// Which composer selector menu is open.
