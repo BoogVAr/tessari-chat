@@ -18,13 +18,17 @@ pub(crate) fn render_location_chip(
     cx: &mut Context<RootView>,
 ) -> AnyElement {
     let t = theme.colors;
-    let label = location_chip_label(
-        this.state
-            .current
-            .and_then(|id| this.state.chats.iter().find(|c| c.id() == id))
-            .and_then(|c| c.remote_target()),
-        &this.ssh_ui.hosts,
-    );
+    let remote_target = this
+        .state
+        .current
+        .and_then(|id| this.state.chats.iter().find(|c| c.id() == id))
+        .and_then(|c| c.remote_target().cloned());
+    let label = location_chip_label(remote_target.as_ref(), &this.ssh_ui.hosts);
+    let icon_stem = if remote_target.is_some() {
+        "globe"
+    } else {
+        "terminal"
+    };
     h_flex()
         .id("ssh-location-chip")
         .debug_selector(|| "ssh-location-chip".to_string())
@@ -32,16 +36,25 @@ pub(crate) fn render_location_chip(
         .aria_label("Working location")
         .cursor_pointer()
         .flex_none()
-        .w(px(136.0))
         .h(px(24.0))
         .px_2()
         .rounded(px(theme.radius_interactive))
         .bg(t.surface_hover)
         .text_color(t.text_primary)
         .items_center()
-        .justify_between()
+        .gap(px(theme.space_1))
         .child(
             div()
+                .debug_selector(|| "ssh-location-icon".to_string())
+                .flex_none()
+                .child(crate::tool_icons::chip_icon_element(
+                    icon_stem,
+                    t.text_secondary,
+                )),
+        )
+        .child(
+            div()
+                .flex_none()
                 .text_xs()
                 .font_weight(FontWeight::BOLD)
                 .text_color(t.text_primary)
@@ -49,9 +62,12 @@ pub(crate) fn render_location_chip(
         )
         .child(
             div()
-                .text_xs()
-                .text_color(t.text_secondary)
-                .child("\u{2304}"),
+                .debug_selector(|| "ssh-location-chevron".to_string())
+                .flex_none()
+                .child(crate::tool_icons::chip_icon_element(
+                    "chevron-down",
+                    t.text_secondary,
+                )),
         )
         .on_click(cx.listener(|this, _ev, _w, cx| {
             this.ssh_toggle_location_picker(cx);
@@ -95,13 +111,31 @@ pub(crate) fn render_location_panel(
         .absolute()
         .bottom(px(theme.space_3 * 2.0 + theme.space_1))
         .right_0()
-        .w(px(380.0))
+        .w(px(280.0))
         .rounded(px(theme.radius_card))
         .border_1()
         .border_color(t.border)
         .bg(t.surface_raised)
         .p_3()
         .gap(px(theme.space_2))
+        .child(
+            h_flex()
+                .debug_selector(|| "ssh-location-header".to_string())
+                .w_full()
+                .items_center()
+                .gap(px(theme.space_2))
+                .child(crate::tool_icons::chip_icon_element(
+                    "globe",
+                    t.text_secondary,
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(t.text_primary)
+                        .child("Working location"),
+                ),
+        )
         .child(tabs);
 
     if !this.ssh_ui.picker_remote {

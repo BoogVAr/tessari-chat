@@ -18,15 +18,15 @@ bundle: release
 
 # Build the bundle and open it
 launch: bundle
-    open target/tessari-chat.app
+    open "target/Tessari Chat.app"
 
 # Just open it without rebuilding
 open:
-    open target/tessari-chat.app
+    open "target/Tessari Chat.app"
 
 # Stop the app and any embedded llama-server it spawned
 stop:
-    -pkill -f "tessari-chat.app"
+    -pkill -f "Tessari Chat.app"
     -pkill -f "llama-server"
 
 # Full quality gate: format, lint with warnings denied, all tests

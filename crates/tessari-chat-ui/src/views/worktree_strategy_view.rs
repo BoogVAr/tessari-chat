@@ -22,6 +22,11 @@ pub(crate) fn render_strategy_chip(
 ) -> gpui::AnyElement {
     let t = theme.colors;
     let label = chip_label(&this.worktree_strategy);
+    let icon_stem = if this.worktree_strategy.strategy == ExecutionStrategy::Worktree {
+        "package"
+    } else {
+        "folder"
+    };
     h_flex()
         .id("composer-strategy-chip")
         .debug_selector(|| "composer-strategy-chip".to_string())
@@ -29,17 +34,25 @@ pub(crate) fn render_strategy_chip(
         .aria_label("Execution strategy")
         .cursor_pointer()
         .flex_none()
-        .w(px(108.0))
         .h(px(24.0))
         .px_2()
         .rounded(px(theme.radius_interactive))
         .bg(t.surface_hover)
         .text_color(t.text_primary)
         .items_center()
-        .justify_between()
         .gap(px(theme.space_1))
         .child(
             div()
+                .debug_selector(|| "composer-strategy-icon".to_string())
+                .flex_none()
+                .child(crate::tool_icons::chip_icon_element(
+                    icon_stem,
+                    t.text_secondary,
+                )),
+        )
+        .child(
+            div()
+                .flex_none()
                 .text_xs()
                 .font_weight(if this.worktree_strategy.pending {
                     FontWeight::MEDIUM
@@ -51,10 +64,12 @@ pub(crate) fn render_strategy_chip(
         )
         .child(
             div()
-                .text_xs()
+                .debug_selector(|| "composer-strategy-chevron".to_string())
                 .flex_none()
-                .text_color(t.text_secondary)
-                .child("\u{2304}"),
+                .child(crate::tool_icons::chip_icon_element(
+                    "chevron-down",
+                    t.text_secondary,
+                )),
         )
         .on_click(cx.listener(|this, _ev, _w, cx| {
             this.strategy_toggle_menu(cx);
@@ -78,7 +93,7 @@ pub(crate) fn render_strategy_menu(
         .absolute()
         .bottom(px(theme.space_3 * 2.0 + theme.space_1))
         .left_0()
-        .w(px(280.0))
+        .w(px(248.0))
         .flex_none()
         .rounded(px(theme.radius_card))
         .border_1()
@@ -120,26 +135,33 @@ pub(crate) fn render_strategy_menu(
                     .w_full()
                     .items_center()
                     .gap(px(theme.space_2))
+                    .child(crate::tool_icons::chip_icon_element(
+                        if is_local { "folder" } else { "package" },
+                        t.text_secondary,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .font_weight(weight)
+                            .text_color(t.text_primary)
+                            .child(item.title),
+                    )
                     .child(
                         div()
                             .w(px(14.0))
                             .flex_none()
                             .text_xs()
-                            .font_weight(weight)
+                            .font_weight(FontWeight::BOLD)
                             .text_color(t.text_primary)
                             .child(item.check_glyph),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(weight)
-                            .text_color(t.text_primary)
-                            .child(item.title),
                     ),
             )
             .child(
                 div()
                     .w_full()
+                    .pl(px(theme.space_4))
                     .text_xs()
                     .text_color(t.text_secondary)
                     .child(item.subtitle),

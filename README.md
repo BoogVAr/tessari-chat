@@ -17,11 +17,12 @@
 
 - **Local inference:** runs local models through llama.cpp, TurboQuant, Prism (Bonsai GGUF), MLX and Strata sidecars and detects Ollama endpoints. Context size and KV-cache settings are saved per model, and a built-in installer manages TurboQuant binaries.
 - **Model search and library:** downloads GGUF and MLX files from Hugging Face (`All` and `Tessari.AI` tabs) and installs Strata families from grouped cards (`Strata` tab), showing real installed sizes on disk.
-- **Agent tools in the working folder:** each chat has a working folder for file and shell tools, with 39 tool schemas (file edits, shell with background jobs, persistent PTY terminals, web fetch/search, session goals, subagents and Node.js workflows).
+- **Agent tools in the working folder:** each chat has a working folder for file and shell tools, with 39 tool schemas in the catalog (file edits, shell with background jobs, persistent PTY terminals, web fetch/search, session goals, subagents and Node.js workflows). In `Auto` the model starts with the 9 core tools plus a few prompt-relevant extras and can load any missing tool on demand with `tool_search`.
 - **Four composer modes:** `Chat only` (no tools), `Read only` (read-only tools), `Ask first` (per-call approval cards with `Allow` / `Always in chat` / `Deny`) and `Auto` (tools run without per-call prompts; **Stop** always cancels).
 - **Skills and command palette:** `/` slash palette for skills and commands, plus per-skill enable/disable toggles persisted in the local database. Disabled skills are hidden from prompts and palette and refused by tools.
-- **Execution strategy and location per chat:** run locally or in an isolated Git worktree (`Local dir` / `Worktree` chip), and choose `Local machine` or a remote SSH folder (`Settings` -> `SSH` host registry with read-only `~/.ssh/config` import or manual entry). On remote chats `bash` runs over non-interactive SSH with no silent local fallback.
-- **Cloud providers:** dedicated management page under `More` -> `Providers` (25 presets plus `custom`, monochrome logos, masked API keys, `Test` / `Fetch` / `Edit` / `Delete`) and a `Cloud provider` launch tab on `Active model` that only selects a saved provider and model and connects it. OpenRouter and both Kimi modes are built in (`k3.2-flash` default for Kimi Subscription).
+- **Readable, collapsible agent chat:** messages use the full chat width at 12 px body text, and both live and finished turns render one `Thinking` / `Text` / `ToolGroup` tree (only the last group opens by default, older groups fold into summary lines, real per-call completion states, no `0 KB` draft cards). A status and context meter bar stays pinned below the message list for both local and cloud models.
+- **Execution strategy and location per chat:** icon-led auto-width chips select `Local dir` / `Worktree` and `Local machine` / remote SSH folder (`Settings` -> `SSH` host registry with read-only `~/.ssh/config` import or manual entry) with compact popovers anchored to their own chip. On remote chats `bash` runs over non-interactive SSH with no silent local fallback.
+- **Cloud providers:** dedicated management page under `More` -> `Providers` (25 presets plus `custom`, monochrome logos, masked API keys, `Test` / `Fetch` / `Edit` / `Delete`) and a `Cloud provider` launch tab on `Active model` that only selects a saved provider and model and connects it. OpenRouter and both Kimi modes are built in (`k3.2-flash` default for Kimi Subscription). Cloud chat has no fixed 300 s total timeout (20 s connect and 300 s per-read timeouts), and partial replies plus completed tool rounds stay visible after a network error.
 - **MCP client:** stdio and Streamable HTTP MCP servers with OAuth 2.1 PKCE under `Settings` -> `MCP` (`Servers` and `Market` tabs, `/mcp`). `Add` in `Market` saves and activates a server in one click, and enabled servers stay installed and reconnect after app restart. OAuth sign-in starts only when you click `Sign in (OAuth)`.
 - **Local HTTP server:** `More` -> `Server` exposes the loaded model over OpenAI-compatible and Anthropic endpoints with API-key, `Host` and rate-limit guards, live activity stats and assisted local connector setup (with explicit confirmation before writing client configs).
 - **Calm, compact sidebar:** single-line chat rows with hover title marquee and a context card, a 32 px bottom bar and a vertically centered `More` flyout with 5 items (`Chats`, `Engines`, `Skills`, `Server`, `Providers`). Bounded inner lists and popovers scroll independently without dragging the page behind them.
@@ -42,7 +43,7 @@ cargo build -p tessari-chat-app
 cargo run -p tessari-chat-app
 ```
 
-To also produce a macOS app bundle at `target/tessari-chat.app` (bundle id `ai.tessari.macos.chat`):
+To produce the macOS app bundle `target/Tessari Chat.app` (app name `Tessari Chat`, bundle id `ai.tessari.macos.chat`):
 
 ```sh
 sh deploy/macos/build-app-bundle.sh

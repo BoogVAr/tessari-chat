@@ -1,5 +1,7 @@
 //! Single flat monochrome Outline SVG icon family for tool and block headers.
 
+use gpui::{px, svg, Hsla, Styled};
+
 /// Returns the icon asset stem (`assets/tools/<stem>.svg`) for a tool name.
 pub fn icon_asset_for_tool(name: &str) -> &'static str {
     match name {
@@ -73,6 +75,16 @@ pub fn tool_icon_bytes(name: &str) -> &'static [u8] {
 /// Bytes for a non-tool block icon stem (`bulb`, `chevron-right`, `chevron-down`, `tool`).
 pub fn block_icon_bytes(stem: &str) -> &'static [u8] {
     icon_bytes(stem)
+}
+
+/// Small monochrome SVG icon element for chips and compact menu rows.
+pub(crate) fn chip_icon_element(stem: &str, color: Hsla) -> gpui::Svg {
+    svg()
+        .data(icon_bytes(stem))
+        .w(px(14.0))
+        .h(px(14.0))
+        .flex_none()
+        .text_color(color)
 }
 
 #[cfg(test)]

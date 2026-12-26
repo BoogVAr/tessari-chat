@@ -19,7 +19,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 ```
 
-After pulling new commits, **quit and reopen the app** (or re-run `cargo run -p tessari-chat-app`) so the running window loads the freshly built binary. Both `target/debug/tessari-chat-app` and the release bundle `target/tessari-chat.app` (`just open`) are refreshed from source builds.
+After pulling new commits, **quit and reopen the app** (or re-run `cargo run -p tessari-chat-app`) so the running window loads the freshly built binary. Both `target/debug/tessari-chat-app` and the release bundle `target/Tessari Chat.app` (`just open`) are refreshed from source builds.
 
 ## Data locations
 
@@ -49,4 +49,4 @@ cargo check --workspace --all-targets
 cargo test --workspace
 ```
 
-Expected result: every command exits with code `0`; `clippy` fails on any warning, and the test run finishes with zero failed test binaries. To build a macOS `.app` bundle, run `sh deploy/macos/build-app-bundle.sh` (output: `target/tessari-chat.app`, bundle identifier `ai.tessari.macos.chat`).
+Expected result: every command exits with code `0`; `clippy` fails on any warning, and the test run finishes with zero failed test binaries. To build a macOS `.app` bundle, run `sh deploy/macos/build-app-bundle.sh` (output: `target/Tessari Chat.app`, bundle identifier `ai.tessari.macos.chat`).

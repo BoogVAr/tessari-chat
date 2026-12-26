@@ -1,11 +1,11 @@
 #!/bin/sh
-# Builds tessari-chat.app from the release binary (unsigned; sign when
+# Builds Tessari Chat.app from the release binary (unsigned; sign when
 # Developer ID credentials are present in the environment).
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 VERSION=$(grep '^version = ' "$ROOT/Cargo.toml" | head -1 | cut -d'"' -f2)
-APP="$ROOT/target/tessari-chat.app"
+APP="$ROOT/target/Tessari Chat.app"
 BIN="$ROOT/target/release/tessari-chat-app"
 
 test -x "$BIN" || { echo "release binary missing; run cargo build --release first" >&2; exit 1; }
@@ -20,6 +20,7 @@ if [ -n "$NEWEST_SRC" ]; then
 fi
 
 rm -rf "$APP"
+rm -rf "$ROOT/target/tessari-chat.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/tessari-chat"
 cp "$ROOT/docs/brand/logo.svg" "$APP/Contents/Resources/logo.svg"

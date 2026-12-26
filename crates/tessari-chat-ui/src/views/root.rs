@@ -652,7 +652,7 @@ enum TurnCancelKind {
 pub struct RootView {
     pub(crate) state: AppState,
     pub(crate) store: Arc<dyn ChatStore>,
-    composer: Entity<TextareaState>,
+    pub(crate) composer: Entity<TextareaState>,
     /// System-prompt editor on the Settings screen.
     pub(crate) settings_prompt_input: Entity<TextareaState>,
     pub(crate) mcp_inputs: super::settings_mcp_form::McpFormInputs,
@@ -778,9 +778,8 @@ pub struct RootView {
 impl RootView {
     /// Creates the view, wires the composer input and starts the initial load.
     pub fn new(store: Arc<dyn ChatStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let composer = cx.new(|cx| {
-            TextareaState::new(window, cx).placeholder("Load a model to start chatting…")
-        });
+        let composer = cx
+            .new(|cx| TextareaState::new(window, cx).placeholder(composer_placeholder_text(false)));
         let settings_prompt_input = cx.new(|cx| {
             TextareaState::new(window, cx).placeholder("System prompt applied to every chat…")
         });
@@ -3931,6 +3930,7 @@ mod user_question_view_tests;
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_palette_widgets(window, cx);
+        self.sync_composer_placeholder(window, cx);
         self.ensure_user_question_inputs(window, cx);
         if self.settings_prompt_dirty {
             // The loaded system prompt reaches the editor here, where the
@@ -3947,7 +3947,29 @@ impl Render for RootView {
     }
 }
 
+fn composer_placeholder_text(model_loaded: bool) -> &'static str {
+    if model_loaded {
+        "Message the agent..."
+    } else {
+        "Load a model to start chatting\u{2026}"
+    }
+}
+
 impl RootView {
+    fn sync_composer_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let desired = composer_placeholder_text(self.state.engine_label.is_some());
+        let current = self
+            .composer
+            .read(cx)
+            .presentation()
+            .placeholder()
+            .to_string();
+        if current != desired {
+            self.composer
+                .update(cx, |s, cx| s.set_placeholder(desired, window, cx));
+        }
+    }
+
     fn render_root(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme();
         let t = theme.colors;
@@ -4089,7 +4111,11 @@ impl RootView {
                                     live_col.into_any_element()
                                 })),
                         )
-                        .child(scroll_to_bottom_button(&theme, cx)),
+                        .children(
+                            (self.state.composer_menu != Some(crate::app::ComposerMenu::Strategy)
+                                && !self.ssh_ui.picker_open)
+                                .then(|| scroll_to_bottom_button(&theme, cx)),
+                        ),
                 )
                 .children(self.state.pending_approvals.iter().map(|request| {
                     let args_preview: String = request.arguments.chars().take(120).collect();
@@ -4603,7 +4629,7 @@ impl RootView {
                                                     .child(engine_label.clone()),
                                             )
                                             .child(top_bar_stats(&self.state, &theme))
-                                            .child(download_badge(&self.state, &theme, cx)),
+                                            .children(download_badge(&self.state, &theme, cx)),
                                     ),
                             )
                             .children(error_banner)
@@ -4627,6 +4653,7 @@ fn scroll_to_bottom_button(
     let t = theme.colors;
     div()
         .id("scroll-to-bottom-btn")
+        .debug_selector(|| "scroll-to-bottom-btn".to_string())
         .role(gpui::Role::Button)
         .aria_label("Scroll to bottom")
         .cursor_pointer()
@@ -4656,15 +4683,19 @@ fn download_badge(
     state: &AppState,
     theme: &crate::theme::Theme,
     cx: &mut Context<RootView>,
-) -> impl IntoElement {
+) -> Option<gpui::AnyElement> {
     let t = theme.colors;
     let active = state
         .downloads
         .iter()
         .filter(|download| !download.done)
         .count();
-    div()
+    if active == 0 {
+        return None;
+    }
+    let el = div()
         .id("downloads-toggle")
+        .debug_selector(|| "downloads-toggle".to_string())
         .role(gpui::Role::Button)
         .cursor_pointer()
         .rounded(px(theme.radius_interactive))
@@ -4680,6 +4711,8 @@ fn download_badge(
         .on_click(cx.listener(|this, _event, _window, cx| {
             this.dispatch(Message::ToggleDownloadsWindow, cx);
         }))
+        .into_any_element();
+    Some(el)
 }
 
 /// The downloads queue window: file, progress bar, percent, size, speed.
