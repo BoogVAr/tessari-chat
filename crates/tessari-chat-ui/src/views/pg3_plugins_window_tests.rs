@@ -113,6 +113,7 @@ fn skill_row(id: &str, name: &str, source: &str) -> SkillItem {
 #[gpui::test]
 fn pg3_palette_lists_plugin_command_and_enter_sends_expanded_prompt(cx: &mut TestAppContext) {
     let ov = PluginOverviewData {
+        plugins: vec![sample_detail_plugin()],
         commands: vec![PluginCommandItem {
             name: "pack:deploy".to_string(),
             description: "Deploy app".to_string(),
@@ -123,14 +124,21 @@ fn pg3_palette_lists_plugin_command_and_enter_sends_expanded_prompt(cx: &mut Tes
         }],
         ..Default::default()
     };
-    let (view, vtc, store) = mount_view(cx, ov, Vec::new());
+    let (view, vtc, store) = mount_view(
+        cx,
+        ov,
+        vec![skill_row(
+            "plugin:/plug/skills/alpha",
+            "pack:alpha",
+            "plugin",
+        )],
+    );
 
     vtc.update(|window, cx| {
         view.update(cx, |v, cx| {
-            v.composer.update(cx, |i, cx| {
-                i.set_value("/pack:deploy".to_string(), window, cx)
-            });
-            v.dispatch(Message::DraftChanged("/pack:deploy".to_string()), cx);
+            v.composer
+                .update(cx, |i, cx| i.set_value("/pack".to_string(), window, cx));
+            v.dispatch(Message::DraftChanged("/pack".to_string()), cx);
         });
     });
     vtc.run_until_parked();
@@ -144,6 +152,10 @@ fn pg3_palette_lists_plugin_command_and_enter_sends_expanded_prompt(cx: &mut Tes
     assert!(
         rows.iter().any(|r| r.0 == "/pack:deploy"),
         "palette rows must list /<plugin>:<cmd> for active plugin commands, got {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|r| r.0 == "/pack:alpha"),
+        "palette rows must list /<plugin>:<skill> for enabled plugin skill"
     );
 
     vtc.update(|window, cx| {
@@ -175,6 +187,50 @@ fn pg3_palette_lists_plugin_command_and_enter_sends_expanded_prompt(cx: &mut Tes
             .any(|c| c == "sent_prompt:EXPANDED FOR prod east"),
         "expanded command body is sent as user prompt, got {calls:?}"
     );
+
+    view.update(vtc, |v, cx| {
+        v.dispatch(Message::Nav(NavSection::Settings), cx);
+        v.dispatch(Message::SetSettingsScreen(SettingsScreen::Plugins), cx);
+    });
+    vtc.run_until_parked();
+    draw_now(vtc);
+    click_selector(vtc, "plugin-toggle-0");
+    assert!(view.read_with(vtc, |v, _| !v.plugin_items[0].enabled));
+    assert!(
+        view.read_with(vtc, |v, _| v.plugin_commands.is_empty()),
+        "disabled plugin commands removed from RootView.plugin_commands"
+    );
+    vtc.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.composer.update(cx, |i, cx| {
+                i.set_value("/pack:deploy".to_string(), window, cx)
+            });
+            v.dispatch(Message::DraftChanged("/pack:deploy".to_string()), cx);
+        });
+    });
+    vtc.run_until_parked();
+    let off_rows = view.read_with(vtc, |v, cx| v.palette_rows(cx));
+    assert!(
+        off_rows.iter().all(|r| r.0 != "/pack:deploy"),
+        "disabled plugin command absent from palette_rows: {off_rows:?}"
+    );
+
+    click_selector(vtc, "plugin-toggle-0");
+    assert!(view.read_with(vtc, |v, _| v.plugin_items[0].enabled));
+    vtc.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.composer.update(cx, |i, cx| {
+                i.set_value("/pack:deploy".to_string(), window, cx)
+            });
+            v.dispatch(Message::DraftChanged("/pack:deploy".to_string()), cx);
+        });
+    });
+    vtc.run_until_parked();
+    let on_rows = view.read_with(vtc, |v, cx| v.palette_rows(cx));
+    assert!(
+        on_rows.iter().any(|r| r.0 == "/pack:deploy"),
+        "re-enabled plugin command back in palette_rows"
+    );
 }
 
 #[gpui::test]
@@ -204,6 +260,11 @@ fn pg3_skills_page_plugin_tab_and_plugin_badges_render(cx: &mut TestAppContext) 
         has_bounds(vtc, "plugin-block-pack"),
         "Plugin skills tab renders per-plugin component block for pack"
     );
+    assert_eq!(
+        view.read_with(vtc, |v, _| v.state.skills_tab),
+        crate::app::SkillsTab::Plugins,
+        "clicking skills-tab-plugin switches RootView skills_tab state"
+    );
 
     click_selector(vtc, "skills-tab-all");
     let sid = crate::skill_toggle::skill_selector_id("plugin:/plug/skills/alpha");
@@ -227,6 +288,14 @@ fn pg3_plugin_detail_opens_toggles_each_item_and_back_works(cx: &mut TestAppCont
     vtc.run_until_parked();
     draw_now(vtc);
 
+    assert!(
+        has_bounds(vtc, "plugin-badge-0"),
+        "Plugins page card shows Plugin: <name> badge"
+    );
+    assert!(
+        has_bounds(vtc, "plugin-counts-0"),
+        "Plugins page card shows component counts/status"
+    );
     click_selector(vtc, "plugin-open-0");
     for sel in [
         "plugin-detail-back",

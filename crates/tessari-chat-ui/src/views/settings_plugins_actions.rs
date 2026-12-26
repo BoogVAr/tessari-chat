@@ -44,7 +44,12 @@ impl RootView {
     pub(crate) fn apply_plugin_overview(&mut self, ov: &PluginOverviewData) {
         self.plugin_items = ov.plugins.clone();
         self.plugin_marketplaces = ov.marketplaces.clone();
-        self.plugin_commands = ov.commands.clone();
+        self.plugin_commands = ov
+            .commands
+            .iter()
+            .filter(|c| ov.plugins.iter().any(|p| p.id == c.plugin_id && p.enabled))
+            .cloned()
+            .collect();
     }
 
     /// Scans home plugins folder on entering Plugins page (falls back to read-only load).
