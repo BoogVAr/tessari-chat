@@ -32,6 +32,8 @@ mod strata_vision;
 mod wire_history;
 
 #[cfg(test)]
+mod archive_safety_tests;
+#[cfg(test)]
 mod cloud_anthropic_loopback_tests;
 #[cfg(test)]
 mod cloud_anthropic_tests;

@@ -122,6 +122,19 @@ struct ApiToolFunction<'a> {
 /// Builds OpenAI wire messages from persisted history via the shared Strata
 /// contract builder (valid object arguments, stable call ids, bound tool results,
 /// late system rows in place, orphan closure).
+pub(crate) fn push_raw_head_bounded(raw_head: &mut String, chunk: &[u8], cap: usize) {
+    if raw_head.len() >= cap {
+        return;
+    }
+    let room = cap.saturating_sub(raw_head.len());
+    let lossy = String::from_utf8_lossy(chunk);
+    let mut take = room.min(lossy.len());
+    while take > 0 && !lossy.is_char_boundary(take) {
+        take -= 1;
+    }
+    raw_head.push_str(&lossy[..take]);
+}
+
 pub(crate) fn fold_system_messages(
     messages: &[tessari_chat_core::chats::ChatMessage],
 ) -> Vec<crate::engines::wire_history::WireMessage> {
@@ -315,10 +328,7 @@ impl Engine for OpenAiCompatibleEngine {
                                 }
                                 match bytes.next().await {
                                     Some(Ok(chunk)) => {
-                                        if raw_head.len() < 2048 {
-                                            raw_head.push_str(&String::from_utf8_lossy(&chunk));
-                                            raw_head.truncate(2048);
-                                        }
+                                        push_raw_head_bounded(&mut raw_head, &chunk, 2048);
                                         for event in parser.feed(&chunk) {
                                             let outcome = decoder.push(&mut pending, &event.data);
                                             saw_output |= outcome.output;
@@ -1012,5 +1022,29 @@ mod tests {
         assert_eq!(parsed["file_path"], "a.txt");
         assert!(dec.drafts.is_empty(), "drafts map freed on finalize");
         assert!(out.iter().any(|e| matches!(e, Ok(EngineEvent::Done))));
+    }
+
+    #[test]
+    fn push_raw_head_bounded_never_panics_mid_char_and_respects_cap() {
+        let mut raw = String::new();
+        let mut chunk = vec![b'a'; 2047];
+        // UTF-8 bytes for multi-byte Cyrillic letters plus a 4-byte emoji straddling byte 2048.
+        chunk.extend_from_slice(&[0xd0, 0xbc, 0xd0, 0xb8, 0xd1, 0x80, 0xf0, 0x9f, 0x9a, 0x80]);
+        push_raw_head_bounded(&mut raw, &chunk, 2048);
+        assert_eq!(raw.len(), 2047, "cut backs off to char boundary before cap");
+        assert!(raw.is_char_boundary(raw.len()));
+        assert!(raw.ends_with(&"a".repeat(64)));
+        push_raw_head_bounded(&mut raw, b"more", 2048);
+        assert_eq!(raw.len(), 2048, "fills remaining room up to exact cap");
+        push_raw_head_bounded(&mut raw, b"overflow", 2048);
+        assert_eq!(raw.len(), 2048, "already-full buffer never exceeds cap");
+        let mut split = String::new();
+        push_raw_head_bounded(&mut split, &[0xe2, 0x82], 16);
+        assert_eq!(
+            split.len(),
+            3,
+            "incomplete trailing sequence replaced by single U+FFFD"
+        );
+        assert!(split.is_char_boundary(split.len()));
     }
 }

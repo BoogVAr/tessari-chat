@@ -8,6 +8,8 @@ mod model_condition;
 mod predicate;
 
 #[cfg(test)]
+mod command_group_tests;
+#[cfg(test)]
 mod command_tests;
 #[cfg(test)]
 mod engine_sandbox_tests;

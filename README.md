@@ -148,6 +148,7 @@ Contributions and bug reports are welcome while the app is in early development 
 
 - Provider API keys are stored locally in the app's TessariKV database and masked as `****` in views and `Debug` output. Never commit real API keys or tokens to the repository.
 - The local HTTP server binds `127.0.0.1` by default, requires an API key before binding to a non-loopback address, and checks `Host` headers. `web_fetch` blocks credentialed URLs and private addresses and refuses cross-origin redirects.
+- **Local data, sandbox and import hardening:** the TessariKV `db/` directory is restricted to owner-only permissions (`0700`) and regular files present on open are tightened to `0600`. Write tools refuse dangling-symlink escapes outside the working folder, engine archives extract inside their install directories without following symlinks on file writes, and skill archives are checked for byte and entry limits in fresh staging before a `SKILL.md` is accepted. Engine and Hugging Face downloads apply connect and idle-read timeouts, and timed-out command hooks terminate their process group.
 - To report a vulnerability, open a GitHub issue or contact the maintainer privately **without** pasting API keys, tokens or other secrets into the issue text.
 
 ## License

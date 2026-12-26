@@ -154,12 +154,47 @@ pub fn encode_header_value(value: &str) -> String {
 /// Decodes a header value with case-sensitive `=?base64?` and `?=` sentinel markers.
 pub fn decode_header_value(value: &str) -> McpResult<String> {
     if value.starts_with(SENTINEL_PREFIX) && value.ends_with(SENTINEL_SUFFIX) {
-        let inner = &value[SENTINEL_PREFIX.len()..value.len() - SENTINEL_SUFFIX.len()];
+        let inner = value
+            .get(SENTINEL_PREFIX.len()..value.len().saturating_sub(SENTINEL_SUFFIX.len()))
+            .ok_or_else(|| McpError::InvalidParameter {
+                reason: "header value sentinel length overlap".to_string(),
+            })?;
         let bytes = base64_decode(inner)?;
         String::from_utf8(bytes).map_err(|_| McpError::InvalidParameter {
             reason: "decoded header value is not valid UTF-8".to_string(),
         })
     } else {
         Ok(value.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_header_value_overlapping_sentinel_refused_without_panic() {
+        let res = decode_header_value("=?base64?=");
+        assert!(
+            matches!(res, Err(McpError::InvalidParameter { .. })),
+            "expected InvalidParameter on overlapping sentinel, got {res:?}"
+        );
+        let plain = decode_header_value("=?base64?").expect("prefix alone without suffix is plain");
+        assert_eq!(plain, "=?base64?");
+    }
+
+    #[test]
+    fn header_value_roundtrip_preserves_exact_content() {
+        let original = "hello \u{00fc}mlaut 123!";
+        let encoded = encode_header_value(original);
+        assert_ne!(
+            encoded, original,
+            "control: non-ASCII input must use base64 sentinel wrapper"
+        );
+        assert_eq!(decode_header_value(&encoded).expect("decode"), original);
+        assert_eq!(
+            decode_header_value(&encode_header_value("plain-ascii-1")).expect("ascii roundtrip"),
+            "plain-ascii-1"
+        );
     }
 }

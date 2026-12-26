@@ -148,3 +148,35 @@ fn bash_does_not_write_outside_workdir_via_relative_cd_path() {
     assert!(!Path::new(&r.join("nonexistent").display().to_string()).exists());
     let _ = std::fs::remove_dir_all(&r);
 }
+
+#[test]
+#[cfg(unix)]
+fn write_refuses_dangling_symlink_escape_and_keeps_workspace_writes() {
+    let work = root("dangling-sym-ws");
+    let outside = root("dangling-sym-out");
+    let target_outside = outside.join("created-by-write.txt");
+    std::os::unix::fs::symlink(&target_outside, work.join("leaf")).expect("symlink leaf");
+
+    let args = serde_json::json!({"file_path": "leaf", "content": "escaped"}).to_string();
+    let res = execute_tool("write", &args, work.to_str());
+    assert!(
+        res.is_err(),
+        "F-001 regression: write through dangling symlink must be refused, got {res:?}"
+    );
+    assert!(
+        !target_outside.exists(),
+        "F-001 regression: external target file must not be created outside workspace"
+    );
+
+    let ok_args = serde_json::json!({"file_path": "sub/ok.txt", "content": "inside"}).to_string();
+    assert!(
+        execute_tool("write", &ok_args, work.to_str()).is_ok(),
+        "normal in-workspace write must still succeed"
+    );
+    assert_eq!(
+        std::fs::read_to_string(work.join("sub/ok.txt")).expect("read ok"),
+        "inside"
+    );
+    let _ = std::fs::remove_dir_all(&work);
+    let _ = std::fs::remove_dir_all(&outside);
+}

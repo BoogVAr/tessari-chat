@@ -13,8 +13,8 @@ use serde::Deserialize;
 #[cfg(target_os = "macos")]
 use super::install::prepare_gatekeeper;
 use super::install::{
-    download_file, extract_build_bin_tar, extract_build_bin_zip, make_executable,
-    server_binary_name, smoke_version,
+    contained_relative, create_file_no_symlink, download_file, extract_build_bin_tar,
+    extract_build_bin_zip, make_executable, safe_single_segment, server_binary_name, smoke_version,
 };
 use crate::Error;
 use tessari_chat_constants::SMOKE_RUN_TIMEOUT_SECS;
@@ -344,6 +344,12 @@ pub async fn install_manifest_engine(
     release: &ManifestRelease,
     engines_root: &Path,
 ) -> Result<InstalledManifestEngine, Error> {
+    if !safe_single_segment(&release.tag) || !safe_single_segment(&release.asset_name) {
+        return Err(Error::Io(format!(
+            "unsafe release tag or asset name in manifest (tag {:?}, asset {:?})",
+            release.tag, release.asset_name
+        )));
+    }
     let install_dir = engines_root.join(engine_id).join(&release.tag);
     let downloads = engines_root.join(".downloads");
     tokio::fs::create_dir_all(&install_dir)
@@ -460,6 +466,9 @@ fn hex_lower(digest: &[u8]) -> String {
 /// Extracts the whole tar archive into `dest`, preserving the layout and
 /// stripping the leading `./` entries ship with.
 fn extract_whole_tar(archive_path: &Path, dest: &Path) -> Result<(), Error> {
+    let canon_dest = dest
+        .canonicalize()
+        .map_err(|error| Error::Io(format!("canonicalize {}: {error}", dest.display())))?;
     let file = std::fs::File::open(archive_path).map_err(|error| Error::Io(error.to_string()))?;
     let decoder = flate2::read::GzDecoder::new(file);
     let mut archive = tar::Archive::new(decoder);
@@ -472,10 +481,12 @@ fn extract_whole_tar(archive_path: &Path, dest: &Path) -> Result<(), Error> {
                 .path()
                 .map_err(|error| Error::Io(error.to_string()))?
                 .to_path_buf();
-            let relative: PathBuf = path
-                .components()
-                .filter(|component| !matches!(component, std::path::Component::CurDir))
-                .collect();
+            let Some(relative) = contained_relative(&path) else {
+                return Err(Error::Io(format!(
+                    "unsafe archive entry path: {}",
+                    path.display()
+                )));
+            };
             if relative.as_os_str().is_empty() {
                 return Ok(());
             }
@@ -483,6 +494,15 @@ fn extract_whole_tar(archive_path: &Path, dest: &Path) -> Result<(), Error> {
             if entry.header().entry_type().is_dir() {
                 std::fs::create_dir_all(&target)
                     .map_err(|error| Error::Io(format!("create {}: {error}", target.display())))?;
+                let canon_dir = target.canonicalize().map_err(|error| {
+                    Error::Io(format!("canonicalize {}: {error}", target.display()))
+                })?;
+                if !canon_dir.starts_with(&canon_dest) {
+                    return Err(Error::Io(format!(
+                        "directory escapes target root: {}",
+                        target.display()
+                    )));
+                }
                 return Ok(());
             }
             if !entry.header().entry_type().is_file() {
@@ -491,9 +511,17 @@ fn extract_whole_tar(archive_path: &Path, dest: &Path) -> Result<(), Error> {
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|error| Error::Io(format!("create {}: {error}", parent.display())))?;
+                let canon_parent = parent.canonicalize().map_err(|error| {
+                    Error::Io(format!("canonicalize {}: {error}", parent.display()))
+                })?;
+                if !canon_parent.starts_with(&canon_dest) {
+                    return Err(Error::Io(format!(
+                        "entry parent escapes target root: {}",
+                        parent.display()
+                    )));
+                }
             }
-            let mut out = std::fs::File::create(&target)
-                .map_err(|error| Error::Io(format!("create {}: {error}", target.display())))?;
+            let mut out = create_file_no_symlink(&target)?;
             std::io::copy(&mut entry, &mut out).map_err(|error| Error::Io(error.to_string()))?;
             Ok(())
         })
@@ -606,5 +634,117 @@ mod tests {
         std::fs::write(&file, b"tessari").expect("write");
         assert!(verify_sha256(&file, "deadbeef").is_err());
         std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+}
+
+#[cfg(test)]
+mod goal015_whole_tar_tests {
+    use super::*;
+
+    fn write_raw_tar_gz(path: &Path, entries: &[(&str, &[u8])]) {
+        let file = std::fs::File::create(path).expect("create tar");
+        let enc = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut builder = tar::Builder::new(enc);
+        for (name, data) in entries {
+            let mut header = tar::Header::new_gnu();
+            {
+                let raw = header.as_mut_bytes();
+                raw[..100].fill(0);
+                let bytes = name.as_bytes();
+                assert!(bytes.len() <= 100, "test entry name fits USTAR name field");
+                raw[..bytes.len()].copy_from_slice(bytes);
+            }
+            header.set_size(u64::try_from(data.len()).expect("data len fits u64"));
+            header.set_mode(0o644);
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_cksum();
+            builder
+                .append(&header, *data)
+                .expect("append raw tar entry");
+        }
+        let enc = builder.into_inner().expect("finish tar builder");
+        let _finished = enc.finish().expect("finish gzip stream");
+    }
+
+    #[test]
+    fn whole_tar_rejects_parent_dir_entry_and_never_writes_outside_dest() {
+        let root = std::env::temp_dir().join(format!(
+            "g15-tar-escape-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let dest = root.join("engines/e1/v1");
+        std::fs::create_dir_all(&dest).expect("dest dirs");
+        let archive = root.join("escape.tar.gz");
+        write_raw_tar_gz(&archive, &[("../../escaped_g15.txt", b"outside-payload")]);
+
+        let res = extract_whole_tar(&archive, &dest);
+        let outside_file = root.join("engines/escaped_g15.txt");
+        assert!(
+            res.is_err(),
+            "F-002 regression: tar entry with ParentDir must be refused, got {res:?}"
+        );
+        assert!(
+            !outside_file.exists(),
+            "F-002 regression: archive entry must not be written outside dest"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn whole_tar_refuses_preexisting_symlinked_subdir_escape() {
+        let root = std::env::temp_dir().join(format!("g15-tar-symdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dest = root.join("dest");
+        let external = root.join("external");
+        std::fs::create_dir_all(&dest).expect("dest dir");
+        std::fs::create_dir_all(&external).expect("external dir");
+        std::os::unix::fs::symlink(&external, dest.join("linkdir"))
+            .expect("pre-existing symlink dir");
+        let archive = root.join("symdir.tar.gz");
+        write_raw_tar_gz(&archive, &[("linkdir/pwn.txt", b"outside")]);
+
+        let res = extract_whole_tar(&archive, &dest);
+        assert!(
+            res.is_err(),
+            "expected canonical parent containment refusal on symlinked subdir, got {res:?}"
+        );
+        assert!(
+            !external.join("pwn.txt").exists(),
+            "external dir untouched through symlink subdir"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn whole_tar_extracts_normal_relative_entries_inside_dest() {
+        let root = std::env::temp_dir().join(format!("g15-tar-ok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dest = root.join("dest");
+        std::fs::create_dir_all(&dest).expect("dest dir");
+        let archive = root.join("ok.tar.gz");
+        write_raw_tar_gz(
+            &archive,
+            &[
+                ("./bin/server", b"binary-bytes"),
+                ("resources/metal.txt", b"shader"),
+            ],
+        );
+
+        extract_whole_tar(&archive, &dest).expect("safe archive extracts");
+        assert_eq!(
+            std::fs::read(dest.join("bin/server")).expect("bin"),
+            b"binary-bytes"
+        );
+        assert_eq!(
+            std::fs::read(dest.join("resources/metal.txt")).expect("res"),
+            b"shader"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

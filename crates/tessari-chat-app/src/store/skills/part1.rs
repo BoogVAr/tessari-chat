@@ -277,10 +277,12 @@ impl StorageStore {
         let installed = self.installed_skills_dir()?;
         let plugins = self.plugins_service.clone();
         bridge(async move {
-            tessari_chat_infrastructure::skills::import_skill_file(
-                std::path::Path::new(&file),
-                &installed,
-            )?;
+            let file_path = std::path::PathBuf::from(file);
+            tokio::task::spawn_blocking(move || {
+                tessari_chat_infrastructure::skills::import_skill_file(&file_path, &installed)
+            })
+            .await
+            .map_err(|error| format!("skill import task failed: {error}"))??;
             refresh_skills_inner(skills, dirs, plugins).await
         })
         .await

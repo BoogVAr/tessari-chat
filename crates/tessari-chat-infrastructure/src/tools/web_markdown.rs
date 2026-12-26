@@ -220,7 +220,11 @@ pub(crate) fn html_to_markdown(html: &str) -> String {
                     inlines.push(InlineMark { tag: "code", pos });
                 }
                 "a" => {
-                    let attrs = tag_token[tag_token.len().min(2 + name.len())..tag_token.len() - 1]
+                    let attr_end = tag_token.len().saturating_sub(1);
+                    let attr_start = tag_token.len().min(2 + name.len()).min(attr_end);
+                    let attrs = tag_token
+                        .get(attr_start..attr_end)
+                        .unwrap_or("")
                         .to_string();
                     if let Some(href) = attr_value(&attrs, "href") {
                         if !href.is_empty() {
@@ -306,4 +310,20 @@ pub(crate) fn html_to_markdown(html: &str) -> String {
         prev_blank = blank;
     }
     lines.join("\n").trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bare_anchor_tag_does_not_panic_and_preserves_markdown() {
+        let html = "<a></a><p>body</p><a href=\"https://example.com\">link</a>";
+        let md = html_to_markdown(html);
+        assert!(md.contains("body"), "paragraph text kept: {md}");
+        assert!(
+            md.contains("[link](https://example.com)"),
+            "attributed link still converted to markdown link: {md}"
+        );
+    }
 }

@@ -86,17 +86,40 @@ pub enum DownloadProgress {
     Finished(std::path::PathBuf),
 }
 
-/// Shared cancellation flag; the stream's Drop cancels the download.
-#[derive(Debug, Clone, Default)]
-pub struct DownloadCancel(std::sync::Arc<std::sync::atomic::AtomicBool>);
+/// Shared cancellation flag; the stream's Drop cancels the download and wakes
+/// any task blocked awaiting the next network chunk.
+#[derive(Debug, Clone)]
+pub struct DownloadCancel(std::sync::Arc<CancelInner>);
+
+#[derive(Debug)]
+struct CancelInner {
+    flag: std::sync::atomic::AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+impl Default for DownloadCancel {
+    fn default() -> Self {
+        Self(std::sync::Arc::new(CancelInner {
+            flag: std::sync::atomic::AtomicBool::new(false),
+            notify: tokio::sync::Notify::new(),
+        }))
+    }
+}
 
 impl DownloadCancel {
     fn cancel(&self) {
-        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.0
+            .flag
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.0.notify.notify_waiters();
     }
 
     fn cancelled(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::Relaxed)
+        self.0.flag.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(super) fn notified(&self) -> impl std::future::Future<Output = ()> + '_ {
+        self.0.notify.notified()
     }
 }
 
@@ -194,12 +217,9 @@ async fn ensure_parent_dir(dest: &std::path::Path) -> Result<(), String> {
         .map_err(|error| format!("create {}: {error}", parent.display()))
 }
 
-/// Minimum file size that gets the segmented path.
-const SEGMENT_THRESHOLD: u64 = 64 * 1024 * 1024;
-/// Segment count target for large files.
-const SEGMENTS: u64 = 6;
-/// Attempts per segment before the download fails (resume makes retries cheap).
-const SEGMENT_ATTEMPTS: u32 = 8;
+#[path = "hf_transfer.rs"]
+mod hf_transfer;
+
 /// Internal sentinel: the user cancelled; the stream ends without an error
 /// event and without a `Finished` event.
 const CANCELLED: &str = "download cancelled";
@@ -226,196 +246,7 @@ async fn run_download(
     sender: &futures::channel::mpsc::UnboundedSender<Result<DownloadProgress, String>>,
     cancel: &DownloadCancel,
 ) -> Result<(), String> {
-    ensure_parent_dir(dest).await?;
-    if cancel.cancelled() {
-        return Err(CANCELLED.to_string());
-    }
-    let total = probe_total(url).await?;
-    let _ = sender.unbounded_send(Ok(DownloadProgress::Total(total)));
-
-    if total >= SEGMENT_THRESHOLD {
-        download_segmented(url, dest, total, sender, cancel).await
-    } else {
-        let received = download_segment(url, dest, 0, None, cancel).await?;
-        let _ = sender.unbounded_send(Ok(DownloadProgress::Bytes(received)));
-        let _ = sender.unbounded_send(Ok(DownloadProgress::Finished(dest.to_path_buf())));
-        Ok(())
-    }
-}
-
-/// Asks the server for the full size with a `bytes=0-0` probe.
-async fn probe_total(url: &str) -> Result<u64, String> {
-    let response = reqwest::Client::new()
-        .get(url)
-        .header("Range", "bytes=0-0")
-        .send()
-        .await
-        .and_then(|response| response.error_for_status())
-        .map_err(|error| error.to_string())?;
-    let status = response.status();
-    let range = response
-        .headers()
-        .get("content-range")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.rsplit('/').next().map(str::to_string));
-    match (status == reqwest::StatusCode::PARTIAL_CONTENT, range) {
-        (true, Some(size)) => size.parse::<u64>().map_err(|error| error.to_string()),
-        // Range unsupported: fall back to whatever the body reports.
-        _ => Ok(response.content_length().unwrap_or(0)),
-    }
-}
-
-/// Downloads one range (or the whole file when `end` is None) into `part_path`,
-/// resuming from whatever bytes are already there. Returns bytes written total.
-async fn download_segment(
-    url: &str,
-    part_path: &std::path::Path,
-    start: u64,
-    end: Option<u64>,
-    cancel: &DownloadCancel,
-) -> Result<u64, String> {
-    let mut attempts = 0_u32;
-    loop {
-        if cancel.cancelled() {
-            return Err(CANCELLED.to_string());
-        }
-        let resume_from = std::fs::metadata(part_path)
-            .map(|meta| meta.len())
-            .unwrap_or(0);
-        let range_start = start.saturating_add(resume_from);
-        if let Some(end) = end {
-            if range_start > end {
-                return Ok(end.saturating_sub(start).saturating_add(1));
-            }
-        }
-        let mut request = reqwest::Client::new().get(url);
-        request = match end {
-            Some(end) => request.header("Range", format!("bytes={range_start}-{end}")),
-            None => request.header("Range", format!("bytes={range_start}-")),
-        };
-        let outcome = async {
-            let response = request
-                .send()
-                .await
-                .and_then(|response| response.error_for_status())
-                .map_err(|error| error.to_string())?;
-            let mut file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(part_path)
-                .map_err(|error| error.to_string())?;
-            use futures::StreamExt;
-            use std::io::Write;
-            let mut stream = response.bytes_stream();
-            while let Some(chunk) = stream.next().await {
-                if cancel.cancelled() {
-                    return Err(CANCELLED.to_string());
-                }
-                let chunk = chunk.map_err(|error| error.to_string())?;
-                file.write_all(&chunk).map_err(|error| error.to_string())?;
-            }
-            file.sync_data().ok();
-            Ok(())
-        }
-        .await;
-        match outcome {
-            Ok(()) => {
-                return std::fs::metadata(part_path)
-                    .map(|meta| meta.len())
-                    .map_err(|error| error.to_string());
-            }
-            Err(error) => {
-                if error == CANCELLED {
-                    return Err(error);
-                }
-                attempts = attempts.saturating_add(1);
-                if attempts >= SEGMENT_ATTEMPTS {
-                    return Err(error);
-                }
-                // Retry: the next attempt resumes after the bytes on disk.
-            }
-        }
-    }
-}
-
-/// Parallel segmented download with a progress ticker; stitches parts at the end.
-async fn download_segmented(
-    url: &str,
-    dest: &std::path::Path,
-    total: u64,
-    sender: &futures::channel::mpsc::UnboundedSender<Result<DownloadProgress, String>>,
-    cancel: &DownloadCancel,
-) -> Result<(), String> {
-    let segment_size = total.div_ceil(SEGMENTS).max(1);
-    let mut tasks = Vec::new();
-    let mut part_paths = Vec::new();
-    for index in 0..SEGMENTS {
-        let start = segment_size
-            .saturating_mul(index)
-            .min(total.saturating_sub(1));
-        if start >= total {
-            break;
-        }
-        let end = segment_size
-            .saturating_mul(index.saturating_add(1))
-            .saturating_sub(1)
-            .min(total.saturating_sub(1));
-        let part_path = dest.with_extension(format!("part{index}"));
-        part_paths.push(part_path.clone());
-        let url = url.to_string();
-        let cancel = cancel.clone();
-        tasks.push(tokio::spawn(async move {
-            download_segment(&url, &part_path, start, Some(end), &cancel).await
-        }));
-    }
-
-    // Progress ticker: every 500 ms report the aggregate bytes on disk.
-    let progress_paths = part_paths.clone();
-    let progress_sender = sender.clone();
-    let progress = tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(std::time::Duration::from_millis(500));
-        loop {
-            ticker.tick().await;
-            let bytes = progress_paths
-                .iter()
-                .filter_map(|path| std::fs::metadata(path).ok())
-                .map(|meta| meta.len())
-                .sum::<u64>();
-            if progress_sender
-                .unbounded_send(Ok(DownloadProgress::Bytes(bytes)))
-                .is_err()
-            {
-                break;
-            }
-        }
-    });
-
-    for result in futures::future::join_all(tasks).await {
-        result
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
-    }
-    progress.abort();
-    if cancel.cancelled() {
-        // Parts stay on disk: the next attempt resumes from them.
-        return Err(CANCELLED.to_string());
-    }
-
-    // Stitch the parts into the final file.
-    {
-        let mut out = std::fs::File::create(dest).map_err(|error| error.to_string())?;
-        for part_path in &part_paths {
-            let mut part = std::fs::File::open(part_path).map_err(|error| error.to_string())?;
-            std::io::copy(&mut part, &mut out).map_err(|error| error.to_string())?;
-        }
-        out.sync_data().ok();
-    }
-    for part_path in &part_paths {
-        let _ = std::fs::remove_file(part_path);
-    }
-    let _ = sender.unbounded_send(Ok(DownloadProgress::Bytes(total)));
-    let _ = sender.unbounded_send(Ok(DownloadProgress::Finished(dest.to_path_buf())));
-    Ok(())
+    hf_transfer::run_download_transfer(url, dest, sender, cancel).await
 }
 
 fn urlencoding(value: &str) -> String {
@@ -494,3 +325,7 @@ mod tests {
         assert_eq!(dest, "model.gguf");
     }
 }
+
+#[cfg(test)]
+#[path = "hf_transfer_tests.rs"]
+mod hf_transfer_tests;

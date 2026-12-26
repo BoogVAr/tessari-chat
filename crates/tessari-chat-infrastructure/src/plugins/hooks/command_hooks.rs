@@ -328,6 +328,8 @@ pub async fn run_command_hook(
         c.arg("-c").arg(&entry.command);
         c
     };
+    #[cfg(unix)]
+    cmd.process_group(0);
     cmd.current_dir(cwd)
         .env_clear()
         .envs(filtered_hook_env(base_env, plugin_root, data_dir, cwd))
@@ -415,6 +417,14 @@ pub async fn run_command_hook(
             }
         }
         Err(_) => {
+            #[cfg(unix)]
+            if let Some(pid) = child.id() {
+                if let Ok(pgid) = i32::try_from(pid) {
+                    // SAFETY: pgid is a positive process-group id assigned via process_group(0)
+                    // to this spawned child; negative pid targets only that process group.
+                    let _ = unsafe { libc::kill(-pgid, libc::SIGKILL) };
+                }
+            }
             let _ = child.start_kill();
             let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
             let detail = format!("command hook timed out after {secs}s and was killed");

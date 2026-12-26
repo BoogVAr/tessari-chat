@@ -102,6 +102,138 @@ pub fn scan_skills_dir(dir: &Path) -> Vec<FoundSkill> {
     found
 }
 
+const SKILL_ZIP_MAX_BYTES: u64 = 256 * 1024 * 1024;
+const SKILL_ZIP_MAX_ENTRIES: usize = 4096;
+const MAX_SKILL_SCAN_DEPTH: usize = 8;
+const MAX_SKILL_SCAN_NODES: usize = 4096;
+
+fn is_safe_stem(stem: &str) -> bool {
+    if stem.is_empty() || stem.starts_with('.') || stem.chars().any(char::is_control) {
+        return false;
+    }
+    if stem.contains(['/', '\\']) {
+        return false;
+    }
+    let mut components = Path::new(stem).components();
+    matches!(components.next(), Some(std::path::Component::Normal(_)))
+        && components.next().is_none()
+}
+
+fn extract_skill_zip_with_budget(
+    file: &Path,
+    staging: &Path,
+    max_bytes: u64,
+    max_entries: usize,
+) -> Result<(), String> {
+    use std::io::Read as _;
+    let archive = std::fs::File::open(file).map_err(|error| error.to_string())?;
+    let mut archive = zip::ZipArchive::new(archive).map_err(|error| error.to_string())?;
+    if archive.len() > max_entries {
+        return Err(format!(
+            "skill archive exceeds entry budget of {max_entries}"
+        ));
+    }
+    let mut total_written: u64 = 0;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
+        if entry.is_symlink() {
+            return Err(format!(
+                "skill archive contains symlink entry: {}",
+                entry.name()
+            ));
+        }
+        let relative: PathBuf = entry
+            .mangled_name()
+            .components()
+            .filter(|component| matches!(component, std::path::Component::Normal(_)))
+            .collect();
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
+        let out = staging.join(relative);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out).map_err(|error| error.to_string())?;
+        } else {
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            if total_written >= max_bytes {
+                return Err(format!(
+                    "skill archive exceeds uncompressed byte budget of {max_bytes}"
+                ));
+            }
+            let remaining = max_bytes.saturating_sub(total_written);
+            let cap = remaining.saturating_add(1);
+            let mut bounded = (&mut entry).take(cap);
+            let mut output = std::fs::File::create(&out).map_err(|error| error.to_string())?;
+            let copied =
+                std::io::copy(&mut bounded, &mut output).map_err(|error| error.to_string())?;
+            total_written = total_written.saturating_add(copied);
+            if total_written > max_bytes {
+                return Err(format!(
+                    "skill archive exceeds uncompressed byte budget of {max_bytes}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn lift_nested_skill_md(staging: &Path) -> Result<(), String> {
+    if !staging.join("SKILL.md").is_file() {
+        if let Some(lifted) = find_skill_md(staging, 0) {
+            let parent = lifted
+                .parent()
+                .ok_or_else(|| "nested SKILL.md has no parent folder".to_string())?
+                .to_path_buf();
+            for entry in std::fs::read_dir(&parent)
+                .map_err(|error| error.to_string())?
+                .flatten()
+            {
+                let name = entry.file_name();
+                if target_entry_exists(&staging.join(&name)) {
+                    continue;
+                }
+                std::fs::rename(entry.path(), staging.join(&name))
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn target_entry_exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+fn make_staging_dir(dest_dir: &Path) -> Result<PathBuf, String> {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    for attempt in 0..16_u32 {
+        let candidate = dest_dir.join(format!(
+            ".skill-staging-{}-{nonce}-{attempt}",
+            std::process::id()
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("create staging dir {}: {e}", candidate.display())),
+        }
+    }
+    Err("could not allocate fresh staging directory for skill import".to_string())
+}
+
+fn prepare_skill_staging(file: &Path, staging: &Path) -> Result<(), String> {
+    extract_skill_zip_with_budget(file, staging, SKILL_ZIP_MAX_BYTES, SKILL_ZIP_MAX_ENTRIES)?;
+    lift_nested_skill_md(staging)?;
+    if !staging.join("SKILL.md").is_file() {
+        return Err("skill archive does not contain a SKILL.md file".to_string());
+    }
+    Ok(())
+}
+
 /// Imports a .zip / .skill archive or a SKILL.md file into `dest_dir`:
 /// archives extract to `<dest_dir>/<stem>/`, a loose SKILL.md lands in
 /// `<dest_dir>/<stem>/SKILL.md`. Returns the created skill directory.
@@ -110,7 +242,18 @@ pub fn import_skill_file(file: &Path, dest_dir: &Path) -> Result<PathBuf, String
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_else(|| "skill".to_string());
-    let target = dest_dir.join(stem);
+    if !is_safe_stem(&stem) {
+        return Err(format!("unsafe skill name stem: {stem:?}"));
+    }
+    let target = dest_dir.join(&stem);
+    if let Ok(meta) = std::fs::symlink_metadata(&target) {
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "refusing symlinked skill target: {}",
+                target.display()
+            ));
+        }
+    }
     let extension = file
         .extension()
         .map(|ext| ext.to_string_lossy().to_lowercase())
@@ -121,56 +264,38 @@ pub fn import_skill_file(file: &Path, dest_dir: &Path) -> Result<PathBuf, String
             std::fs::copy(file, target.join("SKILL.md")).map_err(|error| error.to_string())?;
         }
         "zip" | "skill" => {
-            let archive = std::fs::File::open(file).map_err(|error| error.to_string())?;
-            let mut archive = zip::ZipArchive::new(archive).map_err(|error| error.to_string())?;
-            for index in 0..archive.len() {
-                let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
-                // Zip-slip guard: drop parent components and absolute paths.
-                let relative = entry
-                    .mangled_name()
-                    .components()
-                    .filter(|component| {
-                        matches!(
-                            component,
-                            std::path::Component::Normal(_) | std::path::Component::CurDir
-                        )
-                    })
-                    .collect::<PathBuf>();
-                if relative.as_os_str().is_empty() {
-                    continue;
-                }
-                let out = target.join(relative);
-                if entry.is_dir() {
-                    std::fs::create_dir_all(&out).map_err(|error| error.to_string())?;
-                } else {
-                    if let Some(parent) = out.parent() {
-                        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-                    }
-                    let mut output =
-                        std::fs::File::create(&out).map_err(|error| error.to_string())?;
-                    std::io::copy(&mut entry, &mut output).map_err(|error| error.to_string())?;
-                }
+            std::fs::create_dir_all(dest_dir).map_err(|error| error.to_string())?;
+            let staging = make_staging_dir(dest_dir)?;
+            if let Err(error) = prepare_skill_staging(file, &staging) {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(error);
             }
-            // An archive may nest the skill one level down; if there is no
-            // SKILL.md at the root, lift the first nested one.
-            if !target.join("SKILL.md").exists() {
-                if let Some(lifted) = find_skill_md(&target) {
-                    let lifted = lifted
-                        .parent()
-                        .expect("find_skill_md returns the file itself")
-                        .to_path_buf();
-                    for entry in std::fs::read_dir(&lifted)
-                        .map_err(|error| error.to_string())?
-                        .flatten()
-                    {
-                        let name = entry.file_name();
-                        if target.join(&name).exists() {
-                            continue;
-                        }
-                        std::fs::rename(entry.path(), target.join(&name))
-                            .map_err(|error| error.to_string())?;
-                    }
+            let mut backup = None;
+            if target_entry_exists(&target) {
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                let backup_dir =
+                    dest_dir.join(format!(".skill-backup-{}-{stamp}", std::process::id()));
+                std::fs::rename(&target, &backup_dir).map_err(|error| {
+                    let _ = std::fs::remove_dir_all(&staging);
+                    format!("stage existing skill backup {}: {error}", target.display())
+                })?;
+                backup = Some(backup_dir);
+            }
+            if let Err(error) = std::fs::rename(&staging, &target) {
+                if let Some(b) = &backup {
+                    let _ = std::fs::rename(b, &target);
                 }
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(format!(
+                    "commit skill directory {}: {error}",
+                    target.display()
+                ));
+            }
+            if let Some(b) = backup {
+                let _ = std::fs::remove_dir_all(&b);
             }
         }
         other => return Err(format!("unsupported skill file type: {other}")),
@@ -178,19 +303,30 @@ pub fn import_skill_file(file: &Path, dest_dir: &Path) -> Result<PathBuf, String
     Ok(target)
 }
 
-/// Depth-bounded search for the first SKILL.md under `dir`.
-fn find_skill_md(dir: &Path) -> Option<PathBuf> {
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(current) = stack.pop() {
+/// Depth-bounded, symlink-free search for the first SKILL.md under `dir`.
+fn find_skill_md(dir: &Path, depth: usize) -> Option<PathBuf> {
+    let mut stack = vec![(dir.to_path_buf(), depth)];
+    let mut visited = 0_usize;
+    while let Some((current, current_depth)) = stack.pop() {
+        if current_depth > MAX_SKILL_SCAN_DEPTH {
+            continue;
+        }
+        visited = visited.saturating_add(1);
+        if visited > MAX_SKILL_SCAN_NODES {
+            return None;
+        }
         let skill = current.join("SKILL.md");
-        if skill.is_file() {
+        if std::fs::symlink_metadata(&skill)
+            .map(|m| m.is_file())
+            .unwrap_or(false)
+        {
             return Some(skill);
         }
         if let Ok(entries) = std::fs::read_dir(&current) {
             for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
+                let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+                if is_dir && current_depth < MAX_SKILL_SCAN_DEPTH {
+                    stack.push((entry.path(), current_depth.saturating_add(1)));
                 }
             }
         }
@@ -262,3 +398,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "skills_import_tests.rs"]
+mod import_tests;

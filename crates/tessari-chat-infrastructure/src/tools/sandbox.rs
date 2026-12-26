@@ -56,17 +56,19 @@ pub(crate) fn resolve_write_inside(roots: &[PathBuf], user_path: &str) -> Result
         .ok_or_else(|| "no working directory".to_string())?;
     let resolved = resolve_inside(std::slice::from_ref(base), user_path)?;
     let mut probe = resolved.as_path();
-    while !probe.exists() {
+    while std::fs::symlink_metadata(probe).is_err() {
         match probe.parent() {
             Some(parent) => probe = parent,
             None => break,
         }
     }
-    if probe.exists() {
-        let canon_probe = probe.canonicalize().map_err(|e| e.to_string())?;
-        if canon_probe != *base && !canon_probe.starts_with(base) {
-            return Err(format!("path escapes the working directory: {user_path}"));
-        }
+    let canon_probe = probe.canonicalize().map_err(|e| {
+        format!(
+            "cannot resolve write target through symlink or inaccessible entry ({user_path}): {e}"
+        )
+    })?;
+    if canon_probe != *base && !canon_probe.starts_with(base) {
+        return Err(format!("path escapes the working directory: {user_path}"));
     }
     Ok(resolved)
 }

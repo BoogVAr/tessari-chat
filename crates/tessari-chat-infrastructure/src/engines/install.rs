@@ -134,7 +134,10 @@ async fn fetch_releases() -> Result<Vec<ReleaseInfo>> {
             return Ok(cached.releases.clone());
         }
     }
-    let response = reqwest::Client::new()
+    let response = reqwest::Client::builder()
+        .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)
+        .build()
+        .map_err(|error| Error::Http(error.to_string()))?
         .get(LLAMACPP_RELEASES_API)
         .header(reqwest::header::USER_AGENT, "tessari-chat")
         .send()
@@ -142,7 +145,7 @@ async fn fetch_releases() -> Result<Vec<ReleaseInfo>> {
         .map_err(|error| Error::Http(error.to_string()))?;
     let status = response.status();
     if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
+        let body = read_error_body_capped(response, MAX_ERROR_BODY_BYTES).await;
         return Err(Error::Http(format!("release check HTTP {status}: {body}")));
     }
     let releases: Vec<ReleaseInfo> = response
@@ -203,6 +206,12 @@ pub async fn install_llamacpp(
     release: &LlamaCppRelease,
     engines_root: &Path,
 ) -> Result<InstalledLlamaCpp> {
+    if !safe_single_segment(&release.tag) {
+        return Err(Error::Io(format!(
+            "unsafe release tag for install path: {:?}",
+            release.tag
+        )));
+    }
     let install_dir = engines_root.join("llama.cpp").join(&release.tag);
     let bin_dir = install_dir.join("bin");
     let downloads = engines_root.join(".downloads");
@@ -298,8 +307,63 @@ pub async fn smoke_version(server: &Path) -> Result<String> {
     Ok(line.to_string())
 }
 
+const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const DOWNLOAD_IDLE_CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
+
+/// Returns path made only of Normal/CurDir components (`None` if any `..`, root or prefix appears).
+/// A path with only `.` components returns `Some(PathBuf::new())` so callers can skip root markers.
+pub(crate) fn contained_relative(path: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::Normal(part) => out.push(part),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => return None,
+        }
+    }
+    Some(out)
+}
+
+/// Validates a single non-empty path segment (never `.`, `..`, separator or control chars).
+pub(crate) fn safe_single_segment(value: &str) -> bool {
+    if value.is_empty() || value.starts_with('.') || value.chars().any(char::is_control) {
+        return false;
+    }
+    if value.contains(['/', '\\']) {
+        return false;
+    }
+    let mut components = Path::new(value).components();
+    matches!(components.next(), Some(std::path::Component::Normal(_)))
+        && components.next().is_none()
+}
+
+/// Creates a regular file without following any existing symlink at `path`.
+pub(crate) fn create_file_no_symlink(path: &Path) -> Result<std::fs::File> {
+    if std::fs::symlink_metadata(path).is_ok() {
+        std::fs::remove_file(path)
+            .map_err(|error| Error::Io(format!("remove existing {}: {error}", path.display())))?;
+    }
+    std::fs::File::create(path)
+        .map_err(|error| Error::Io(format!("create {}: {error}", path.display())))
+}
+
 pub(crate) async fn download_file(url: &str, dest: &Path) -> Result<()> {
-    let response = reqwest::Client::new()
+    download_file_with_timeouts(url, dest, DOWNLOAD_IDLE_CHUNK_TIMEOUT).await
+}
+
+pub(crate) async fn download_file_with_timeouts(
+    url: &str,
+    dest: &Path,
+    idle_timeout: Duration,
+) -> Result<()> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)
+        .build()
+        .map_err(|error| Error::Http(error.to_string()))?;
+    let response = client
         .get(url)
         .header(reqwest::header::USER_AGENT, "tessari-chat")
         .send()
@@ -307,7 +371,7 @@ pub(crate) async fn download_file(url: &str, dest: &Path) -> Result<()> {
         .map_err(|error| Error::Http(error.to_string()))?;
     let status = response.status();
     if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
+        let body = read_error_body_capped(response, MAX_ERROR_BODY_BYTES).await;
         return Err(Error::Http(format!("download HTTP {status}: {body}")));
     }
     let mut stream = response.bytes_stream();
@@ -315,13 +379,44 @@ pub(crate) async fn download_file(url: &str, dest: &Path) -> Result<()> {
         .await
         .map_err(|error| Error::Io(format!("create {}: {error}", dest.display())))?;
     use futures::StreamExt as _;
-    while let Some(chunk) = stream.next().await {
+    loop {
+        let next = tokio::time::timeout(idle_timeout, stream.next())
+            .await
+            .map_err(|_| {
+                Error::Http(format!("download stalled: idle timeout exceeded for {url}"))
+            })?;
+        let Some(chunk) = next else {
+            break;
+        };
         let chunk = chunk.map_err(|error| Error::Http(error.to_string()))?;
         tokio::io::AsyncWriteExt::write_all(&mut file, &chunk)
             .await
             .map_err(|error| Error::Io(format!("write {}: {error}", dest.display())))?;
     }
     Ok(())
+}
+
+pub(crate) async fn read_error_body_capped(response: reqwest::Response, cap: usize) -> String {
+    use futures::StreamExt as _;
+    let mut stream = response.bytes_stream();
+    let mut buf = Vec::new();
+    loop {
+        let Ok(Some(chunk)) =
+            tokio::time::timeout(DOWNLOAD_IDLE_CHUNK_TIMEOUT, stream.next()).await
+        else {
+            break;
+        };
+        let Ok(chunk) = chunk else {
+            break;
+        };
+        let room = cap.saturating_sub(buf.len());
+        if room == 0 {
+            break;
+        }
+        let take = room.min(chunk.len());
+        buf.extend_from_slice(&chunk[..take]);
+    }
+    String::from_utf8_lossy(&buf).into_owned()
 }
 
 /// Extracts the server binaries from the archive. Two layouts exist in the
@@ -385,8 +480,7 @@ pub(crate) fn extract_build_bin_tar(archive_path: &Path, bin_dir: &Path) -> Resu
         if !entry.header().entry_type().is_file() {
             continue;
         }
-        let mut out = std::fs::File::create(&dest)
-            .map_err(|error| Error::Io(format!("create {}: {error}", dest.display())))?;
+        let mut out = create_file_no_symlink(&dest)?;
         std::io::copy(&mut entry, &mut out).map_err(|error| Error::Io(error.to_string()))?;
         written.push(dest);
     }
@@ -428,8 +522,7 @@ pub(crate) fn extract_build_bin_zip(archive_path: &Path, bin_dir: &Path) -> Resu
             continue;
         }
         let dest = bin_dir.join(file_name);
-        let mut out = std::fs::File::create(&dest)
-            .map_err(|error| Error::Io(format!("create {}: {error}", dest.display())))?;
+        let mut out = create_file_no_symlink(&dest)?;
         std::io::copy(&mut entry, &mut out).map_err(|error| Error::Io(error.to_string()))?;
         written.push(dest);
     }
@@ -447,8 +540,27 @@ fn recreate_symlink(entry: &mut tar::Entry<'_, impl std::io::Read>, dest: &Path)
             .link_name()
             .map_err(|error| Error::Io(error.to_string()))?
             .ok_or_else(|| Error::Io(format!("symlink without target for {}", dest.display())))?;
-        if dest.exists() {
-            return Ok(());
+        let components: Vec<_> = target.components().collect();
+        let valid_target = !components.is_empty()
+            && components.iter().all(|c| {
+                matches!(
+                    c,
+                    std::path::Component::Normal(_) | std::path::Component::CurDir
+                )
+            })
+            && components
+                .iter()
+                .any(|c| matches!(c, std::path::Component::Normal(_)));
+        if !valid_target {
+            return Err(Error::Io(format!(
+                "unsafe symlink target in archive for {}: {}",
+                dest.display(),
+                target.display()
+            )));
+        }
+        if std::fs::symlink_metadata(dest).is_ok() {
+            std::fs::remove_file(dest)
+                .map_err(|error| Error::Io(format!("remove {}: {error}", dest.display())))?;
         }
         std::os::unix::fs::symlink(target.as_ref(), dest)
             .map_err(|error| Error::Io(format!("symlink {}: {error}", dest.display())))?;

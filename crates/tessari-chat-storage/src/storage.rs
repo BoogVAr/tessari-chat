@@ -56,6 +56,44 @@ pub struct Storage {
     plugins: PluginsService,
 }
 
+#[cfg(unix)]
+fn prepare_db_dir_permissions(path: &Path) -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700);
+    builder
+        .create(path)
+        .map_err(|e| crate::Error::Engine(format!("create db dir {}: {e}", path.display())))?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn harden_db_permissions(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| crate::Error::Engine(format!("chmod db dir {}: {e}", path.display())))?;
+    let entries = std::fs::read_dir(path)
+        .map_err(|e| crate::Error::Engine(format!("read db dir {}: {e}", path.display())))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| crate::Error::Engine(format!("db dir entry: {e}")))?;
+        let meta = std::fs::symlink_metadata(entry.path())
+            .map_err(|e| crate::Error::Engine(format!("lstat {}: {e}", entry.path().display())))?;
+        let mode = if meta.file_type().is_file() {
+            Some(0o600)
+        } else if meta.file_type().is_dir() {
+            Some(0o700)
+        } else {
+            None
+        };
+        if let Some(m) = mode {
+            std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(m)).map_err(
+                |e| crate::Error::Engine(format!("chmod {}: {e}", entry.path().display())),
+            )?;
+        }
+    }
+    Ok(())
+}
+
 impl Storage {
     /// Opens an in-memory store (nothing survives the process; tests, ephemeral mode).
     pub async fn in_memory() -> Result<Self> {
@@ -70,9 +108,15 @@ impl Storage {
 
     /// Opens a durable store rooted at `path` (the `db` directory of the data root).
     pub async fn open_tessarikv(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        #[cfg(unix)]
+        prepare_db_dir_permissions(path)?;
         let options = Self::options()?;
         let db = Db::open(path, options).await?;
-        Self::from_db(db).await
+        let storage = Self::from_db(db).await?;
+        #[cfg(unix)]
+        harden_db_permissions(path)?;
+        Ok(storage)
     }
 
     /// Every keyspace is named at every open (the engine refuses unnamed ones).
@@ -183,5 +227,59 @@ mod tests {
         let storage = Storage::in_memory().await.unwrap();
         let chat = storage.chats().create_chat(None, None).await.unwrap();
         assert!(!chat.title().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn open_tessarikv_enforces_private_dir_and_file_modes() {
+        use std::os::unix::fs::PermissionsExt;
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base =
+            std::env::temp_dir().join(format!("tessari-db-perm-{}-{nonce}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let db_dir = base.join("db");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        std::fs::set_permissions(&db_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let storage = Storage::open_tessarikv(&db_dir).await.unwrap();
+        let dir_mode = std::fs::metadata(&db_dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            dir_mode, 0o700,
+            "DB directory must be owner-only 0700, got {dir_mode:o}"
+        );
+
+        let mut file_count = 0_usize;
+        for entry in std::fs::read_dir(&db_dir).unwrap() {
+            let entry = entry.unwrap();
+            let meta = std::fs::symlink_metadata(entry.path()).unwrap();
+            if meta.file_type().is_file() {
+                file_count += 1;
+                let mode = meta.permissions().mode() & 0o777;
+                assert_eq!(
+                    mode & 0o077,
+                    0,
+                    "file {:?} must not be group/world accessible (mode {mode:o})",
+                    entry.path()
+                );
+            }
+        }
+        assert!(
+            file_count > 0,
+            "expected engine files present right after open"
+        );
+
+        // After writes, the 0700 directory remains the POSIX DAC boundary protecting any
+        // engine-rotated log files created under default process umask.
+        storage.chats().create_chat(None, None).await.unwrap();
+        let dir_mode_after = std::fs::metadata(&db_dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            dir_mode_after, 0o700,
+            "DB directory must stay 0700 after writes"
+        );
+        drop(storage);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
