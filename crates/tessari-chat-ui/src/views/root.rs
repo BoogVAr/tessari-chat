@@ -569,6 +569,17 @@ pub enum StreamEvent {
         name: String,
         /// What the call targets (file path, command) for the live row.
         target: String,
+        /// Full JSON arguments for target label and draft metrics.
+        arguments: String,
+    },
+    /// A tool call finished executing with real outcome.
+    ToolFinished {
+        /// Tool name.
+        name: String,
+        /// Bounded output preview for live row expansion.
+        output: String,
+        /// Whether execution failed.
+        failed: bool,
     },
     /// Live bounded draft of a tool call still streaming its arguments.
     ToolDraft {
@@ -1366,18 +1377,18 @@ impl RootView {
         // left (they run close together with tool cards).
         let mut bubble = div()
             .id(gpui::SharedString::from(format!("msg-{}", message.id())))
+            .debug_selector(move || format!("msg-bubble-{message_id}"))
             .role(gpui::Role::Button)
             .cursor_pointer()
             .px_4()
             .py_3()
-            .max_w(px(640.0))
-            .text_sm();
+            .w_full()
+            .text_size(px(crate::tool_blocks::live::chat_body_font_size_px()));
         if is_user {
             bubble = bubble
                 .rounded(px(theme.radius_card))
                 .bg(t.accent)
-                .text_color(t.text_on_accent)
-                .ml_auto();
+                .text_color(t.text_on_accent);
         } else {
             bubble = bubble.text_color(t.text_primary);
         }
@@ -1495,6 +1506,114 @@ impl RootView {
     /// W-X5 notice: the last prompt crossed the configured context threshold.
     /// ExpandWindow additionally offers the one-click reload with a doubled
     /// window; CompactHistory reports that the history was compacted.
+    pub(crate) fn live_turn_status_bar(
+        &self,
+        theme: &crate::theme::Theme,
+    ) -> Option<gpui::AnyElement> {
+        if self.state.streaming.is_none() && self.state.context_window.filter(|w| *w > 0).is_none()
+        {
+            return None;
+        }
+        let t = theme.colors;
+        let mut col = v_flex()
+            .id("live-turn-status-bar")
+            .debug_selector(|| "live-turn-status-bar".to_string())
+            .w_full()
+            .gap(px(theme.space_1))
+            .px_3()
+            .py_2()
+            .rounded(px(theme.radius_interactive))
+            .border_1()
+            .border_color(t.border)
+            .bg(t.surface_raised);
+
+        if let Some(reply) = self.state.streaming.as_ref() {
+            let now = now_millis();
+            let elapsed = now.saturating_sub(reply.started_millis);
+            let has_pending_call = !reply.live_drafts.is_empty()
+                || reply.live_segments.iter().any(|s| match s {
+                    crate::tool_blocks::live::LiveSegment::Tools { calls, .. } => calls
+                        .iter()
+                        .any(|c| c.status == crate::tool_blocks::CallStatus::Pending),
+                    _ => false,
+                });
+            let phase = if has_pending_call {
+                "Working tools\u{2026}"
+            } else {
+                "Thinking\u{2026}"
+            };
+            let tok_label = if reply.tokens > reply.reported_completion_tokens {
+                format!("~{} tokens", format_count(reply.tokens))
+            } else {
+                format!("{} tokens", format_count(reply.tokens))
+            };
+            col = col.child(
+                div()
+                    .id("live-turn-phase-status")
+                    .role(gpui::Role::Status)
+                    .text_xs()
+                    .text_color(t.text_primary)
+                    .child(format!(
+                        "{phase}  \u{b7}  {:.1} tok/s  \u{b7}  {}  \u{b7}  {tok_label}",
+                        reply.tokens_per_second(now),
+                        format_elapsed(elapsed),
+                    )),
+            );
+        }
+
+        if let Some(window) = self.state.context_window.filter(|w| *w > 0) {
+            let (used, estimated) = if let Some(reply) = self.state.streaming.as_ref() {
+                if reply.prompt_tokens > 0 {
+                    (reply.prompt_tokens, false)
+                } else if self.state.session_tokens.0 > 0 {
+                    (self.state.session_tokens.0, false)
+                } else {
+                    let est = crate::tool_blocks::live::estimate_tokens(&reply.text)
+                        .saturating_add(crate::tool_blocks::live::estimate_tokens(&reply.reasoning))
+                        .max(1);
+                    (est, true)
+                }
+            } else if let Some((p, _)) = self.state.last_usage {
+                (p, false)
+            } else {
+                (
+                    self.state.session_tokens.0.max(1),
+                    self.state.session_tokens.0 == 0,
+                )
+            };
+            let pct = (used.saturating_mul(100) / window.max(1)).min(100);
+            let used_str = if estimated {
+                format!("~{}", format_count(used))
+            } else {
+                format_count(used)
+            };
+            let label = format!("Context: {used_str} / {} ({pct}%)", format_count(window));
+            let pct_u16 = u16::try_from(pct).unwrap_or(100);
+            let fill_w = f32::from(pct_u16) * 0.96;
+            col = col.child(
+                h_flex()
+                    .id("live-context-meter")
+                    .debug_selector(|| "live-context-meter".to_string())
+                    .role(gpui::Role::Meter)
+                    .aria_label(label.clone())
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(theme.space_3))
+                    .child(div().text_xs().text_color(t.text_secondary).child(label))
+                    .child(
+                        div()
+                            .w(px(96.0))
+                            .h(px(4.0))
+                            .rounded(px(2.0))
+                            .bg(t.border)
+                            .child(div().h_full().w(px(fill_w)).rounded(px(2.0)).bg(t.accent)),
+                    ),
+            );
+        }
+        Some(col.into_any_element())
+    }
+
     pub(crate) fn context_notice_bar(
         &self,
         theme: &crate::theme::Theme,
@@ -2505,9 +2624,24 @@ impl RootView {
                         reasoning_tokens,
                     },
                     Ok(StreamEvent::Chat(chat)) => Message::ChatUpserted(chat),
-                    Ok(StreamEvent::ToolCall { name, target }) => {
-                        Message::ReplyTool { name, target }
-                    }
+                    Ok(StreamEvent::ToolCall {
+                        name,
+                        target,
+                        arguments,
+                    }) => Message::ReplyTool {
+                        name,
+                        target,
+                        arguments,
+                    },
+                    Ok(StreamEvent::ToolFinished {
+                        name,
+                        output,
+                        failed,
+                    }) => Message::ReplyToolFinished {
+                        name,
+                        output,
+                        failed,
+                    },
                     Ok(StreamEvent::ToolDraft {
                         index,
                         name,
@@ -3852,298 +3986,108 @@ impl RootView {
                         .min_h_0()
                         .w_full()
                         .child(
-
-                    v_flex()
-                        .id("messages-scroll")
-                        .on_scroll(cx.listener(
-                            |this, _event: &gpui::ScrollEvent, _window, _cx| {
-                                let gap = (this.messages_scroll.max_offset().y
-                                    + this.messages_scroll.offset().y)
-                                    .max(gpui::px(0.0));
-                                this.stick_to_bottom = crate::app::next_stick_to_bottom(
-                                    this.stick_to_bottom,
-                                    f64::from(f32::from(gap)),
-                                );
-                            },
-                        ))
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .gap(px(theme.space_3))
-                        .overflow_y_scroll()
-                        .track_scroll(&self.messages_scroll)
-                        .children({
-                            let messages = chat.messages();
-                            let positions: std::collections::HashMap<
-                                tessari_chat_types::MessageId,
-                                usize,
-                            > = messages
-                                .iter()
-                                .enumerate()
-                                .map(|(i, m)| (m.id(), i))
-                                .collect();
-                            crate::tool_blocks::build_turn_blocks(messages)
-                                .into_iter()
-                                .map(|block| {
-                                    super::tool_blocks_view::render_turn_block(
-                                        self, &block, &positions, &chat, &theme, cx,
-                                    )
-                                })
-                                .collect::<Vec<_>>()
-})
-                        .children(self.state.pending_user.as_ref().map(|content| {
-                            div()
-                                .rounded(px(theme.radius_card))
-                                .px_4()
-                                .py_3()
-                                .max_w(px(640.0))
-                                .bg(t.accent)
-                                .text_color(t.text_on_accent)
-                                .ml_auto()
-                                .text_sm()
-                                .child(content.clone())
-                                .children(
-                                    self.state
-                                        .pending_attachments
+                            v_flex()
+                                .id("messages-scroll")
+                                .debug_selector(|| "messages-scroll".to_string())
+                                .on_scroll(cx.listener(
+                                    |this, _event: &gpui::ScrollEvent, _window, _cx| {
+                                        let gap = (this.messages_scroll.max_offset().y
+                                            + this.messages_scroll.offset().y)
+                                            .max(gpui::px(0.0));
+                                        this.stick_to_bottom = crate::app::next_stick_to_bottom(
+                                            this.stick_to_bottom,
+                                            f64::from(f32::from(gap)),
+                                        );
+                                    },
+                                ))
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .gap(px(theme.space_3))
+                                .overflow_y_scroll()
+                                .track_scroll(&self.messages_scroll)
+                                .children({
+                                    let messages = chat.messages();
+                                    let positions: std::collections::HashMap<
+                                        tessari_chat_types::MessageId,
+                                        usize,
+                                    > = messages
                                         .iter()
-                                        .map(|path| attachment_element(path, &theme)),
-                                )
-                                .into_any_element()
-                        }))
-                        .children(self.state.streaming.as_ref().map(|reply| {
-                            let now = now_millis();
-                            let elapsed = now.saturating_sub(reply.started_millis);
-                            let reasoning_block = if reply.reasoning_tokens > 0 {
-                                format!(" (+{} reasoning)", format_count(reply.reasoning_tokens))
-                            } else {
-                                String::new()
-                            };
-                            let mut column = v_flex().gap(px(theme.space_2)).items_start().child(
-                                h_flex()
-                                    .gap(px(theme.space_3))
-                                    .items_center()
-                                    .child(
-                                        div().w(px(6.0)).h(px(6.0)).rounded(px(3.0)).bg(t.accent),
-                                    )
-                                    .child(div().text_xs().text_color(t.text_secondary).child(
-                                        format!(
-                                            "Thinking…  {:.1} tok/s  {}  {} tokens{}  ·  {} this chat",
-                                            reply.tokens_per_second(now),
-                                            format_elapsed(elapsed),
-                                            format_count(reply.visible_tokens()),
-                                            reasoning_block,
-                                            format_count(
-                                                self.state.session_tokens.0
-                                                    .saturating_add(self.state.session_tokens.1),
-                                            ),
-                                        ),
-                                    )),
-                            );
-                            if !reply.reasoning.is_empty() {
-                                let marker = if reply.reasoning_shown {
-                                    "\u{25be}"
-                                } else {
-                                    "\u{25b8}"
-                                };
-                                // Collapsed keeps it brief: a single line
-                                // with the TAIL of the thinking — what the
-                                // model is writing right now. Expanded shows
-                                // the whole block below.
-                                let tail: String = reply
-                                    .reasoning
-                                    .chars()
-                                    .rev()
-                                    .take(120)
-                                    .collect::<Vec<_>>()
-                                    .into_iter()
-                                    .rev()
-                                    .collect::<String>()
-                                    .replace('\n', " ");
-                                let clipped = reply.reasoning.chars().count() > 120;
-                                column = column.child(
+                                        .enumerate()
+                                        .map(|(i, m)| (m.id(), i))
+                                        .collect();
+                                    crate::tool_blocks::build_turn_blocks(messages)
+                                        .into_iter()
+                                        .map(|block| {
+                                            super::tool_blocks_view::render_turn_block(
+                                                self, &block, &positions, &chat, &theme, cx,
+                                            )
+                                        })
+                                        .collect::<Vec<_>>()
+                                })
+                                .children(self.state.pending_user.as_ref().map(|content| {
                                     div()
-                                        .id("reasoning-toggle")
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .text_color(t.text_secondary)
-                                        .child(format!(
-                                            "{marker} Reasoning · ≈{} tokens{}",
-                                            reply.reasoning.chars().count() / 4,
-                                            if reply.reasoning_shown {
-                                                String::new()
-                                            } else if clipped {
-                                                format!("  ·  …{tail}")
-                                            } else {
-                                                format!("  ·  {tail}")
-                                            }
-                                        ))
-                                        .on_click(cx.listener(|this, _event, _window, cx| {
-                                            this.dispatch(Message::ToggleReasoning, cx);
-                                        })),
-                                );
-                                if reply.reasoning_shown {
-                                    column = column.child(
-                                        div()
-                                            .rounded(px(theme.radius_card))
-                                            .px_3()
-                                            .py_2()
-                                            .max_w(px(640.0))
-                                            .bg(t.surface_raised)
-                                            .text_color(t.text_secondary)
-                                            .text_xs()
-                                            .child(reply.reasoning.clone()),
-                                    );
-                                }
-                            }
-                            if !reply.tasks.is_empty() {
-                                let done = reply.tasks.iter().filter(|task| task.done).count();
-                                column = column.child(
-                                    v_flex()
                                         .rounded(px(theme.radius_card))
-                                        .px_3()
-                                        .py_2()
-                                        .gap(px(theme.space_1))
-                                        .max_w(px(640.0))
-                                        .bg(t.surface_raised)
-                                        .child(
+                                        .px_4()
+                                        .py_3()
+                                        .w_full()
+                                        .bg(t.accent)
+                                        .text_color(t.text_on_accent)
+                                        .text_size(px(
+                                            crate::tool_blocks::live::chat_body_font_size_px(),
+                                        ))
+                                        .child(content.clone())
+                                        .children(
+                                            self.state
+                                                .pending_attachments
+                                                .iter()
+                                                .map(|path| attachment_element(path, &theme)),
+                                        )
+                                        .into_any_element()
+                                }))
+                                .children(self.state.streaming.as_ref().map(|reply| {
+                                    let live_positions: std::collections::HashMap<
+                                        tessari_chat_types::MessageId,
+                                        usize,
+                                    > = chat
+                                        .messages()
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, m)| (m.id(), i))
+                                        .collect();
+                                    let mut live_col =
+                                        v_flex().w_full().gap(px(theme.space_2)).children(
+                                            crate::tool_blocks::live::build_live_turn_blocks(reply)
+                                                .into_iter()
+                                                .map(|block| {
+                                                    super::tool_blocks_view::render_turn_block(
+                                                        self,
+                                                        &block,
+                                                        &live_positions,
+                                                        &chat,
+                                                        &theme,
+                                                        cx,
+                                                    )
+                                                })
+                                                .collect::<Vec<_>>(),
+                                        );
+                                    if !reply.tasks.is_empty() {
+                                        let done =
+                                            reply.tasks.iter().filter(|task| task.done).count();
+                                        live_col = live_col.child(
                                             div()
+                                                .w_full()
                                                 .text_xs()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(t.text_primary)
+                                                .text_color(t.text_secondary)
                                                 .child(format!(
                                                     "Tasks · {}/{} done",
                                                     done,
                                                     reply.tasks.len()
                                                 )),
-                                        )
-                                        .children(reply.tasks.iter().map(|task| {
-                                            h_flex()
-                                                .gap(px(theme.space_2))
-                                                .items_center()
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(if task.done {
-                                                            t.success
-                                                        } else {
-                                                            t.text_secondary
-                                                        })
-                                                        .child(if task.done {
-                                                            "\u{2611}"
-                                                        } else {
-                                                            "\u{2610}"
-                                                        }),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(t.text_secondary)
-                                                        .child(task.content.clone()),
-                                                )
-                                        })),
-                                );
-                            }
-                            if !reply.tools_used.is_empty() {
-                                // Execution tree, live: one row per call, the
-                                // last one still running until the round
-                                // produces text or the next call starts.
-                                column = column.child(
-                                    v_flex().gap(px(2.0)).children(
-                                        reply.tools_used.iter().enumerate().map(|(at, tool)| {
-                                            let running = at == reply.tools_used.len() - 1;
-                                            h_flex()
-                                                .gap(px(theme.space_2))
-                                                .items_center()
-                                                .child(
-                                                    div()
-                                                        .w(px(6.0))
-                                                        .h(px(6.0))
-                                                        .rounded(px(3.0))
-                                                        .bg(if running {
-                                                            t.accent
-                                                        } else {
-                                                            t.success
-                                                        }),
-                                                )
-                                                .child(
-                                                    super::tool_blocks_view::tool_icon_element(
-                                                        tool,
-                                                        t.text_secondary,
-                                                    ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_color(t.text_secondary)
-                                                        .text_xs()
-                                                        .child(tool.clone()),
-                                                )
-                                                .child(if running {
-                                                    div()
-                                                        .text_color(t.accent)
-                                                        .text_xs()
-                                                        .child("running…")
-                                                } else {
-                                                    div()
-                                                        .text_color(t.text_secondary)
-                                                        .text_xs()
-                                                        .child("done")
-                                                })
-                                        }),
-                                    ),
-                                );
-                            }
-                            for draft in &reply.live_drafts {
-                                let size_label =
-                                    tessari_chat_core::engines::tool_draft::format_draft_size(draft.bytes);
-                                let target_label = if draft.target.is_empty() {
-                                    draft.name.clone()
-                                } else {
-                                    format!("{} {}", draft.name, draft.target)
-                                };
-                                let mut draft_box = v_flex()
-                                    .gap(px(2.0))
-                                    .rounded(px(theme.radius_card))
-                                    .px_3()
-                                    .py_2()
-                                    .max_w(px(640.0))
-                                    .bg(t.surface_raised)
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(t.text_primary)
-                                            .child(format!(
-                                                "{target_label} · {size_label} · {} lines",
-                                                draft.lines
-                                            )),
-                                    );
-                                if !draft.tail.is_empty() {
-                                    draft_box = draft_box.child(
-                                        div()
-                                            .text_xs()
-                                            .font_family("monospace")
-                                            .text_color(t.text_secondary)
-                                            .child(draft.tail.clone()),
-                                    );
-                                }
-                                column = column.child(draft_box);
-                            }
-                            if !reply.text.is_empty() {
-                                column = column.child(
-                                    div()
-                                        .rounded(px(theme.radius_card))
-                                        .px_4()
-                                        .py_3()
-                                        .max_w(px(640.0))
-                                        .bg(t.surface_raised)
-                                        .text_color(t.text_primary)
-                                        .text_sm()
-                                        .child(reply.text.clone()),
-                                );
-                            }
-                            column.into_any_element()
-                        })),
-
+                                        );
+                                    }
+                                    live_col.into_any_element()
+                                })),
                         )
                         .child(scroll_to_bottom_button(&theme, cx)),
                 )
@@ -4254,43 +4198,55 @@ impl RootView {
                         )
                         .into_any_element()
                 }))
-                .children((self.state.streaming.is_none()).then(|| {
-                    self.state.last_reply_stats.map(
-                        |(tokens, tok_per_s, elapsed, reasoning)| {
-                            let reasoning_block = if reasoning > 0 {
-                                format!(" · {} reasoning", format_count(reasoning))
-                            } else {
-                                String::new()
-                            };
-                            h_flex()
-                                .gap(px(theme.space_2))
-                                .items_center()
-                                .text_xs()
-                                .text_color(t.text_secondary)
-                                .child(format!(
-                                    "{} · {:.1} tok/s · {}{} · {} this chat",
-                                    format_count(tokens),
-                                    tok_per_s,
-                                    format_elapsed(elapsed),
-                                    reasoning_block,
-                                    format_count(
-                                        self.state.session_tokens.0
-                                            .saturating_add(self.state.session_tokens.1),
-                                    ),
-                                ))
-                                .into_any_element()
-                        },
-                    )
-                }).into_iter().flatten())
+                .children(
+                    (self.state.streaming.is_none())
+                        .then(|| {
+                            self.state.last_reply_stats.map(
+                                |(tokens, tok_per_s, elapsed, reasoning)| {
+                                    let reasoning_block = if reasoning > 0 {
+                                        format!(" \u{b7} {} reasoning", format_count(reasoning))
+                                    } else {
+                                        String::new()
+                                    };
+                                    h_flex()
+                                        .gap(px(theme.space_2))
+                                        .items_center()
+                                        .text_xs()
+                                        .text_color(t.text_secondary)
+                                        .child(format!(
+                                            "{} \u{b7} {:.1} tok/s \u{b7} {}{} \u{b7} {} this chat",
+                                            format_count(tokens),
+                                            tok_per_s,
+                                            format_elapsed(elapsed),
+                                            reasoning_block,
+                                            format_count(
+                                                self.state
+                                                    .session_tokens
+                                                    .0
+                                                    .saturating_add(self.state.session_tokens.1),
+                                            ),
+                                        ))
+                                        .into_any_element()
+                                },
+                            )
+                        })
+                        .into_iter()
+                        .flatten(),
+                )
+                .children(self.live_turn_status_bar(&theme))
                 .child(self.context_notice_bar(&theme, cx))
-                .children(super::user_question_card::render_user_question_card(self, &theme, cx))
+                .children(super::user_question_card::render_user_question_card(
+                    self, &theme, cx,
+                ))
                 .child(
-                v_flex()
-                    .w_full()
-                    .gap(px(theme.space_1))
-                    .children(super::send_queue_popover::render_send_queue_area(self, &theme, cx))
-                    .child(composer_bar(self, &theme, cx)),
-            )
+                    v_flex()
+                        .w_full()
+                        .gap(px(theme.space_1))
+                        .children(super::send_queue_popover::render_send_queue_area(
+                            self, &theme, cx,
+                        ))
+                        .child(composer_bar(self, &theme, cx)),
+                )
                 .into_any_element(),
             None => v_flex()
                 .flex_1()
@@ -4316,12 +4272,14 @@ impl RootView {
                 // attachments and send — the first window is a ready chat
                 // window, not a bare stub (user directive).
                 .child(
-                v_flex()
-                    .w_full()
-                    .gap(px(theme.space_1))
-                    .children(super::send_queue_popover::render_send_queue_area(self, &theme, cx))
-                    .child(composer_bar(self, &theme, cx)),
-            )
+                    v_flex()
+                        .w_full()
+                        .gap(px(theme.space_1))
+                        .children(super::send_queue_popover::render_send_queue_area(
+                            self, &theme, cx,
+                        ))
+                        .child(composer_bar(self, &theme, cx)),
+                )
                 .into_any_element(),
         };
         let conversation: gpui::AnyElement = match self.state.nav {

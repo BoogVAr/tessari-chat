@@ -98,3 +98,6 @@ mod composer_popover_window_tests;
 
 #[cfg(test)]
 mod chat_turn_recovery_window_tests;
+
+#[cfg(test)]
+mod w2_chat_ux_window_tests;

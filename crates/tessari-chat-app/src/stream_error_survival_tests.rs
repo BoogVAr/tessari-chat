@@ -367,3 +367,111 @@ fn w1ux_tool_search_empty_query_without_load_all_does_not_dump_catalog() {
         .iter()
         .all(|s| ro_pool.iter().any(|p| p.name == s.name)));
 }
+
+struct TwoToolRoundEngine {
+    calls: AtomicUsize,
+}
+
+impl Engine for TwoToolRoundEngine {
+    fn stream_chat(
+        &self,
+        _request: ChatRequest,
+    ) -> BoxStream<'_, tessari_chat_core::Result<EngineEvent>> {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst);
+        let items: Vec<tessari_chat_core::Result<EngineEvent>> = if n == 0 {
+            vec![
+                Ok(EngineEvent::ToolCall {
+                    id: "c_write_1".to_string(),
+                    name: "write".to_string(),
+                    arguments: r#"{"file_path":"w2_probe.txt","content":"abc"}"#.to_string(),
+                }),
+                Ok(EngineEvent::ToolCall {
+                    id: "c_glob_1".to_string(),
+                    name: "glob".to_string(),
+                    arguments: r#"{"pattern":"w2ux_no_match_*.zz"}"#.to_string(),
+                }),
+                Ok(EngineEvent::FinishReason {
+                    reason: "tool_calls".to_string(),
+                }),
+                Ok(EngineEvent::Done),
+            ]
+        } else {
+            vec![
+                Ok(EngineEvent::Token {
+                    delta: "done".to_string(),
+                }),
+                Ok(EngineEvent::FinishReason {
+                    reason: "stop".to_string(),
+                }),
+                Ok(EngineEvent::Done),
+            ]
+        };
+        Box::pin(stream::iter(items))
+    }
+
+    fn context_window(&self) -> Option<u64> {
+        None
+    }
+}
+
+#[test]
+fn w2ux_worker_emits_tool_call_arguments_and_tool_finished_outcomes() {
+    crate::runtime::tokio_runtime().block_on(async {
+        static SEQ: AtomicUsize = AtomicUsize::new(900);
+        let n = SEQ.fetch_add(1, Ordering::SeqCst);
+        let base = std::env::temp_dir().join(format!("w2-tool-ev-{}-{n}", std::process::id()));
+        let storage = Storage::in_memory().await.expect("in_memory storage");
+        let engine = Arc::new(TwoToolRoundEngine {
+            calls: AtomicUsize::new(0),
+        });
+        let store = build_store_with_engine(&base, &storage, engine);
+        let chat = store.create_chat(None).await.expect("create chat");
+        let mut s = store.stream_reply(
+            chat.id(),
+            "Run two tools in ReadOnly".to_string(),
+            Vec::new(),
+            ComposerMode::ReadOnly,
+            Default::default(),
+            None,
+        );
+        let events = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            let mut out = Vec::new();
+            while let Some(ev) = s.next().await {
+                out.push(ev);
+            }
+            out
+        })
+        .await
+        .expect("stream finishes within 20s");
+        let mut saw_write_args = false;
+        let mut finished: Vec<(String, bool)> = Vec::new();
+        for ev in events.into_iter().flatten() {
+            match ev {
+                StreamEvent::ToolCall {
+                    name, arguments, ..
+                } if name == "write" => {
+                    if arguments.contains("w2_probe.txt") {
+                        saw_write_args = true;
+                    }
+                }
+                StreamEvent::ToolFinished { name, failed, .. } => {
+                    finished.push((name, failed));
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            saw_write_args,
+            "worker ToolCall event must carry full arguments JSON for target/size labels"
+        );
+        assert!(
+            finished.iter().any(|(n, f)| n == "write" && *f),
+            "write refused in ReadOnly must emit ToolFinished(failed=true), got {finished:?}"
+        );
+        assert!(
+            finished.iter().any(|(n, f)| n == "glob" && !*f),
+            "glob success must emit ToolFinished(failed=false), got {finished:?}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    });
+}

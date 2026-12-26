@@ -25,15 +25,6 @@ fn icon(bytes: &[u8], color: Hsla) -> gpui::Svg {
         .text_color(color)
 }
 
-/// Standalone tool icon element tinted by theme color (used by live stream rows too).
-pub(crate) fn tool_icon_element(tool_line: &str, color: Hsla) -> gpui::Svg {
-    let name = tool_line
-        .split_once(' ')
-        .map(|(n, _)| n)
-        .unwrap_or(tool_line);
-    icon(tool_icon_bytes(name), color)
-}
-
 pub(crate) fn render_turn_block(
     view: &RootView,
     block: &TurnBlock,
@@ -47,21 +38,30 @@ pub(crate) fn render_turn_block(
             render_thinking(*message_id, text, view, theme, cx).into_any_element()
         }
         TurnBlock::Text { message_id, text } => {
+            let body_size = px(crate::tool_blocks::live::chat_body_font_size_px());
             if let Some(&idx) = positions.get(message_id) {
                 let msg: &ChatMessage = &chat.messages()[idx];
                 if msg.content().starts_with('\u{2692}') {
                     return div()
+                        .w_full()
                         .px_2()
                         .py_1()
-                        .max_w(px(640.0))
-                        .text_sm()
+                        .text_size(body_size)
                         .text_color(theme.colors.text_primary)
                         .child(text.clone())
                         .into_any_element();
                 }
                 return view.message_row(msg, idx, chat, theme, cx);
             }
-            div().text_sm().child(text.clone()).into_any_element()
+            div()
+                .w_full()
+                .px_2()
+                .py_1()
+                .text_size(body_size)
+                .text_color(theme.colors.text_primary)
+                .debug_selector(|| "live-turn-text".to_string())
+                .child(text.clone())
+                .into_any_element()
         }
         TurnBlock::ToolGroup(group) => {
             render_group(group, chat, view, theme, cx).into_any_element()
@@ -88,9 +88,11 @@ fn render_thinking(
     } else {
         "Expand thinking"
     };
-    let mut col = v_flex().gap(px(theme.space_1)).max_w(px(640.0)).child(
+    let think_sel = format!("thinking-{message_id}");
+    let mut col = v_flex().gap(px(theme.space_1)).w_full().child(
         div()
             .id(gpui::SharedString::from(format!("thinking-{message_id}")))
+            .debug_selector(move || think_sel.clone())
             .role(Role::Button)
             .aria_label(label)
             .cursor_pointer()
@@ -176,7 +178,7 @@ fn render_group(
     let anchor = group.anchor;
     let default_open = group.default_open;
 
-    let mut col = v_flex().gap(px(2.0)).max_w(px(640.0)).child(
+    let mut col = v_flex().gap(px(2.0)).w_full().child(
         div()
             .id(gpui::SharedString::from(format!("tg-{anchor}")))
             .debug_selector(move || group_sel.clone())

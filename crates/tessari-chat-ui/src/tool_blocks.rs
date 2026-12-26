@@ -9,6 +9,8 @@ use tessari_chat_types::MessageId;
 #[cfg(test)]
 mod tests;
 
+pub(crate) mod live;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallStatus {
     Done,
@@ -103,11 +105,11 @@ pub fn is_tool_result_text(content: &str) -> bool {
     parse_stored_tool_result(content).is_some()
 }
 
-use labels::write_size_label;
+pub(crate) use labels::write_size_label;
 pub use labels::{group_line_for_tools, row_verb, target_from_args};
 mod labels;
 
-fn status_of(name: &str, output: &str) -> CallStatus {
+pub(crate) fn status_of(name: &str, output: &str) -> CallStatus {
     if output.starts_with("error:") {
         return CallStatus::Failed;
     }

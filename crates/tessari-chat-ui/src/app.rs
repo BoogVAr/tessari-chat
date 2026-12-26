@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use tessari_chat_core::chats::{Chat, ChatProject};
-use tessari_chat_types::{ChatId, ProjectId};
+use tessari_chat_types::{ChatId, MessageId, ProjectId};
 
 /// What is being inline-renamed in the sidebar, if anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -533,6 +533,18 @@ pub struct StreamingReply {
     pub live_drafts: Vec<LiveToolDraft>,
     /// Live task checklist published via todo_write.
     pub tasks: Vec<TaskItem>,
+    /// Ordered live segments (thinking, preamble text, per-round tool groups).
+    pub live_segments: Vec<crate::tool_blocks::live::LiveSegment>,
+    /// Sum of reported completion tokens across rounds of this turn.
+    pub reported_completion_tokens: u64,
+    /// Sum of reported reasoning tokens inside completion across rounds.
+    pub reported_reasoning_tokens: u64,
+    /// Byte offset in `text` already covered by reported completion usage.
+    pub round_text_base_bytes: usize,
+    /// Byte offset in `reasoning` already covered by reported completion usage.
+    pub round_reasoning_base_bytes: usize,
+    /// Stable anchor for the trailing live draft group of this turn.
+    pub draft_group_anchor: MessageId,
 }
 
 impl StreamingReply {
@@ -540,7 +552,21 @@ impl StreamingReply {
     /// Visible tokens generated (completion minus reasoning): what actually
     /// reached the user. Reasoning is metered separately.
     pub fn visible_tokens(&self) -> u64 {
-        self.tokens.saturating_sub(self.reasoning_tokens)
+        self.reported_completion_tokens
+            .saturating_sub(self.reported_reasoning_tokens)
+            .saturating_add(crate::tool_blocks::live::estimate_tokens(
+                self.unreported_text(),
+            ))
+    }
+
+    fn unreported_text(&self) -> &str {
+        self.text.get(self.round_text_base_bytes..).unwrap_or("")
+    }
+
+    fn unreported_reasoning(&self) -> &str {
+        self.reasoning
+            .get(self.round_reasoning_base_bytes..)
+            .unwrap_or("")
     }
 
     /// Throughput of VISIBLE tokens over the active generation window
@@ -555,6 +581,15 @@ impl StreamingReply {
         };
         self.visible_tokens() as f64 / (window_ms as f64 / 1000.0)
     }
+}
+
+fn recalc_live_tokens(reply: &mut StreamingReply) {
+    let t_est = crate::tool_blocks::live::estimate_tokens(reply.unreported_text());
+    let r_est = crate::tool_blocks::live::estimate_tokens(reply.unreported_reasoning());
+    reply.tokens = reply
+        .reported_completion_tokens
+        .saturating_add(t_est)
+        .saturating_add(r_est);
 }
 
 /// Intent/fact messages; every state write flows through `update`.
@@ -811,6 +846,17 @@ pub enum Message {
         name: String,
         /// What the call targets (file path, command) for the live row.
         target: String,
+        /// Full JSON arguments of the call for accurate label and metrics.
+        arguments: String,
+    },
+    /// A tool call finished executing (per-call real completion status).
+    ReplyToolFinished {
+        /// Tool name.
+        name: String,
+        /// Bounded output text for live preview.
+        output: String,
+        /// Whether execution failed.
+        failed: bool,
     },
     /// Live argument draft updated for a tool call at `index`.
     ReplyToolDraft {
@@ -1319,6 +1365,12 @@ impl AppState {
                     tools_used: Vec::new(),
                     live_drafts: Vec::new(),
                     tasks: Vec::new(),
+                    live_segments: Vec::new(),
+                    reported_completion_tokens: 0,
+                    reported_reasoning_tokens: 0,
+                    round_text_base_bytes: 0,
+                    round_reasoning_base_bytes: 0,
+                    draft_group_anchor: MessageId::new(),
                 });
                 self.pending_approvals.clear();
             }
@@ -1330,12 +1382,41 @@ impl AppState {
                     }
                     reply.last_token_millis = now;
                     reply.text.push_str(&delta);
-                    reply.tokens = reply.tokens.saturating_add(1);
+                    if !delta.is_empty() {
+                        match reply.live_segments.last_mut() {
+                            Some(crate::tool_blocks::live::LiveSegment::Text { text, .. }) => {
+                                text.push_str(&delta);
+                            }
+                            _ => reply.live_segments.push(
+                                crate::tool_blocks::live::LiveSegment::Text {
+                                    id: MessageId::new(),
+                                    text: delta,
+                                },
+                            ),
+                        }
+                    }
+                    recalc_live_tokens(reply);
                 }
             }
             Message::ReplyReasoning { delta } => {
                 if let Some(reply) = &mut self.streaming {
                     reply.reasoning.push_str(&delta);
+                    if !delta.is_empty() {
+                        match reply.live_segments.last_mut() {
+                            Some(crate::tool_blocks::live::LiveSegment::Thinking {
+                                text, ..
+                            }) => {
+                                text.push_str(&delta);
+                            }
+                            _ => reply.live_segments.push(
+                                crate::tool_blocks::live::LiveSegment::Thinking {
+                                    id: MessageId::new(),
+                                    text: delta,
+                                },
+                            ),
+                        }
+                    }
+                    recalc_live_tokens(reply);
                 }
             }
             Message::ToggleReasoning => {
@@ -1343,15 +1424,77 @@ impl AppState {
                     reply.reasoning_shown = !reply.reasoning_shown;
                 }
             }
-            Message::ReplyTool { name, target } => {
+            Message::ReplyTool {
+                name,
+                target,
+                arguments,
+            } => {
                 if let Some(reply) = &mut self.streaming {
-                    // One entry per call — repeated identical calls stay separate rows.
                     let line = if target.is_empty() {
-                        name
+                        name.clone()
                     } else {
                         format!("{name} {target}")
                     };
                     reply.tools_used.push(line);
+                    if let Some(pos) = reply.live_drafts.iter().position(|d| d.name == name) {
+                        reply.live_drafts.remove(pos);
+                    }
+                    let parsed = crate::tool_blocks::target_from_args(&name, &arguments);
+                    let raw_target = if !parsed.is_empty() { parsed } else { target };
+                    let compact_target =
+                        crate::tool_blocks::live::compact_target_label(&raw_target);
+                    let size_label = crate::tool_blocks::write_size_label(&name, &arguments);
+                    use crate::tool_blocks::live::LiveSegment;
+                    let (anchor, pos) = match reply.live_segments.last() {
+                        Some(LiveSegment::Tools { anchor, calls }) => (*anchor, calls.len()),
+                        _ => {
+                            let a = MessageId::new();
+                            reply.live_segments.push(LiveSegment::Tools {
+                                anchor: a,
+                                calls: Vec::new(),
+                            });
+                            (a, 0)
+                        }
+                    };
+                    let item = crate::tool_blocks::ToolCallItem {
+                        key: format!("{anchor}:{pos}"),
+                        result_message_id: None,
+                        call_id: None,
+                        name: name.clone(),
+                        verb: crate::tool_blocks::row_verb(&name),
+                        target: compact_target,
+                        status: crate::tool_blocks::CallStatus::Pending,
+                        output: String::new(),
+                        size_label,
+                        arguments,
+                    };
+                    if let Some(LiveSegment::Tools { calls, .. }) = reply.live_segments.last_mut() {
+                        calls.push(item);
+                    }
+                }
+            }
+            Message::ReplyToolFinished {
+                name,
+                output,
+                failed,
+            } => {
+                if let Some(reply) = &mut self.streaming {
+                    for seg in reply.live_segments.iter_mut().rev() {
+                        if let crate::tool_blocks::live::LiveSegment::Tools { calls, .. } = seg {
+                            if let Some(call) = calls.iter_mut().find(|c| {
+                                c.name == name
+                                    && c.status == crate::tool_blocks::CallStatus::Pending
+                            }) {
+                                call.status = if failed {
+                                    crate::tool_blocks::CallStatus::Failed
+                                } else {
+                                    crate::tool_blocks::status_of(&name, &output)
+                                };
+                                call.output = output;
+                                break;
+                            }
+                        }
+                    }
                 }
             }
             Message::ReplyToolDraft {
@@ -1404,9 +1547,16 @@ impl AppState {
             } => {
                 if let Some(reply) = &mut self.streaming {
                     reply.prompt_tokens = prompt_tokens;
-                    reply.tokens = completion_tokens.max(reply.tokens);
-                    reply.reasoning_tokens =
-                        reply.reasoning_tokens.saturating_add(reasoning_tokens);
+                    reply.reported_completion_tokens = reply
+                        .reported_completion_tokens
+                        .saturating_add(completion_tokens);
+                    reply.reported_reasoning_tokens = reply
+                        .reported_reasoning_tokens
+                        .saturating_add(reasoning_tokens);
+                    reply.reasoning_tokens = reply.reported_reasoning_tokens;
+                    reply.round_text_base_bytes = reply.text.len();
+                    reply.round_reasoning_base_bytes = reply.reasoning.len();
+                    recalc_live_tokens(reply);
                 }
                 self.last_usage = Some((prompt_tokens, completion_tokens));
                 // Prompt tokens are RE-SENT every agent round, so summing
@@ -1796,6 +1946,7 @@ mod tests {
             state.update(Message::ReplyTool {
                 name: "write".to_string(),
                 target: "a.rs".to_string(),
+                arguments: r#"{"file_path":"a.rs"}"#.to_string(),
             });
         }
         let reply = state.streaming.as_ref().expect("streaming active");

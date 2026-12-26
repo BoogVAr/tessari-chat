@@ -281,6 +281,7 @@ pub(crate) async fn stream_round(
                 send(Ok(StreamEvent::ToolCall {
                     name: name.clone(),
                     target: tessari_chat_infrastructure::tools::describe_call(&name, &arguments),
+                    arguments: arguments.clone(),
                 }));
                 let id = if id.is_empty() {
                     format!("call_native_{}", native_calls.len())
@@ -346,6 +347,7 @@ pub(crate) async fn stream_round(
             send(Ok(StreamEvent::ToolCall {
                 name: name.clone(),
                 target: tessari_chat_infrastructure::tools::describe_call(&name, &arguments),
+                arguments: arguments.clone(),
             }));
             calls.push(RoundCall {
                 id: format!("call_xml_{pos}"),
@@ -3836,6 +3838,11 @@ impl ChatStore for StorageStore {
                             "tool",
                             &format!("tool {name} -> loaded {n_added} tools ({visible_native} visible)"),
                         );
+                        send(Ok(StreamEvent::ToolFinished {
+                            name: name.to_string(),
+                            output: result_text.clone(),
+                            failed: false,
+                        }));
                         if let Err(error) = append_chat_row(
                             &chats,
                             chat_id,
@@ -4158,6 +4165,11 @@ impl ChatStore for StorageStore {
                             if failed { " (failed)" } else { "" }
                         ),
                     );
+                    send(Ok(StreamEvent::ToolFinished {
+                        name: name.to_string(),
+                        output: pruned.chars().take(4_000).collect(),
+                        failed,
+                    }));
                     guard.observe_result(name, arguments, failed, &pruned);
                     if let Err(error) = append_chat_row(
                         &chats,

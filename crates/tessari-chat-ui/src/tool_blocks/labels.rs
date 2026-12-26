@@ -2,6 +2,8 @@
 
 use serde_json::Value;
 
+use super::live::compact_target_label;
+
 fn kind_of(name: &str) -> Option<usize> {
     Some(match name {
         "bash" | "shell" | "run_command" | "pwsh" => 0,
@@ -150,7 +152,7 @@ pub fn target_from_args(name: &str, arguments: &str) -> String {
         "read" | "read_file" => {
             let path = get_str(&value, "file_path")
                 .or_else(|| get_str(&value, "path"))
-                .map(clean_excerpt)
+                .map(compact_target_label)
                 .unwrap_or_default();
             if get_u64(&value, "offset").is_some() || get_u64(&value, "limit").is_some() {
                 let start = get_u64(&value, "offset").unwrap_or(1).max(1);
@@ -162,9 +164,13 @@ pub fn target_from_args(name: &str, arguments: &str) -> String {
             }
         }
         "read_image" => target_or_fallback(&value, "file_path", "image"),
-        "write" | "write_file" => target_or_fallback(&value, "file_path", "file"),
+        "write" | "write_file" => get_str(&value, "file_path")
+            .map(compact_target_label)
+            .unwrap_or_else(|| "file".to_string()),
         "edit" | "edit_file" => {
-            let path = target_or_fallback(&value, "file_path", "file");
+            let path = get_str(&value, "file_path")
+                .map(compact_target_label)
+                .unwrap_or_else(|| "file".to_string());
             if value.get("replace_all").and_then(Value::as_bool) == Some(true) {
                 format!("{path} (all matches)")
             } else {
@@ -393,6 +399,9 @@ pub fn write_size_label(name: &str, arguments: &str) -> Option<String> {
         _ => return None,
     };
     let bytes = u64::try_from(body.len()).unwrap_or(u64::MAX);
+    if bytes == 0 {
+        return None;
+    }
     Some(tessari_chat_core::engines::tool_draft::format_draft_size(
         bytes,
     ))
