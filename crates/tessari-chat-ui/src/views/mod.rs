@@ -14,6 +14,8 @@ mod cloud_provider_form;
 mod cloud_providers_inputs;
 mod cloud_providers_view;
 mod command_palette_view;
+#[cfg(test)]
+mod compact_bridge_window_tests;
 mod engines;
 #[cfg(test)]
 mod ext_tools_window_tests;

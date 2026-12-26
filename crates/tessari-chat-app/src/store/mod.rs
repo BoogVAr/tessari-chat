@@ -148,3 +148,6 @@ pub(crate) use self::skills_1::to_skill_item;
 #[cfg(test)]
 #[path = "../server_tools_tests.rs"]
 mod server_tools_tests;
+
+#[cfg(test)]
+mod compact_bridge_tests;
